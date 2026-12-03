@@ -1,6 +1,7 @@
 import type { RequestHandler } from 'express';
 import { z } from 'zod';
 import { ValidationError } from '../core/errors/index.js';
+import '../core/errors/zodMessages.js';
 
 type Target = 'body' | 'query' | 'params';
 export const validate = (schemas: Partial<Record<Target, z.ZodType>>): RequestHandler => Object.assign<RequestHandler, { meta: object }>(async (req, _res, next) => {

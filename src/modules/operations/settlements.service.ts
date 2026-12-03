@@ -120,7 +120,7 @@ export async function postSettlement(input: S.SettlementInput, ctx: OpsContext) 
   const linesSum = lines.reduce((sum, l) => sum + (l.toDriver ? -l.amountMinor : l.amountMinor), 0);
   if (!trips.length && !lines.length && !input.cashMinor && !balance) throw refuse(`${driver.name} has nothing to settle.`);
   const before = opening + selectedSum + linesSum;
-  if (input.cashMinor > 0 && input.cashMinor > Math.max(0, before)) throw refuse(`${driver.name} holds ${formatMoney(Math.max(0, before), base)}. Not more can be returned.`);
+  if (input.cashMinor > 0 && input.cashMinor > Math.max(0, before)) throw refuse(`${driver.name} holds ${formatMoney(Math.max(0, before), base)}. No more can be returned.`);
   if (input.cashMinor < 0 && -input.cashMinor > Math.max(0, -before)) throw refuse(`The company owes ${formatMoney(Math.max(0, -before), base)}. Don't pay more.`);
   // With a settlement policy, posting is an approval: the poster must be its final approver for this amount.
   const approval = await routeApproval('settlement', { amountMinor: Math.abs(input.cashMinor) + lines.reduce((sum, l) => sum + l.amountMinor, 0), currencyId: base.id });

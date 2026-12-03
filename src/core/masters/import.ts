@@ -187,11 +187,13 @@ const setPath = (obj: Plain, path: string, value: unknown) => {
 
 /** "2026-11-04", "04/11/2026" or "4/11/2026" (day first, as the client's sheets are written) → YYYY-MM-DD. */
 function toDate(text: string): string | null {
-  if (/^\d{4}-\d{2}-\d{2}/.test(text)) return text.slice(0, 10);
-  const m = /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text);
-  if (!m) return null;
-  const [d, mo, y] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const iso = /^(\d{4})-(\d{2})-(\d{2})/.exec(text);
+  const m = iso ? null : /^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/.exec(text);
+  const [y, mo, d] = iso ? [Number(iso[1]), Number(iso[2]), Number(iso[3])] : m ? [Number(m[3]), Number(m[2]), Number(m[1])] : [0, 0, 0];
+  if (!iso && !m) return null;
+  // A real calendar date only: 2026-13-45 and 31/02/2026 are refused rather than stored.
+  const check = new Date(Date.UTC(y, mo - 1, d));
+  if (check.getUTCFullYear() !== y || check.getUTCMonth() !== mo - 1 || check.getUTCDate() !== d) return null;
   return `${y}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 }
 
@@ -259,7 +261,8 @@ async function convert(columns: ImportColumn[], row: Record<string, string>, fin
 
 /**
  * Checks (dry run) or loads rows. Rows are objects keyed by column path or label, as read from the sheet.
- * A row whose code already exists is "exists", never a duplicate; nothing half-saved when a row fails.
+ * A row whose code already exists is "exists", never a duplicate. Rows are saved one at a time, not in one
+ * transaction: a row that fails is reported as failed and the rows before it stay saved.
  */
 export async function importRows(def: MasterDefinition, rows: Record<string, string>[], options: { dryRun: boolean; firstRow?: number; baseCurrencyId?: string }, ctx: ServiceContext): Promise<RowResult[]> {
   const columns = await companyColumns(def);

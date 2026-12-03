@@ -120,9 +120,14 @@ async function currencyCodes(fromId: string, toId: string) {
   return { from: code(fromId), to: code(toId) };
 }
 
-/** Minor units of one currency in another at `rate`, rounded to the nearest minor unit. */
-export const applyRate = (amountMinor: number, rate: number, fromMinorUnits: number, toMinorUnits: number) =>
-  Math.round((amountMinor / 10 ** fromMinorUnits) * rate * 10 ** toMinorUnits);
+/**
+ * Minor units of one currency in another at `rate`, rounded to the nearest minor unit. Halves round away
+ * from zero (the absolute value is rounded and the sign restored), so a reversal mirrors the original.
+ */
+export const applyRate = (amountMinor: number, rate: number, fromMinorUnits: number, toMinorUnits: number) => {
+  const converted = (amountMinor / 10 ** fromMinorUnits) * rate * 10 ** toMinorUnits;
+  return Math.sign(converted) * Math.round(Math.abs(converted));
+};
 
 /** Converts an amount in minor units using the latest rate on or before `date` (see rateBetween). */
 export async function convertMoney(query: S.ConvertMoneyQuery) {
