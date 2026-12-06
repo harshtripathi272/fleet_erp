@@ -28,6 +28,8 @@ import { expiredBlockers } from '../compliance/compliance.service.js';
 import { assertStageAllows, currentStage, recordEvent, stageSnapshot, tripTypeFor } from './stages.js';
 import { carriedIn, driverBalance } from './ledger.js';
 import { announce } from './notices.js';
+import { recordError, recordUse, using } from '../connections/connections.service.js';
+import { logger } from '../../core/logger/index.js';
 import { Consignment } from './models/cargo.model.js';
 import { tripGate } from './gate.js';
 import { isFinished, isLoaded, working } from './legs.js';
@@ -156,17 +158,50 @@ export async function legFigures(plan: Array<{ placeId: unknown }>): Promise<Arr
     }
   }
   const waits = new Map((await BorderPost.find({ placeId: { $in: ids }, status: 'active' }).select('placeId typicalWaitHours').lean()).map((b) => [String(b.placeId), Number(b.typicalWaitHours ?? 0)]));
+  // Legs the routes master has no distance for: ask the switched-on map routing connection for the road
+  // route; any failure keeps the straight-line figure and is recorded on the connection (8 second limit).
+  const road = new Map<number, { km: number; hours: number }>();
+  const service = await using('routing');
+  if (service.via !== 'simulated') {
+    const wanted: number[] = [];
+    plan.forEach((stop, index) => {
+      const prev = plan[index - 1];
+      const here = String(stop.placeId);
+      if (!prev || String(prev.placeId) === here || known.has(`${String(prev.placeId)}-${here}`)) return;
+      if (byId.get(String(prev.placeId))?.location && byId.get(here)?.location) wanted.push(index);
+    });
+    let failed: string | undefined;
+    await Promise.all(wanted.map(async (index) => {
+      const a = byId.get(String(plan[index - 1]!.placeId))!.location as { lat: number; lng: number };
+      const b = byId.get(String(plan[index]!.placeId))!.location as { lat: number; lng: number };
+      try {
+        const answer = await service.capability.route([a, b], AbortSignal.timeout(8000));
+        if (Number.isFinite(answer.km) && answer.km > 0) road.set(index, { km: Math.round(answer.km), hours: answer.hours });
+      } catch (err) {
+        failed = (err as Error).message;
+      }
+    }));
+    if (failed) {
+      logger.warn({ err: failed }, 'Road route failed; using straight line x road factor');
+      await recordError(service.connection?._id, failed);
+    } else if (wanted.length) {
+      await recordUse(service.connection?._id);
+    }
+  }
   return plan.map((stop, index) => {
     const prev = plan[index - 1];
     const here = String(stop.placeId);
     let km = 0;
+    let drive: number | undefined;
     if (prev && String(prev.placeId) !== here) {
       const a = byId.get(String(prev.placeId))?.location as { lat: number; lng: number } | undefined;
       const b = byId.get(here)?.location as { lat: number; lng: number } | undefined;
-      km = known.get(`${String(prev.placeId)}-${here}`) ?? (a && b ? Math.round(haversineKm(a, b) * roadDistanceFactor) : 0);
+      const viaRoad = road.get(index);
+      km = known.get(`${String(prev.placeId)}-${here}`) ?? viaRoad?.km ?? (a && b ? Math.round(haversineKm(a, b) * roadDistanceFactor) : 0);
+      if (viaRoad && !known.has(`${String(prev.placeId)}-${here}`) && viaRoad.hours > 0) drive = viaRoad.hours;
     }
     const wait = byId.get(here)?.type === 'border' ? waits.get(here) ?? 0 : 0;
-    return { legKm: km, legHours: round(km / averageSpeedKmh + (index ? wait : 0), 1) };
+    return { legKm: km, legHours: round((drive ?? km / averageSpeedKmh) + (index ? wait : 0), 1) };
   });
 }
 
