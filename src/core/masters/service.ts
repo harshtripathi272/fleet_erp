@@ -29,7 +29,7 @@ export interface ServiceContext {
 }
 
 const SYSTEM_KEYS = new Set(['_id', 'id', 'version', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy', 'archivedAt', 'archivedBy', 'archiveReason']);
-const HIDDEN_KEYS = new Set(['geo']);
+const HIDDEN_KEYS = new Set(['geo', 'tenantId']);
 
 function maskValue(value: unknown): unknown {
   // An amount (a contract's price) is left out altogether; text keeps its last four characters.

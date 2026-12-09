@@ -28,6 +28,16 @@ export function scopedWordId(key: string, id = currentTenant().id) {
   return prefix && !key.startsWith(prefix) ? `${prefix}${key}` : key;
 }
 
+/** Word ids anywhere in a filter, including inside $or, $and and $nor. */
+function scopeFilterIds(filter: Record<string, unknown>, id: string): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...filter };
+  if ('_id' in out) out._id = scopeIdFilter(out._id, id);
+  for (const op of ['$or', '$and', '$nor']) {
+    if (Array.isArray(out[op])) out[op] = (out[op] as Record<string, unknown>[]).map((f) => (f && typeof f === 'object' ? scopeFilterIds(f, id) : f));
+  }
+  return out;
+}
+
 function scopeIdFilter(value: unknown, id: string): unknown {
   if (typeof value === 'string') return scopedWordId(value, id);
   if (value && typeof value === 'object' && !Array.isArray(value)) {
@@ -67,6 +77,8 @@ export function tenantScope(schema: Schema) {
     delete options.type;
     schema.index({ tenantId: 1, ...keys }, perCompany(options, path));
   });
+  // Paths inside arrays and sub-records keep their own index settings: those are led by tenantId too.
+  scopeNestedIndexes(schema, schema, '');
   const declared = (schema as unknown as { _indexes: [Record<string, unknown>, Record<string, unknown>][] })._indexes;
   for (const entry of declared) {
     const [fields, options = {}] = entry;
@@ -79,8 +91,7 @@ export function tenantScope(schema: Schema) {
   schema.pre(QUERIES as unknown as RegExp, function (this: Query<unknown, unknown>) {
     const id = currentTenant().id;
     if (wordIds) {
-      const filter = this.getFilter() as Record<string, unknown>;
-      if ('_id' in filter) this.setQuery({ ...filter, _id: scopeIdFilter(filter._id, id) });
+      this.setQuery(scopeFilterIds(this.getFilter() as Record<string, unknown>, id));
     }
     this.where({ tenantId: id });
     const update = this.getUpdate() as Record<string, unknown> | null;
@@ -90,6 +101,12 @@ export function tenantScope(schema: Schema) {
       if (!Object.keys(update).some((k) => k.startsWith('$')) && ['replaceOne', 'findOneAndReplace'].includes((this as unknown as { op?: string }).op ?? '')) update.tenantId = id;
     }
   });
+  // Bulk writes carry their own filters, past the query hooks: refused until one is needed and scoped.
+  for (const op of ['bulkWrite', 'bulkSave'] as const) {
+    schema.pre(op as never, function () {
+      throw new Error(`${op} is not limited to one company; use the single-record operations`);
+    });
+  }
   schema.pre('estimatedDocumentCount', function () {
     throw new Error('estimatedDocumentCount counts every company; use countDocuments');
   });
@@ -104,6 +121,8 @@ export function tenantScope(schema: Schema) {
     const id = currentTenant().id;
     const doc = this as unknown as { isNew: boolean; tenantId?: string; _id?: unknown };
     if (doc.isNew) {
+      // A new record is always the current company's, whatever the caller put in it.
+      doc.tenantId = id;
       if (wordIds && typeof doc._id === 'string') doc._id = scopedWordId(doc._id, id);
       return;
     }
@@ -119,6 +138,38 @@ export function tenantScope(schema: Schema) {
       }
     }
   });
+}
+
+type IndexedType = { _index?: unknown; schema?: Schema; embeddedSchemaType?: { _index?: unknown } };
+
+function scopeNestedIndexes(root: Schema, schema: Schema, prefix: string) {
+  schema.eachPath((path, type) => {
+    const t = type as unknown as IndexedType;
+    const full = `${prefix}${path}`;
+    // A list of plain values (tags: [{ type: String, index: true }]).
+    const element = t.embeddedSchemaType;
+    if (element?._index && full) moveIndex(root, element, full);
+    // A sub-record or a list of them: their own paths, and indexes declared on their schema.
+    if (t.schema && path !== '_id') {
+      if (prefix) moveIndex(root, t, full);
+      t.schema.eachPath((sub, subType) => {
+        const st = subType as unknown as IndexedType;
+        if (sub !== '_id' && st._index) moveIndex(root, st, `${full}.${sub}`);
+      });
+      scopeNestedIndexes(root, t.schema, `${full}.`);
+    }
+  });
+}
+
+function moveIndex(root: Schema, t: IndexedType, path: string) {
+  const index = t._index;
+  if (!index) return;
+  const options = typeof index === 'object' ? { ...(index as Record<string, unknown>) } : {};
+  if ('expires' in options || 'expireAfterSeconds' in options) return;
+  t._index = null;
+  const keys = typeof index === 'string' ? { [path]: index } : { [path]: (options.type as string | undefined) ?? 1 };
+  delete options.type;
+  root.index({ tenantId: 1, ...keys }, perCompany(options, path));
 }
 
 /**

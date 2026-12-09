@@ -97,6 +97,20 @@ describe('multi-tenant: many companies on one server', () => {
     }
   });
 
+  it('the scope can\'t be stepped around: a given tenantId, a bulk write, an un-run query', async () => {
+    const acmeT = (await tenantBySlug('acme'))!;
+    const bravoT = (await tenantBySlug('bravo'))!;
+    const Make = companyModels().VehicleMake!;
+    const planted = await runAsTenant(acmeT, () => Make.create({ code: 'PLANT', name: 'Planted', tenantId: bravoT.id }));
+    assert.equal(planted.tenantId, acmeT.id);
+    assert.equal(await runAsTenant(bravoT, () => Make.countDocuments({ code: 'PLANT' })), 0);
+    await assert.rejects(runAsTenant(bravoT, () => Make.bulkWrite([{ updateOne: { filter: { code: 'PLANT' }, update: { $set: { name: 'x' } } } }])), /not limited to one company/);
+    assert.equal((await runAsTenant(acmeT, () => Make.find({ code: 'PLANT' }))).length, 1);
+    // The API never shows the scope.
+    const listed = await api().get('/api/v1/vehicle-makes').query({ search: 'PLANT' }).set(as(acme));
+    assert.equal(listed.body.data[0].tenantId, undefined);
+  });
+
   it('records named by a word (settings, numbering series, data moves) are kept apart per company', async () => {
     const acmeT = (await tenantBySlug('acme'))!;
     const ids = (await mongoose.connection.db!.collection('migrations').find({}).toArray()).map((d) => String(d._id));

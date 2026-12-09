@@ -54,7 +54,12 @@ export function currentTenant(): Tenant {
 
 /** Runs `fn` as the given company: every model inside reads and writes only its records. */
 export function runAsTenant<T>(tenant: Tenant, fn: () => T): T {
-  return storage.run(tenant, fn);
+  return storage.run(tenant, () => {
+    const result = fn();
+    // A query handed back un-run (Model.find() without await) runs here, inside the company, not later outside it.
+    const query = result as unknown as { exec?: () => unknown; then?: unknown };
+    return (query && typeof query.exec === 'function' && typeof query.then === 'function' ? query.exec() : result) as T;
+  });
 }
 
 /** A key for anything kept in memory per company (caches, settings), so companies never see each other's. */
