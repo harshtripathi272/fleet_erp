@@ -8,6 +8,7 @@ import { FundRequest } from './models/funding.model.js';
 import { Expense } from './models/money.model.js';
 import { Trip } from './models/trip.model.js';
 import { log, resolve, type OpsContext } from './support.js';
+import { forEachCompany } from '../../core/tenancy/context.js';
 
 /**
  * A level that does not decide within its `escalateAfterHours` loses the request to the next level up.
@@ -83,7 +84,7 @@ let worker: NodeJS.Timeout | undefined;
 /** Runs escalateDue every `intervalMs` in this process. Safe on several instances: each move is taken once. */
 export function startEscalationWorker(intervalMs = 60_000) {
   if (worker) return;
-  worker = setInterval(() => { escalateDue().catch((err) => logger.error({ err }, 'Escalation worker failed')); }, intervalMs);
+  worker = setInterval(() => { void forEachCompany(() => escalateDue(), (err, t) => logger.error({ err, company: t.slug }, 'Escalation worker failed')); }, intervalMs);
   worker.unref();
 }
 export function stopEscalationWorker() { if (worker) clearInterval(worker); worker = undefined; }

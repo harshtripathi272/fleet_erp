@@ -20,6 +20,7 @@ import { OutboundMessage, type OutboundRecord } from './models/connection.model.
 import { outboxPlan, useForCompanyTemplate } from './whatsapp/service.js';
 import type { WaUse } from './whatsapp/templates.js';
 import { EVENTS, MessageTemplate, NotificationRule } from './models/messaging.model.js';
+import { forEachCompany } from '../../core/tenancy/context.js';
 
 /** Waits after the 1st, 2nd, ... failed attempt; after the last one the message is marked failed. */
 export const RETRY_MINUTES = [1, 5, 15, 60, 240];
@@ -306,7 +307,7 @@ let worker: NodeJS.Timeout | undefined;
 /** Runs processDue every `intervalMs` in this process. Safe on several instances: each message is claimed before sending. */
 export function startOutboxWorker(intervalMs = 30000) {
   if (worker) return;
-  worker = setInterval(() => { processDue().catch((err) => logger.error({ err }, 'Outbox worker failed')); }, intervalMs);
+  worker = setInterval(() => { void forEachCompany(() => processDue(), (err, t) => logger.error({ err, company: t.slug }, 'Outbox worker failed')); }, intervalMs);
   worker.unref();
 }
 export function stopOutboxWorker() { if (worker) clearInterval(worker); worker = undefined; }

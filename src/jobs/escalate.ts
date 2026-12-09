@@ -7,19 +7,19 @@
  */
 import { connectMongo, disconnectMongo } from '../core/db/mongo.js';
 import { logger } from '../core/logger/index.js';
-import { refreshRegional } from '../modules/company/regional.js';
+import { eachCompany } from './eachCompany.js';
 import { settleSends } from '../modules/messaging/dispatcher.js';
 import { escalateDue } from '../modules/operations/escalation.js';
 
 await connectMongo();
-// Its messages use the company's formats, like the server's.
-await refreshRegional();
 let failed = false;
 try {
-  const moved = await escalateDue();
-  // The messages go in the background: wait for them, or the process would end first.
-  await settleSends();
-  logger.info({ moved }, 'Escalation run finished');
+  failed = await eachCompany('Escalation run', async () => {
+    const moved = await escalateDue();
+    // The messages go in the background: wait for them, or the process would end first.
+    await settleSends();
+    logger.info({ moved }, 'Escalation run finished');
+  });
 } catch (err) {
   failed = true;
   logger.error({ err }, 'Escalation run crashed');

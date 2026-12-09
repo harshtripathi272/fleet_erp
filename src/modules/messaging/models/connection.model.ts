@@ -1,4 +1,5 @@
-import { Schema, model, type Types } from 'mongoose';
+import { Schema, type Types } from 'mongoose';
+import { model } from '../../../core/tenancy/model.js';
 
 // Connections themselves moved to src/modules/connections (#59); the outbox stays with messaging.
 export const OUTBOX_STATUSES = ['queued', 'sending', 'sent', 'failed', 'simulated', 'skipped'] as const;

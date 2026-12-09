@@ -1,37 +1,31 @@
 import { app } from './app.js';
 import { env } from './config/env.js';
 import { connectRedis, disconnectRedis } from './core/cache/redis.js';
-import { connectMongo, disconnectMongo, syncIndexes } from './core/db/mongo.js';
+import { connectMongo, disconnectMongo } from './core/db/mongo.js';
+import { forEachCompany } from './core/tenancy/context.js';
+import { ensureFirstDeveloper } from './modules/platform/developers.service.js';
+import { loadTenants, startPlatform } from './modules/platform/tenants.service.js';
 import { logger } from './core/logger/index.js';
-import { applyOwnerPasswordReset, ensureFirstOwner } from './modules/auth/auth.service.js';
 import { startMaintenanceWorker, stopMaintenanceWorker } from './modules/maintenance/maintenance.service.js';
 import { startExpiryWorker, stopExpiryWorker } from './modules/compliance/expiryReminders.js';
-import { ensureBillingMessages, ensureDefaultMessages } from './modules/messaging/defaults.js';
-import { migrateToConnections } from './modules/connections/migrate.js';
-import { applyCompanyFile } from './modules/setup/apply.js';
 import { settleSends, startOutboxWorker, stopOutboxWorker } from './modules/messaging/dispatcher.js';
 import { startEscalationWorker, stopEscalationWorker } from './modules/operations/escalation.js';
-import { ensureSystemRoles } from './modules/roles/roles.service.js';
 import { startTemplateRefresh, stopTemplateRefresh } from './modules/messaging/whatsapp/service.js';
 import { refreshRegional } from './modules/company/regional.js';
 
 await connectMongo();
-await syncIndexes();
-await ensureSystemRoles();
-// Message connections and the rate feed move onto connections, once (#59).
-await migrateToConnections();
-// A company kit's file: the company, its brand, areas, connections, roles, people and data (#76). Before the
-// first owner, so the invitation goes out with the company's brand and over its e-mail server.
-if (env.COMPANY_CONFIG) await applyCompanyFile(env.COMPANY_CONFIG);
-// Dates and numbers in the company's formats (#72); after the company file, which may set them.
-await refreshRegional();
-// With several instances, a change saved on one reaches the others within a minute.
-setInterval(() => { refreshRegional().catch((err) => logger.error({ err }, 'Could not refresh the regional settings')); }, 60_000).unref();
-await ensureFirstOwner();
-await applyOwnerPasswordReset();
-// A new installation starts with the default message templates and rules, once (#43).
-await ensureDefaultMessages();
-await ensureBillingMessages();
+// Every company on this server (multi-tenant), in one database: the records already here become the first company
+// once, then each active company starts (indexes, roles, migrations, its company file and first Owner for the first
+// company, regional formats, default messages).
+const started = await startPlatform();
+for (const r of started.filter((x) => !x.ok)) logger.error({ company: r.slug, error: r.error }, 'A company did not start; the others did');
+await ensureFirstDeveloper();
+// With several instances, a change saved on one reaches the others within a minute: each company's formats, and the list.
+setInterval(() => {
+  loadTenants()
+    .then(() => forEachCompany(() => refreshRegional(), (err, t) => logger.error({ err, company: t.slug }, 'Could not refresh the regional settings')))
+    .catch((err) => logger.error({ err }, 'Could not read the list of companies'));
+}, 60_000).unref();
 await connectRedis();
 // Retries and delayed messages go out from here: only in the server, so scripts and tests that load the app don't start it.
 startOutboxWorker();

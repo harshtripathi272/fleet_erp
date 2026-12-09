@@ -18,6 +18,7 @@ import { renderPdf, type PdfBlock, type PdfLayout } from './pdf.js';
 import { statement } from './settlements.service.js';
 import { currencyInfo, formatMoney, litres } from './support.js';
 import { driverName, partyName, placeName, plateOf, routeLabel, trailerPlate } from './trips.service.js';
+import { companyFileKey } from '../../core/tenancy/context.js';
 
 /**
  * The trip sheet and the driver statement as PDF files, laid out by the company's default print
@@ -64,7 +65,7 @@ async function money(amount: unknown) {
 /** Stored on the record it prints, so it opens for whoever may read that record (#105). */
 async function store(name: string, body: Buffer, actorId: string, use: { entity: string; recordId: string }) {
   const at = new Date();
-  const key = `${at.toISOString().slice(0, 7)}/${randomUUID()}.pdf`;
+  const key = companyFileKey(`${at.toISOString().slice(0, 7)}/${randomUUID()}.pdf`);
   const { store: files, connectionId } = await storeForNew();
   await files.put(key, body, 'application/pdf');
   const file = await StoredFile.create({ name, mime: 'application/pdf', size: body.length, sha256: createHash('sha256').update(body).digest('hex'), key, uploadedBy: actorId, connectionId, at, usedBy: [{ ...use, field: 'printout' }] });

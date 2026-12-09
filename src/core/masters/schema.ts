@@ -1,4 +1,5 @@
-import mongoose, { Schema, model, type Model, type SchemaDefinition, type SchemaOptions } from 'mongoose';
+import mongoose, { Schema, type Model, type SchemaDefinition, type SchemaOptions } from 'mongoose';
+import { model } from '../tenancy/model.js';
 
 export const { ObjectId } = Schema.Types;
 export const STATUSES = ['active', 'inactive', 'archived'] as const;

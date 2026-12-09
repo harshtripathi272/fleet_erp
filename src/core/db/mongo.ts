@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { env } from '../../config/env.js';
 import { logger } from '../logger/index.js';
+import { syncCompanyIndexes } from '../tenancy/model.js';
 
 mongoose.set('strictQuery', true);
 
@@ -10,10 +11,13 @@ export async function connectMongo(uri: string = env.MONGODB_URI): Promise<typeo
   return connection;
 }
 
-/** Builds every declared index so unique constraints exist before requests arrive. */
+/** Builds every declared index, so unique rules hold before requests arrive. */
 export async function syncIndexes(): Promise<void> {
   const { migrateUserIndexes } = await import('../../modules/users/user.model.js');
   await migrateUserIndexes();
+  // Every company's records in one database: marked with their company, and indexes led by it.
+  await syncCompanyIndexes();
+  // Models declared straight on mongoose (the platform's own) are built too.
   await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
 }
 

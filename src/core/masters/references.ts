@@ -2,6 +2,7 @@ import mongoose, { Types, type SchemaType } from 'mongoose';
 import { ValidationError } from '../errors/index.js';
 import { getMaster, getRefTarget, listMasters, referencesTo, refsOf } from './registry.js';
 import type { MasterDefinition, Plain } from './types.js';
+import { companyModel, companyModelNames } from '../tenancy/model.js';
 
 /** Collects the values found at a dotted path, walking through arrays. */
 export function valuesAt(source: unknown, path: string): unknown[] {
@@ -78,9 +79,9 @@ async function recordsUsing(targetKey: string, id: string): Promise<Usage[]> {
   if (!target || target === 'User') return [];
   const masters = new Set(listMasters().map((m) => m.model.modelName));
   const usage: Usage[] = [];
-  for (const name of mongoose.modelNames()) {
+  for (const name of companyModelNames()) {
     if (masters.has(name) || NOT_HISTORY.has(name)) continue;
-    const model = mongoose.model(name);
+    const model = companyModel(name);
     for (const { path, ref } of refPaths(model.schema)) {
       if (ref !== target) continue;
       const count = await model.countDocuments({ [path]: new Types.ObjectId(id) });

@@ -100,7 +100,8 @@ function describeSchema(schema: Schema, def: MasterDefinition, keys: Map<string,
     out.push(info);
     if (subSchema) describeSchema(subSchema, def, keys, full, out);
   });
-  return out.filter((f) => f.path !== '_id' && !f.path.endsWith('._id'));
+  // tenantId is the company scope (multi-tenant): set by the server, never a field anyone fills in.
+  return out.filter((f) => f.path !== '_id' && !f.path.endsWith('._id') && f.path !== 'tenantId');
 }
 
 const toJson = (schema: z.ZodType | undefined) => {
