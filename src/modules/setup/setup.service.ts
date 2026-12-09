@@ -105,7 +105,7 @@ export async function fromInstallation(): Promise<{ file: CompanyFileInput; atta
       settings: x.settings ?? {}, secrets: x.secrets ?? {}, webhookSecretEnv: x.webhookSecretEnv,
     })) as CompanyFileInput['connections'],
     roles: roles.map((r) => defined({ key: r.key, name: r.name, description: r.description, permissions: ((r.permissions ?? []) as Plain[]).map((p) => ({ resource: p.resource, actions: p.actions })) })) as CompanyFileInput['roles'],
-    owner: { email: env.OWNER_EMAIL ?? String(firstOwner?.email ?? ''), ...(firstOwner?.name ? { name: String(firstOwner.name) } : {}) },
+    owner: { email: (currentTenant().isDefault ? env.OWNER_EMAIL : undefined) ?? String(firstOwner?.email ?? ''), ...(firstOwner?.name ? { name: String(firstOwner.name) } : {}) },
     // Everyone at a desk, except the demonstration's own sign-ins.
     staff: people.filter((p) => p !== firstOwner && !String(p.email).endsWith('.test') && p.email).map((p) => defined({
       name: p.name, email: p.email, phone: p.phone, roles: ((p.roleIds ?? []) as unknown[]).map((id) => roleKey.get(String(id))).filter(Boolean),

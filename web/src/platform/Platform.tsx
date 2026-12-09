@@ -90,7 +90,7 @@ function Shell({ children, developer, onSignOut }: { children: ReactNode; develo
   return (
     <div className="platform">
       <header className="platform-bar">
-        <strong>Marichi Fleet platform</strong>
+        <strong>Platform</strong>
         {developer && (
           <span className="platform-who">
             {developer.email}

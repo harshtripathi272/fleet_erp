@@ -6,6 +6,7 @@ import { date, regional, setRegional } from '../src/core/format/regional.js';
 import { hashPassword } from '../src/core/security/password.js';
 import { connectionFor, currentTenant, runAsTenant } from '../src/core/tenancy/context.js';
 import { companyLink } from '../src/core/tenancy/settings.js';
+import { mayReadSecret, secretEnvName } from '../src/core/connections/registry.js';
 import { Developers, Tenants } from '../src/modules/platform/platform.models.js';
 import { createTenant, loadTenants, startPlatform, tenantBySlug } from '../src/modules/platform/tenants.service.js';
 
@@ -106,6 +107,25 @@ describe('multi-tenant: many companies on one server', () => {
     await runAsTenant((await tenantBySlug('acme'))!, async () => {
       assert.match(companyLink('#reset=x'), /\?company=acme#reset=x$/);
     });
+  });
+
+  it('a company reads only server secrets named for it, never the server\'s own or another company\'s', async () => {
+    const acmeT = (await tenantBySlug('acme'))!;
+    runAsTenant(acmeT, () => {
+      assert.match(secretEnvName('WA', 'accessToken'), /^CONNECTION_ACME_WA_ACCESS_TOKEN$/);
+      assert.equal(mayReadSecret('CONNECTION_ACME_WA_ACCESS_TOKEN'), true);
+      for (const name of ['SMTP_PASS', 'RATE_FEED_API_KEY', 'MESSAGING_TWILIO', 'CONNECTION_BRAVO_WA_ACCESS_TOKEN', 'CONNECTION_WA_ACCESS_TOKEN', 'JWT_SECRET']) assert.equal(mayReadSecret(name), false, name);
+    });
+    // The first company keeps the names it always had.
+    assert.equal(mayReadSecret('SMTP_PASS'), true);
+    assert.equal(secretEnvName('WA', 'accessToken'), 'CONNECTION_WA_ACCESS_TOKEN');
+  });
+
+  it('the company code is read whatever the letter case of the address', async () => {
+    const res = await api().get('/API/V1/T/ACME/vehicle-makes').query({ search: 'ACMEMAKE' }).set({ Authorization: `Bearer ${acme.token}` });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.length, 1);
+    assert.equal((await api().get('/API/v1/vehicle-makes').set({ Authorization: `Bearer ${acme.token}` })).status, 401);
   });
 
   it('an unknown company code is refused plainly', async () => {

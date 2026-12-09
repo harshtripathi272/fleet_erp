@@ -35,6 +35,9 @@ const toTenant = (r: TenantRecord): Tenant => ({
 });
 
 let tenants: Tenant[] = [];
+let loadedAt = 0;
+// How old the list may be when a request reads it: a company suspended on another server closes here within this.
+const FRESH_MS = 10_000;
 // The timers (reminders, outbox, escalations) run once for each company on this list.
 setTenantLister(() => tenants);
 
@@ -42,15 +45,22 @@ setTenantLister(() => tenants);
 export async function loadTenants(): Promise<Tenant[]> {
   const records = await Tenants().find().sort({ createdAt: 1 }).lean<TenantRecord[]>();
   tenants = records.map(toTenant);
+  loadedAt = Date.now();
   setDefaultTenant(tenants.find((t) => t.isDefault) ?? null);
   return tenants;
 }
 
 export const allTenants = () => tenants;
 
+/** Reads the list again when it is older than a few seconds, so a suspension on another server reaches this one. */
+export async function freshTenants() {
+  if (Date.now() - loadedAt > FRESH_MS) await loadTenants();
+}
+
 /** The company with this code, read from the database when it is not in the list yet (another server made it). */
 export async function tenantBySlug(slug: string): Promise<Tenant | null> {
   const code = slug.trim().toLowerCase();
+  await freshTenants();
   const known = tenants.find((t) => t.slug === code);
   if (known) return known;
   if (!SLUG.test(code)) return null;
@@ -189,7 +199,8 @@ export async function createTenant(input: NewTenant, actor: Actor) {
   const existing = await connectionFor(dbName).db!.listCollections({}, { nameOnly: true }).toArray();
   if (existing.length) throw new ConflictError(`The database ${dbName} already holds data. Choose another code.`);
 
-  const record = await Tenants().create({ slug, name: input.name.trim(), dbName, status: 'active', isDefault: false, settings, notes: input.notes, createdBy: actor.developerEmail });
+  // Closed while it is being made: nobody can reach it (and sign up as its Owner) before its Owner exists.
+  const record = await Tenants().create({ slug, name: input.name.trim(), dbName, status: 'suspended', suspendedReason: 'Being made', isDefault: false, settings, notes: input.notes, createdBy: actor.developerEmail });
   const tenant = toTenant(record.toObject() as TenantRecord);
   try {
     await startTenant(tenant);
@@ -207,6 +218,8 @@ export async function createTenant(input: NewTenant, actor: Actor) {
       await refreshRegional();
       return user;
     });
+    await Tenants().updateOne({ _id: record._id }, { $set: { status: 'active' }, $unset: { suspendedReason: 1 } });
+    tenant.status = 'active';
     await loadTenants();
     await log(actor, 'create', tenant, `Created the company ${tenant.name} (${slug}) with the Owner ${owner.email}`);
     return { tenant: await describe(tenant), owner: { email: owner.email, password: input.ownerPassword ? undefined : password } };

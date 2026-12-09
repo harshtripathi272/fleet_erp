@@ -1,6 +1,7 @@
 import nodemailer, { type Transporter } from 'nodemailer';
 import { env } from '../../config/env.js';
 import { logger } from '../logger/index.js';
+import { perTenant } from '../tenancy/context.js';
 
 export interface MailAttachment { filename: string; content: Buffer; contentType?: string }
 export interface MailMessage {
@@ -69,7 +70,8 @@ type MailRoute = (message: MailMessage) => Promise<boolean>;
 let route: MailRoute | null = null;
 export function routeMail(next: MailRoute | null) { route = next; }
 
-const outbox: SentMail[] = [];
+// Each company sees only its own (multi-tenant).
+const outboxes = perTenant<SentMail[]>(() => []);
 
 /** Sends an e-mail: through the messaging dispatcher when it is loaded, else over the server's SMTP settings. */
 export async function sendMail(message: MailMessage): Promise<boolean> {
@@ -90,6 +92,7 @@ export async function sendMail(message: MailMessage): Promise<boolean> {
     }
   }
   if (env.NODE_ENV !== 'production') {
+    const outbox = outboxes.get();
     outbox.unshift({ ...message, at: new Date().toISOString(), delivered });
     outbox.length = Math.min(outbox.length, 20);
   }
@@ -97,5 +100,5 @@ export async function sendMail(message: MailMessage): Promise<boolean> {
 }
 
 /** Recent messages, kept outside production only so the test console can show them. */
-export function recentMail(): SentMail[] { return [...outbox]; }
-export function clearMail() { outbox.length = 0; }
+export function recentMail(): SentMail[] { return [...outboxes.get()]; }
+export function clearMail() { outboxes.clear(true); }

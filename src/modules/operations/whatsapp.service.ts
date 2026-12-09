@@ -26,6 +26,7 @@ import { dispatchTrip, driverTripNow } from './trips.service.js';
 import type * as S from './operations.schema.js';
 import { answerAboutPhoto, sortOutPhoto } from './whatsappPapers.js';
 import { simulatorOn } from '../../core/tenancy/settings.js';
+import { currentTenant } from '../../core/tenancy/context.js';
 
 /** The driver's open trip, which a WhatsApp message without a trip is filed against. */
 async function openTripOf(driverId: unknown) {
@@ -124,6 +125,13 @@ async function staffContext(userId: unknown): Promise<OpsContext | null> {
 
 const phoneVariants = (phone: string) => [phone, phone.replace(/^\+/, ''), `+${phone.replace(/^\+/, '')}`];
 
+const webhookSecret = () => {
+  const tenant = currentTenant();
+  if (tenant.isDefault) return env.MARICHI_TALKS_WEBHOOK_SECRET;
+  const own = process.env[`MARICHI_TALKS_WEBHOOK_SECRET_${tenant.slug.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}`];
+  return own && own.length >= 16 ? own : undefined;
+};
+
 /** Compares secrets in constant time (hashing first so different lengths compare safely). */
 const sameSecret = (a: string, b: string) => timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
@@ -133,8 +141,11 @@ const sameSecret = (a: string, b: string) => timingSafeEqual(createHash('sha256'
  * The body format is provisional until the Marichi Talks webhook format is known.
  */
 export async function inbound(secret: string | undefined, body: S.InboundInput) {
-  if (!env.MARICHI_TALKS_WEBHOOK_SECRET) throw new ServiceUnavailableError('The WhatsApp webhook is not configured');
-  if (!sameSecret(secret ?? '', env.MARICHI_TALKS_WEBHOOK_SECRET)) throw new ForbiddenError('Wrong webhook secret');
+  // Each company has its own secret (multi-tenant): the first company's is MARICHI_TALKS_WEBHOOK_SECRET; another's is
+  // MARICHI_TALKS_WEBHOOK_SECRET_<CODE>, so knowing one company's secret never opens another's webhook.
+  const expected = webhookSecret();
+  if (!expected) throw new ServiceUnavailableError('The WhatsApp webhook is not configured');
+  if (!sameSecret(secret ?? '', expected)) throw new ForbiddenError('Wrong webhook secret');
   const phones = phoneVariants(body.from);
   const driver = await Driver.findOne({ status: 'active', $or: [{ whatsapp: { $in: phones } }, { phone: { $in: phones } }] }).select('_id name').lean();
   if (driver) {

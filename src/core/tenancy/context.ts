@@ -119,8 +119,9 @@ export function setTenantLister(next: () => Tenant[]) {
  * One company's failure never stops the others: it is reported to `onError` and the next company runs.
  */
 export async function forEachCompany(fn: () => Promise<unknown>, onError: (err: unknown, tenant: Tenant) => void = () => undefined) {
-  const list = lister().filter((t) => t.status === 'active');
-  for (const tenant of list.length ? list : [defaultTenant()]) {
+  const all = lister();
+  // A server with a list runs only its active companies; one with no list (one company) runs the default.
+  for (const tenant of all.length ? all.filter((t) => t.status === 'active') : [defaultTenant()]) {
     try {
       await runAsTenant(tenant, fn);
     } catch (err) {
