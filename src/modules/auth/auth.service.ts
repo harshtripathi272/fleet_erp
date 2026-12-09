@@ -20,6 +20,8 @@ import type { LoginInput, RegisterInput } from './auth.schema.js';
 import { PasswordReset } from './passwordReset.model.js';
 import { Session } from './session.model.js';
 import { SystemState } from './systemState.model.js';
+import { copyPurpose, trialEnds as trialEndsOn, companyLink } from '../../core/tenancy/settings.js';
+import { currentTenant } from '../../core/tenancy/context.js';
 
 export interface ClientInfo { ip?: string; userAgent?: string; }
 const INVALID_LOGIN = 'Invalid e-mail or password';
@@ -42,7 +44,8 @@ async function startSession(user: { _id: Id; tokenVersion?: number }, client: Cl
     ip: client.ip,
     lastUsedAt: new Date(),
   });
-  const access = signAccessToken({ sub: String(user._id), sid: String(session._id), tv: user.tokenVersion ?? 0 });
+  // The token names its company: it opens nothing in any other company's database (multi-tenant).
+  const access = signAccessToken({ sub: String(user._id), sid: String(session._id), tv: user.tokenVersion ?? 0, tid: currentTenant().id });
   return { accessToken: access.token, accessTokenExpiresAt: access.expiresAt, refreshToken, refreshTokenExpiresAt: session.expiresAt };
 }
 
@@ -51,6 +54,15 @@ async function sessionResponse(userId: Id, client: ClientInfo, familyId?: string
   if (!user) throw new UnauthorizedError();
   const tokens = await startSession(user, client, familyId);
   return { ...tokens, user: presentUser(user as unknown as Plain), roles: await rolesOf(user.roleIds ?? []) };
+}
+
+/**
+ * A developer opening a company for support (multi-tenant): a session as the given user, made by the platform. The
+ * company's own log records it, so the company can see who came in and when.
+ */
+export async function supportSession(userId: Id, client: ClientInfo, developerEmail: string) {
+  await audit({ entity: 'users', entityId: userId, action: 'update', summary: `Signed in for support by the platform developer ${developerEmail}` });
+  return sessionResponse(userId, client);
 }
 
 /** Atomically claims the first-owner slot; true only for the first caller. */
@@ -240,7 +252,7 @@ export async function issuePasswordReset(emailAddress: string, purpose: 'reset' 
     expiresAt: new Date(Date.now() + (purpose === 'invite' ? 72 * 60 : env.PASSWORD_RESET_TTL_MINUTES) * 60000),
   });
   // The web app opens a "choose your password" screen for this link.
-  const link = `${env.APP_URL}/#reset=${token}`;
+  const link = companyLink(`#reset=${token}`);
   const product = await productName();
   const sent = await sendMail({
     to: user.email!,
@@ -296,8 +308,8 @@ export async function signInOptions() {
   // A copy with the sample operation, or set up as a demonstration, says so before anyone signs in (#103).
   const demo = Boolean(sample) || companyFile?.value?.file?.purpose === 'demo';
   // A trial copy says how long it has left, from three days before the end (#95); nothing is enforced.
-  const trialEnds = env.COPY_PURPOSE === 'trial' ? env.TRIAL_ENDS ?? null : null;
-  return { company: company?.tradingName || company?.legalName || null, firstOwner, signUp: firstOwner || company?.allowSelfRegistration === true, demo: demo && env.COPY_PURPOSE === 'demo', trialEnds, mail: Boolean(mailer.send && !mailer.simulated) };
+  const trialEnds = trialEndsOn();
+  return { company: company?.tradingName || company?.legalName || null, firstOwner, signUp: firstOwner || company?.allowSelfRegistration === true, demo: demo && copyPurpose() === 'demo', trialEnds, mail: Boolean(mailer.send && !mailer.simulated) };
 }
 
 export async function resetPassword(token: string, password: string) {

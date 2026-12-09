@@ -12,6 +12,7 @@ import * as Fmt from '../../core/format/regional.js';
 import { Currency } from './models/currency.model.js';
 import { ExchangeRate } from './models/exchangeRate.model.js';
 import { RateFeedRun } from './models/rateFeedRun.model.js';
+import { serverSecret } from '../../core/connections/registry.js';
 
 /**
  * The daily exchange-rate feed (issue #22). Rates are stored in the exchange-rates master as
@@ -44,7 +45,7 @@ function keysSet(connection: Plain | null) {
   const provider = providerFor('rates', String(connection.provider));
   return (provider?.secrets ?? []).filter((s) => s.required).every((s) => {
     const name = (connection.secrets as Record<string, string> | undefined)?.[s.key];
-    return Boolean(name && process.env[name]);
+    return Boolean(serverSecret(name));
   });
 }
 

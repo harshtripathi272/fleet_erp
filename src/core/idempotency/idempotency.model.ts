@@ -1,4 +1,5 @@
-import { model, Schema, type Types } from 'mongoose';
+import { Schema, type Types } from 'mongoose';
+import { model } from '../tenancy/model.js';
 import { ObjectId } from '../masters/schema.js';
 
 /** How long a key is remembered. A phone that was offline longer than this sends its item as new. */

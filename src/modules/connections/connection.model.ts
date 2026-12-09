@@ -1,4 +1,5 @@
-import { model, Schema } from 'mongoose';
+import { Schema } from 'mongoose';
+import { model } from '../../core/tenancy/model.js';
 import { KINDS } from '../../core/connections/index.js';
 import { codeNameFields, uniqueIndex } from '../../core/masters/define.js';
 import { masterModel, masterSchema } from '../../core/masters/schema.js';

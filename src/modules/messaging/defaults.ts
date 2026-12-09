@@ -1,4 +1,5 @@
-import { model, Schema } from 'mongoose';
+import { Schema } from 'mongoose';
+import { model } from '../../core/tenancy/model.js';
 import { logger } from '../../core/logger/index.js';
 import { getMaster } from '../../core/masters/registry.js';
 import * as MasterService from '../../core/masters/service.js';

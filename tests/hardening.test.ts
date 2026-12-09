@@ -199,10 +199,11 @@ describe('indexes for the desks', () => {
   test('the queues the desks read are indexed', async () => {
     const has = async (model: { collection: { indexes(): Promise<Array<{ key: Record<string, unknown> }>> } }, key: Record<string, number>) =>
       (await model.collection.indexes()).some((i) => JSON.stringify(i.key) === JSON.stringify(key));
-    assert.ok(await has(FundRequest, { status: 1, createdAt: 1 }));
-    assert.ok(await has(Expense, { status: 1, at: 1 }));
-    assert.ok(await has(DriverDocument, { status: 1, kind: 1, at: 1 }));
-    assert.ok(await has(Consignment, { 'shortage.status': 1 }));
-    assert.ok(await has(Trip, { createdAt: -1 }));
+    // Every index is led by the company (multi-tenant): a desk only ever reads its own company's queue.
+    assert.ok(await has(FundRequest, { tenantId: 1, status: 1, createdAt: 1 }));
+    assert.ok(await has(Expense, { tenantId: 1, status: 1, at: 1 }));
+    assert.ok(await has(DriverDocument, { tenantId: 1, status: 1, kind: 1, at: 1 }));
+    assert.ok(await has(Consignment, { tenantId: 1, 'shortage.status': 1 }));
+    assert.ok(await has(Trip, { tenantId: 1, createdAt: -1 }));
   });
 });

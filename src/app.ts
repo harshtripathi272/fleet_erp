@@ -12,6 +12,7 @@ import { precompressed } from './middleware/precompressed.js';
 import { rejectOperators } from './middleware/rejectOperators.js';
 import { requestId } from './middleware/requestId.js';
 import { requestLogger } from './middleware/requestLogger.js';
+import { tenantContext } from './middleware/tenant.js';
 import { securityHeaders } from './middleware/securityHeaders.js';
 import auditRouter from './modules/audit/audit.router.js';
 import authRouter from './modules/auth/auth.router.js';
@@ -33,6 +34,7 @@ import brandRouter from './modules/company/brand.router.js';
 import operationsRouter, { webhookRouter } from './modules/operations/operations.router.js';
 import organisationRouter from './modules/organisation/organisation.router.js';
 import partiesRouter from './modules/parties/parties.router.js';
+import platformRouter from './modules/platform/platform.router.js';
 import rolesRouter from './modules/roles/roles.router.js';
 import setupKitRouter from './modules/setup/setup.router.js';
 import installationRouter from './modules/setup/installation.router.js';
@@ -47,6 +49,8 @@ app.use(securityHeaders);
 app.use(cors);
 app.use(requestId);
 app.use(requestLogger);
+// Which company each request is for (multi-tenant), before any route reads a database.
+app.use(tenantContext);
 app.use('/api', compressJson);
 // Signed calls from outside services, checked over the exact bytes sent, so before the JSON parser (#59).
 app.use('/api/v1/hooks', hooksRouter);
@@ -65,6 +69,8 @@ if (env.CONSOLE_ENABLED) {
 app.use('/api/v1/brand', brandRouter);
 
 app.use('/api/v1/health', healthRouter);
+// The platform dashboard: developers and every company. Its own sign-in; a company's token opens nothing here.
+app.use('/api/v1/platform', platformRouter);
 app.use('/api/v1/auth', authRouter);
 app.use('/api/v1/meta', authenticate, metaRouter);
 app.use('/api/v1/company', authenticate, companyRouter);

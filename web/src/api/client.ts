@@ -4,6 +4,8 @@
  * use), retries, and signs out when the refresh fails.
  */
 
+import { apiBase, sessionKey } from "./company";
+
 export interface Tokens {
   accessToken: string;
   accessTokenExpiresAt?: string;
@@ -22,12 +24,12 @@ export interface Page<T> {
   meta: { page: number; limit: number; total: number; totalPages: number; hasNextPage: boolean };
 }
 
-const KEY = "fleet.fleet.session";
+const key = () => sessionKey("fleet.fleet.session");
 const listeners = new Set<() => void>();
 
 function read(): Tokens | null {
   try {
-    const raw = localStorage.getItem(KEY);
+    const raw = localStorage.getItem(key());
     return raw ? (JSON.parse(raw) as Tokens) : null;
   } catch {
     return null;
@@ -36,6 +38,8 @@ function read(): Tokens | null {
 let tokens: Tokens | null = read();
 
 export const hasSession = () => Boolean(tokens?.refreshToken);
+/** After switching company on the sign-in page: that company's own session, if this device has one. */
+export const reloadTokens = () => { tokens = read(); };
 export const onSignedOut = (fn: () => void) => {
   listeners.add(fn);
   return () => {
@@ -46,8 +50,8 @@ export const onSignedOut = (fn: () => void) => {
 export function setTokens(next: Tokens | null) {
   tokens = next;
   try {
-    if (next) localStorage.setItem(KEY, JSON.stringify(next));
-    else localStorage.removeItem(KEY);
+    if (next) localStorage.setItem(key(), JSON.stringify(next));
+    else localStorage.removeItem(key());
   } catch {
     /* private mode: the session lasts for this tab */
   }
@@ -56,7 +60,7 @@ export function setTokens(next: Tokens | null) {
 
 /** Another tab signed in, refreshed or signed out. */
 window.addEventListener("storage", (event) => {
-  if (event.key !== KEY) return;
+  if (event.key !== key()) return;
   tokens = read();
   if (!tokens) listeners.forEach((fn) => fn());
 });
@@ -66,7 +70,7 @@ function refresh(): Promise<boolean> {
   refreshing ??= (async () => {
     const refreshToken = tokens?.refreshToken;
     if (!refreshToken) return false;
-    const res = await fetch("/api/v1/auth/refresh", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refreshToken }) });
+    const res = await fetch(`${apiBase()}/auth/refresh`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refreshToken }) });
     if (!res.ok) {
       // A tab that refreshed first already stored a new pair.
       const stored = read();
@@ -100,7 +104,7 @@ function url(path: string, query?: Query) {
   const params = new URLSearchParams();
   for (const [k, v] of Object.entries(query ?? {})) if (v !== undefined && v !== null && v !== "") params.set(k, String(v));
   const qs = params.toString();
-  return `/api/v1${path}${qs ? `?${qs}` : ""}`;
+  return `${apiBase()}${path}${qs ? `?${qs}` : ""}`;
 }
 
 async function send(path: string, options: Options) {
@@ -127,7 +131,7 @@ export const api = async <T = unknown>(path: string, options: Options = {}) => (
 
 /** A signed-in request with a raw body or a binary answer (uploads and downloads), refreshed like the rest. */
 export async function authorizedFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  const go = () => fetch(`/api/v1${path}`, { ...init, headers: { ...(init.headers as Record<string, string>), ...(tokens?.accessToken ? { Authorization: `Bearer ${tokens.accessToken}` } : {}) } });
+  const go = () => fetch(`${apiBase()}${path}`, { ...init, headers: { ...(init.headers as Record<string, string>), ...(tokens?.accessToken ? { Authorization: `Bearer ${tokens.accessToken}` } : {}) } });
   let res = await go();
   if (res.status === 401 && (await refresh())) res = await go();
   if (!res.ok) {

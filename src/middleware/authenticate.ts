@@ -6,6 +6,7 @@ import { Session } from '../modules/auth/session.model.js';
 import { Role } from '../modules/roles/role.model.js';
 import { User } from '../modules/users/user.model.js';
 import { permissionChecker } from './authorize.js';
+import { currentTenant } from '../core/tenancy/context.js';
 
 /** Requires `Authorization: Bearer <access token>` for an active user and live session. */
 export const authenticate: RequestHandler = Object.assign<RequestHandler, { meta: object }>(async (req, _res, next) => {
@@ -14,6 +15,10 @@ export const authenticate: RequestHandler = Object.assign<RequestHandler, { meta
   const claims = verifyAccessToken(header.slice(7).trim());
   if (!claims) throw new UnauthorizedError('Session expired or invalid. Sign in again.');
   if (!/^[0-9a-f]{24}$/.test(claims.sub) || !/^[0-9a-f]{24}$/.test(claims.sid)) throw new UnauthorizedError('Session expired or invalid. Sign in again.');
+  // A session opens only its own company (multi-tenant). A token from before companies (no tid) belongs to the default one.
+  if ((claims.tid ?? 'default') !== currentTenant().id && !(claims.tid === undefined && currentTenant().isDefault)) {
+    throw new UnauthorizedError('This sign-in is for another company. Sign in again.');
+  }
   const [user, session] = await Promise.all([
     User.findById(claims.sub).select('status tokenVersion email name roleIds driverId mustChangePassword').lean(),
     Session.exists({ _id: claims.sid, userId: claims.sub, revokedAt: null, expiresAt: { $gt: new Date() } }),

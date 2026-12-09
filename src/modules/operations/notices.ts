@@ -6,6 +6,7 @@ import type { Plain } from '../../core/masters/types.js';
 import { type DispatchInput, notify } from '../messaging/dispatcher.js';
 import { currencyInfo, type OpsContext } from './support.js';
 import { plateOf, routeLabel, trailerPlate } from './trips.service.js';
+import { companyLink } from '../../core/tenancy/settings.js';
 
 /**
  * The messages a step sends on the company's chosen channels (e-mail, SMS, WhatsApp), through the
@@ -54,7 +55,7 @@ export async function announce(event: Event, trip: Plain | null | undefined, ctx
     const ref = notice.ref ?? (trip ? { kind: 'trips', id: trip._id ?? trip.id } : undefined);
     await notify({
       event,
-      variables: { link: env.APP_URL, ...(await tripValues(trip)), ...notice.variables },
+      variables: { link: companyLink(), ...(await tripValues(trip)), ...notice.variables },
       driverId: driverId ? String(driverId) : undefined,
       partyId: partyId ? String(partyId) : undefined,
       ref: ref ? { kind: ref.kind, id: String(ref.id) } : undefined,

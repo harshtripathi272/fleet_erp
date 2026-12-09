@@ -4,6 +4,7 @@ import { ApiResponse } from '../../core/response/index.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
 import { clientIp } from '../../core/rateLimit/index.js';
 import * as AuthService from './auth.service.js';
+import { simulatorOn } from '../../core/tenancy/settings.js';
 
 const client = (req: Request): AuthService.ClientInfo => ({ ip: clientIp(req), userAgent: req.get('user-agent') });
 const auth = (req: Request) => req.auth!;
@@ -27,7 +28,7 @@ export const logoutAll = asyncHandler(async (req, res) => {
 });
 export const me = asyncHandler(async (req, res) => {
   // `simulators`: whether this installation allows the simulated phone and drive, so screens can hide them.
-  ApiResponse.success(res, { ...(await AuthService.me(auth(req).userId)), permissions: auth(req).permissions, simulators: env.DRIVER_PHONE_SIMULATOR });
+  ApiResponse.success(res, { ...(await AuthService.me(auth(req).userId)), permissions: auth(req).permissions, simulators: simulatorOn() });
 });
 export const updateMe = asyncHandler(async (req, res) => {
   ApiResponse.success(res, await AuthService.updateMe(auth(req).userId, req.body), 'Profile updated');

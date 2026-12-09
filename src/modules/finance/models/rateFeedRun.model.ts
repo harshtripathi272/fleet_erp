@@ -1,4 +1,5 @@
-import { Schema, model } from 'mongoose';
+import { Schema } from 'mongoose';
+import { model } from '../../../core/tenancy/model.js';
 
 /** One attempt to fetch the day's exchange rates: what was stored, skipped, or why it failed. */
 const rateFeedRunSchema = new Schema({

@@ -10,6 +10,7 @@ import type { MasterDefinition, Plain } from '../../core/masters/types.js';
 import * as Fmt from '../../core/format/regional.js';
 import * as S from './messaging.schema.js';
 import { CHANNEL_NAMES, EVENT_NAMES, EVENTS, MESSAGE_CHANNELS, MessageTemplate, NotificationRule, PRINT_DOCUMENTS, PrintLayout, VARIABLES } from './models/messaging.model.js';
+import { companyLink } from '../../core/tenancy/settings.js';
 
 const PLACEHOLDER = /\{\{\s*([^{}]*?)\s*\}\}/g;
 /** A company field on an operational record: {{trip.custom.bookingRef}} (#67). */
@@ -132,7 +133,7 @@ export async function previewTemplate(id: string, input: S.PreviewInput) {
   const unknown = Object.keys(given).filter((k) => !(VARIABLES as readonly string[]).includes(k) && !COMPANY_FIELD.test(k));
   if (unknown.length) throw new ValidationError('Unknown variables', { variables: unknown.map((k) => `Unknown variable ${k}`) });
   // The company's own name, currency and address stand in for those placeholders, never another company's.
-  const own: Record<string, string> = { 'company.name': await productName(), currency: (await baseCurrency().catch(() => null))?.code ?? '', link: `${env.APP_URL}/#t/abc` };
+  const own: Record<string, string> = { 'company.name': await productName(), currency: (await baseCurrency().catch(() => null))?.code ?? '', link: companyLink('#t/abc') };
   const usedSample: string[] = [];
   const sample = await sampleValues();
   const render = (text: string) => text.replace(PLACEHOLDER, (_m, raw: string) => {
