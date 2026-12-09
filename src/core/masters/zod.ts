@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import '../errors/zodMessages.js';
 
 /** Shared request-validation building blocks for every master. */
 export const objectId = z.string().regex(/^[0-9a-fA-F]{24}$/, 'Must be a 24-character id').transform((v) => v.toLowerCase());
