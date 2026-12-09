@@ -1,8 +1,10 @@
-import { Schema, model } from 'mongoose';
+import { Schema } from 'mongoose';
+import { model } from '../tenancy/model.js';
 import { z } from 'zod';
 import { ValidationError } from '../errors/index.js';
 import { audit } from './audit.js';
 import type { MasterDefinition, Plain } from './types.js';
+import { tenantKey } from '../tenancy/context.js';
 
 /**
  * The company layer of a record type's definition (docs/entities.md, #65): what this company changed about a
@@ -71,11 +73,11 @@ const TTL_MS = 10_000;
 const cache = new Map<string, { at: number; layout: Layout }>();
 
 export async function getLayout(entity: string): Promise<Layout> {
-  const hit = cache.get(entity);
+  const hit = cache.get(tenantKey(entity));
   if (hit && Date.now() - hit.at < TTL_MS) return hit.layout;
   const doc = await RecordLayout.findOne({ entity }).lean<Layout>();
   const layout = doc ? { ...empty(entity), ...doc } : empty(entity);
-  cache.set(entity, { at: Date.now(), layout });
+  cache.set(tenantKey(entity), { at: Date.now(), layout });
   return layout;
 }
 export const clearLayoutCache = () => cache.clear();
@@ -179,7 +181,7 @@ export async function saveLayout(def: MasterDefinition, input: LayoutInput, ctx:
     { $set: { ...next, updatedBy: ctx.actorId }, $inc: { revision: 1 } },
     { upsert: true, new: true, lean: true },
   ) as unknown as Layout & { _id: unknown };
-  cache.delete(def.key);
+  cache.delete(tenantKey(def.key));
   const changes = (['master', 'sections', 'fields', 'choices'] as const)
     .filter((k) => JSON.stringify(before?.[k] ?? (k === 'master' ? {} : [])) !== JSON.stringify(next[k]))
     .map((k) => ({ path: `layout.${k}`, from: before?.[k] ?? null, to: next[k] }));

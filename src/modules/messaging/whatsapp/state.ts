@@ -1,4 +1,5 @@
-import { Schema, model } from 'mongoose';
+import { Schema } from 'mongoose';
+import { model } from '../../../core/tenancy/model.js';
 import type { WhatsAppDelivery } from '../../../core/connections/index.js';
 import { CARRIER, type WaUse, asVariable, waTemplate } from './templates.js';
 

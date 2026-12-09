@@ -6,21 +6,21 @@
  */
 import { connectMongo, disconnectMongo } from '../core/db/mongo.js';
 import { logger } from '../core/logger/index.js';
-import { refreshRegional } from '../modules/company/regional.js';
+import { eachCompany } from './eachCompany.js';
 import { revaluationDue, revalue } from '../modules/finance/billing/revaluation.service.js';
 
 await connectMongo();
-// Its messages use the company's formats, like the server's.
-await refreshRegional();
 let failed = false;
 try {
-  const due = await revaluationDue();
-  if (!due.due) {
-    logger.info({ reason: due.reason }, 'Revaluation: nothing to do');
-  } else {
-    const run = await revalue({ periodEnd: due.periodEnd, trigger: 'schedule' }, { name: 'Scheduler', desk: 'finance', can: () => true, roles: [] });
-    logger.info({ periodEnd: run.periodEnd, invoices: run.invoices, netMinor: run.netMinor, reversedMinor: run.reversedMinor, missing: run.missing }, 'Revaluation finished');
-  }
+  failed = await eachCompany('Revaluation', async () => {
+    const due = await revaluationDue();
+    if (!due.due) {
+      logger.info({ reason: due.reason }, 'Revaluation: nothing to do');
+    } else {
+      const run = await revalue({ periodEnd: due.periodEnd, trigger: 'schedule' }, { name: 'Scheduler', desk: 'finance', can: () => true, roles: [] });
+      logger.info({ periodEnd: run.periodEnd, invoices: run.invoices, netMinor: run.netMinor, reversedMinor: run.reversedMinor, missing: run.missing }, 'Revaluation finished');
+    }
+  });
 } catch (err) {
   failed = true;
   logger.error({ err }, 'Revaluation failed');

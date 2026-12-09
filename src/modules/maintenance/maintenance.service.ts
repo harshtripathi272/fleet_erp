@@ -16,6 +16,7 @@ import { Trip } from '../operations/models/trip.model.js';
 import { baseCurrency, log, nextNumber, post, queue, toBase, type OpsContext } from '../operations/support.js';
 import * as S from './maintenance.schema.js';
 import { ServicePlan, ServiceState, TyreRecord, WorkOrder } from './models/maintenance.model.js';
+import { forEachCompany } from '../../core/tenancy/context.js';
 
 /**
  * The Maintenance area (#63): service plans, work orders and tyres on each truck. Trucks don't count down by
@@ -279,7 +280,7 @@ let worker: NodeJS.Timeout | undefined;
 /** Checks for due services every `intervalMs` in this process. Safe on several instances: each reminder is taken once. */
 export function startMaintenanceWorker(intervalMs = 15 * 60_000) {
   if (worker) return;
-  worker = setInterval(() => { remindDueServices().catch((err) => logger.error({ err }, 'Maintenance worker failed')); }, intervalMs);
+  worker = setInterval(() => { void forEachCompany(() => remindDueServices(), (err, t) => logger.error({ err, company: t.slug }, 'Maintenance worker failed')); }, intervalMs);
   worker.unref();
 }
 export function stopMaintenanceWorker() { if (worker) clearInterval(worker); worker = undefined; }

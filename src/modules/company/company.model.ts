@@ -1,5 +1,6 @@
 import { DEFAULT_AREAS } from './areaList.js';
-import { Schema, model } from 'mongoose';
+import { Schema } from 'mongoose';
+import { model } from '../../core/tenancy/model.js';
 import { ObjectId, schemaOptions } from '../../core/masters/schema.js';
 import { DECIMAL_SEPARATORS, THOUSANDS_SEPARATORS, TIME_FORMATS, UNIT_SYSTEMS, WEEK_STARTS } from '../../core/format/regional.js';
 

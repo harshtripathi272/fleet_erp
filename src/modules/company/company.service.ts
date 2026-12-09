@@ -7,6 +7,7 @@ import { ValidationError } from '../../core/errors/index.js';
 import type { Plain } from '../../core/masters/types.js';
 import { Company } from './company.model.js';
 import { refreshRegional } from './regional.js';
+import { companyModel, companyModelNames } from '../../core/tenancy/model.js';
 
 const presentDoc = (doc: Plain) => { const { _id, singleton, ...rest } = comparable(doc) as Plain; return { id: _id, ...rest }; };
 /** The record as saved, and the regional settings in effect (the company's, else its country's, else the defaults). */
@@ -40,7 +41,7 @@ export async function getCompany() {
 async function assertBaseCurrencyFree(current: unknown, next: unknown) {
   if (next === undefined || !current || String(current) === String(next)) return;
   const names = ['FundRequest', 'Expense', 'Settlement', 'Invoice', 'CustomerPayment'];
-  const used = await Promise.all(names.map((name) => (mongoose.modelNames().includes(name) ? mongoose.model(name).exists({}) : null)));
+  const used = await Promise.all(names.map((name) => (companyModelNames().includes(name) ? companyModel(name).exists({}) : null)));
   if (used.some(Boolean)) throw new ConflictError('The base currency can\'t change once money has been recorded: every amount and balance is kept in it.');
 }
 
