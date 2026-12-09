@@ -126,3 +126,31 @@ registerProvider({
     },
   }),
 });
+
+registerProvider({
+  kind: 'email', key: 'marichitalks', label: 'Marichi Talks',
+  description: 'E-mail through the Marichi Talks email API, from a verified sender. Optionally uses a branded template.',
+  fields: z.strictObject({ from, templateSlug: z.string().trim().max(100).optional() }),
+  labels: { from: 'From address', templateSlug: 'Template slug (optional)' },
+  hints: { from: fromHint, templateSlug: 'e.g. marichi-talks-template. Sends subject and body as template values. Leave empty for plain text.' },
+  secrets: [{ key: 'apiKey', label: 'API key', required: true }],
+  guide: [
+    { text: 'In Marichi Talks, make sure the sending address is a verified sender.' },
+    { text: 'Create an email API key and put it in the server setting below, restart, then send a test e-mail.' },
+  ],
+  test: sendSettled,
+  open: (ctx) => ({
+    async send(m) {
+      const s = ctx.settings as { from: string; templateSlug?: string };
+      const body = await callJson<{ id?: string; data?: { id?: string } }>('Marichi Talks', 'https://api.marichitalks.com/api/email/v1/emails', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${ctx.secret('apiKey')}`, 'content-type': 'application/json', 'idempotency-key': globalThis.crypto.randomUUID() },
+        body: JSON.stringify({
+          from: splitAddress(s.from), to: m.to, subject: m.subject ?? '',
+          ...(s.templateSlug ? { template: { slug: s.templateSlug }, values: { subject: m.subject ?? '', body: m.text } } : { text: m.text }),
+        }),
+      });
+      return { providerRef: body.id ?? body.data?.id };
+    },
+  }),
+});

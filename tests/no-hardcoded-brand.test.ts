@@ -33,7 +33,7 @@ describe('no brand written into the product', () => {
     for (const file of SCAN.flatMap(files)) {
       if (SAMPLE.test(file)) continue;
       withoutComments(readFileSync(join(ROOT, file), 'utf8')).split('\n').forEach((line, i) => {
-        if (/marichi/i.test(line.replace(/Marichi Talks|marichiTalks|marichi-talks|MARICHI_TALKS/g, ''))) found.push(`${relative(ROOT, join(ROOT, file))}:${i + 1}: ${line.trim().slice(0, 100)}`);
+        if (/marichi/i.test(line.replace(/Marichi Talks|marichiTalks|marichitalks|marichi-talks|MARICHI_TALKS/g, ''))) found.push(`${relative(ROOT, join(ROOT, file))}:${i + 1}: ${line.trim().slice(0, 100)}`);
       });
     }
     assert.deepEqual(found, [], `The product names a company in code:\n${found.join('\n')}`);
