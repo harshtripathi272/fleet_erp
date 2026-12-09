@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { KINDS, type Kind, type Provider, type ProviderContext, type SecretSpec } from './types.js';
+import { currentTenant } from '../tenancy/context.js';
 
 const providers = new Map<string, Provider>();
 const id = (kind: Kind, key: string) => `${kind}:${key}`;
@@ -28,9 +29,30 @@ export const SECRET_ENV_HINT = 'SMTP_PASS, RATE_FEED_API_KEY, or a name starting
  * The server setting that holds a connection's secret, made from its code and the secret's key (#98), so
  * nobody types it: connection WA, secret accessToken → CONNECTION_WA_ACCESS_TOKEN.
  */
+const part = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+
+/**
+ * With many companies on one server, each company's secrets carry its code (CONNECTION_ACME_WA_ACCESS_TOKEN), so no
+ * company can name another's. The first company keeps the names it always had.
+ */
+const companyPrefix = () => (currentTenant().isDefault ? '' : `${part(currentTenant().slug)}_`);
+
 export function secretEnvName(code: string, key: string): string {
-  const part = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  return `CONNECTION_${`${part(code) || 'X'}_${part(key)}`.slice(0, 50).replace(/_+$/, '')}`;
+  return `CONNECTION_${`${companyPrefix()}${part(code) || 'X'}_${part(key)}`.slice(0, 50).replace(/_+$/, '')}`;
+}
+
+/**
+ * Whether the current company may read this server setting: one of the allowed names, and for any company but the
+ * first, only its own CONNECTION_<CODE>_ names (never SMTP_PASS, RATE_FEED_API_KEY, MESSAGING_* or another's).
+ */
+export function mayReadSecret(name: string): boolean {
+  if (!SECRET_ENV.test(name)) return false;
+  return currentTenant().isDefault || name.startsWith(`CONNECTION_${companyPrefix()}`);
+}
+
+/** A secret's value from the server's settings, only when the current company may read it. */
+export function serverSecret(name: string | undefined | null): string | undefined {
+  return name && mayReadSecret(String(name)) ? process.env[String(name)] || undefined : undefined;
 }
 
 export interface ConnectionLike { _id?: unknown; settings?: Record<string, unknown>; secrets?: Record<string, string> }
@@ -48,6 +70,7 @@ export function contextFor(provider: Provider, connection?: ConnectionLike): Pro
         if (spec?.required) throw new Error(`No server setting is named for ${spec.label}`);
         return undefined;
       }
+      if (!mayReadSecret(name)) throw new Error(`${name} is not one of this company's server settings`);
       const value = process.env[name];
       if (!value && spec?.required !== false) throw new Error(`${name} is not set on the server`);
       return value || undefined;
@@ -60,7 +83,7 @@ export function scrub(message: string, connection?: ConnectionLike & { webhookSe
   let out = message.slice(0, 500);
   const names = [...Object.values(connection?.secrets ?? {}), connection?.webhookSecretEnv].filter(Boolean) as string[];
   for (const name of names) {
-    const value = process.env[name];
+    const value = serverSecret(name);
     if (value && value.length >= 4) out = out.split(value).join('[hidden]');
   }
   return out;

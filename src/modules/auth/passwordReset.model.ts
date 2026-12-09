@@ -1,4 +1,5 @@
-import { Schema, model, type Types } from 'mongoose';
+import { Schema, type Types } from 'mongoose';
+import { model } from '../../core/tenancy/model.js';
 
 export interface PasswordResetRecord {
   _id: Types.ObjectId;

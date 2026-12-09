@@ -1,4 +1,5 @@
-import { model, Schema, type Types } from 'mongoose';
+import { Schema, type Types } from 'mongoose';
+import { model } from '../../core/tenancy/model.js';
 import { ObjectId, schemaOptions } from '../../core/masters/schema.js';
 
 export interface StoredFileRecord {

@@ -6,6 +6,7 @@ import { productName } from '../../company/brand.service.js';
 import { activeConnection, openConnection, recordError, recordUse } from '../../connections/connections.service.js';
 import { WaTemplateState, noteInbound, planDelivery, type TemplateStatus } from './state.js';
 import { CARRIER, HEADER_SAMPLE, WA_TEMPLATES, type WaTemplate, type WaUse, fill, metaDefinition, waTemplate } from './templates.js';
+import { forEachCompany } from '../../../core/tenancy/context.js';
 
 /**
  * WhatsApp through the company's connection (#112): every message the app sends, with its template, and the
@@ -157,7 +158,7 @@ let timer: NodeJS.Timeout | undefined;
 /** Inside the server (IN_PROCESS_JOBS): reads the templates' standing once a day. */
 export function startTemplateRefresh() {
   const tick = async () => {
-    try { await refreshTemplates(); } catch (err) { logger.warn({ err }, 'WhatsApp template statuses could not be read'); }
+    await forEachCompany(() => refreshTemplates(), (err, t) => logger.warn({ err, company: t.slug }, 'WhatsApp template statuses could not be read'));
   };
   timer = setInterval(() => void tick(), 24 * 3600_000);
   timer.unref();

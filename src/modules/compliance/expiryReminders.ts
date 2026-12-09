@@ -1,4 +1,5 @@
-import { model, Schema } from 'mongoose';
+import { Schema } from 'mongoose';
+import { model } from '../../core/tenancy/model.js';
 import * as Fmt from '../../core/format/regional.js';
 import { logger } from '../../core/logger/index.js';
 import { getMaster, getRefTarget } from '../../core/masters/registry.js';
@@ -7,6 +8,7 @@ import { CustomMaster, CustomRecord, FieldDefinition } from '../configuration/mo
 import { notify } from '../messaging/dispatcher.js';
 import { DocumentType } from './models/documentType.model.js';
 import { ComplianceDocument } from './models/complianceDocument.model.js';
+import { forEachCompany } from '../../core/tenancy/context.js';
 
 /**
  * Reminders for documents that expire (#105, from #97's review): compliance documents (road tax, insurance, a
@@ -115,7 +117,7 @@ let worker: NodeJS.Timeout | undefined;
 /** Checks every `intervalMs` (an hour by default) in this process, and once soon after start. */
 export function startExpiryWorker(intervalMs = 60 * 60_000) {
   if (worker) return;
-  const run = () => { remindExpiringDocuments().catch((err) => logger.error({ err }, 'Expiry reminders failed')); };
+  const run = () => { void forEachCompany(() => remindExpiringDocuments(), (err, t) => logger.error({ err, company: t.slug }, 'Expiry reminders failed')); };
   worker = setInterval(run, intervalMs);
   worker.unref();
   setTimeout(run, 60_000).unref();

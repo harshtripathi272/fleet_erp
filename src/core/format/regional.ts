@@ -5,6 +5,8 @@
  * whenever they are saved. Nothing here assumes a country, a currency or a clock.
  */
 
+import { perTenant } from '../tenancy/context.js';
+
 export const DATE_FORMATS = ['DD/MM/YYYY', 'MM/DD/YYYY', 'YYYY-MM-DD'] as const;
 export const TIME_FORMATS = ['24h', '12h'] as const;
 export const DECIMAL_SEPARATORS = ['.', ','] as const;
@@ -39,14 +41,15 @@ export const isTimeZone = (zone: string) => {
   try { new Intl.DateTimeFormat('en', { timeZone: zone }); return true; } catch { return false; }
 };
 
-let current: Regional = { ...REGIONAL_DEFAULTS };
-export const regional = (): Regional => current;
-export const setRegional = (next: Partial<Regional>) => { current = { ...REGIONAL_DEFAULTS, ...next }; };
+// Each company has its own (multi-tenant): loaded when the company starts, and after every save of it.
+const settings = perTenant<Regional>(() => ({ ...REGIONAL_DEFAULTS }));
+export const regional = (): Regional => settings.get();
+export const setRegional = (next: Partial<Regional>) => { settings.set({ ...REGIONAL_DEFAULTS, ...next }); };
 
 /* ---------- Numbers ---------- */
 
 /** A number with the company's separators: 12,500.5 or 12.500,5 or 12 500,5. */
-export function number(value: number, digits: { min?: number; max?: number } | number = 0, r: Regional = current): string {
+export function number(value: number, digits: { min?: number; max?: number } | number = 0, r: Regional = regional()): string {
   const { min, max } = typeof digits === 'number' ? { min: digits, max: digits } : { min: digits.min ?? 0, max: digits.max ?? digits.min ?? 0 };
   // `|| 0` turns -0 into 0, so it never shows as "-0".
   const plain = new Intl.NumberFormat('en-US', { minimumFractionDigits: min, maximumFractionDigits: Math.max(min, max), useGrouping: true }).format(value || 0);
@@ -54,11 +57,11 @@ export function number(value: number, digits: { min?: number; max?: number } | n
 }
 
 /** An amount in minor units with its currency: "1,250.5 TZS". Trailing zeros are dropped, as messages always have. */
-export const money = (amountMinor: number, currency: { code: string; minorUnits: number }, r: Regional = current) =>
+export const money = (amountMinor: number, currency: { code: string; minorUnits: number }, r: Regional = regional()) =>
   `${number(amountMinor / 10 ** currency.minorUnits, { min: 0, max: currency.minorUnits }, r)} ${currency.code}`;
 
 /** An amount with all its decimals, for a template's {{amount}}: "1,250.50". */
-export const amount = (amountMinor: number, minorUnits: number, r: Regional = current) => number(amountMinor / 10 ** minorUnits, minorUnits, r);
+export const amount = (amountMinor: number, minorUnits: number, r: Regional = regional()) => number(amountMinor / 10 ** minorUnits, minorUnits, r);
 
 /* ---------- Dates and times ---------- */
 
@@ -74,43 +77,43 @@ function safeZone(zone: string) {
 }
 
 /** A day in the company's time zone and date format: 05/11/2026, 11/05/2026 or 2026-11-05. */
-export function date(value: Date | string | number, r: Regional = current): string {
+export function date(value: Date | string | number, r: Regional = regional()): string {
   const { y, m, d } = parts(new Date(value), r.timeZone);
   return r.dateFormat === 'YYYY-MM-DD' ? `${y}-${m}-${d}` : r.dateFormat === 'MM/DD/YYYY' ? `${m}/${d}/${y}` : `${d}/${m}/${y}`;
 }
 
 /** A day without its year, for short lines: 05/11, 11/05 or 11-05. */
-export function shortDate(value: Date | string | number, r: Regional = current): string {
+export function shortDate(value: Date | string | number, r: Regional = regional()): string {
   const { m, d } = parts(new Date(value), r.timeZone);
   return r.dateFormat === 'YYYY-MM-DD' ? `${m}-${d}` : r.dateFormat === 'MM/DD/YYYY' ? `${m}/${d}` : `${d}/${m}`;
 }
 
 /** A time of day in the company's time zone: 15:56 or 3:56 pm. */
-export function time(value: Date | string | number, r: Regional = current): string {
+export function time(value: Date | string | number, r: Regional = regional()): string {
   const { h, min } = parts(new Date(value), r.timeZone);
   if (r.timeFormat === '12h') return `${h % 12 || 12}:${min} ${h < 12 ? 'am' : 'pm'}`;
   return `${String(h).padStart(2, '0')}:${min}`;
 }
 
-export const dateTime = (value: Date | string | number, r: Regional = current) => `${date(value, r)} ${time(value, r)}`;
+export const dateTime = (value: Date | string | number, r: Regional = regional()) => `${date(value, r)} ${time(value, r)}`;
 
 /** A calendar day stored as midnight UTC (an invoice's date, a due date), written as that day whatever the time zone. */
-export const calendarDate = (value: Date | string | number, r: Regional = current) => date(value, { ...r, timeZone: 'UTC' });
+export const calendarDate = (value: Date | string | number, r: Regional = regional()) => date(value, { ...r, timeZone: 'UTC' });
 
 /** The calendar day of `at` in the company's time zone, as midnight UTC of that day (how dates without times are stored). */
-export function companyDay(at: Date, r: Regional = current): Date {
+export function companyDay(at: Date, r: Regional = regional()): Date {
   const { y, m, d } = parts(at, r.timeZone);
   return new Date(Date.UTC(Number(y), Number(m) - 1, Number(d)));
 }
 
 /** The time of day of `at` in the company's time zone, as "HH:MM" (24-hour), for comparing with a setting. */
-export function clockTime(at: Date, r: Regional = current): string {
+export function clockTime(at: Date, r: Regional = regional()): string {
   const { h, min } = parts(at, r.timeZone);
   return `${String(h).padStart(2, '0')}:${min}`;
 }
 
 /** The first day of the financial year that `at` falls in, by the company's financial year start. */
-export function financialYearStart(at: Date, r: Regional = current): Date {
+export function financialYearStart(at: Date, r: Regional = regional()): Date {
   const day = companyDay(at, r);
   const startMonth = r.fiscalYearStartMonth - 1;
   const year = day.getUTCMonth() >= startMonth ? day.getUTCFullYear() : day.getUTCFullYear() - 1;

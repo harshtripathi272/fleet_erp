@@ -9,14 +9,20 @@ and copper haulier in the sample data), and built from what transporters told us
 are on [#23](https://github.com/harshtripathi272/fleet_erp/issues/23); agent coordination on
 [#15](https://github.com/harshtripathi272/fleet_erp/issues/15).
 
-## One company, one copy of this repository
+## Many companies on one server
 
-- **Each company runs its own copy:** its own deploy and its own database. It's not a multi-company system.
+- **One server and one database hold many companies (multi-tenant).** Every record carries its company's id and
+  every read and write is limited to the current company, so companies never see each other's people, trucks,
+  trips, money, files, settings or sign-ins. A company's people
+  sign in with its **company code**; a sign-in opens only that company.
+- **Developers run every company from the platform dashboard** at `/platform`, with their own accounts. From there
+  they make companies with their Owner, set each one's kind (demonstration, trial or live) and simulator, suspend,
+  resume, reset a demonstration, open a company as its Owner for support, delete one, and run the upgrades on all of
+  them. See [The platform](#the-platform-many-companies).
 - **`main` holds the fundamentals** every transporter needs: trips, consignments, rate contracts, driver settlements
-  and profit, with sensible defaults for everything a company might do differently.
-- **A company's own features go in its fork** of this repository, not in `main`. There are no global updates pushed
-  to every company. A fork takes a fix from `main` when it chooses.
-- **Whoever does DevOps for a company deploys its fork.** We run one test copy, on Render ([docs/deploy-render.md](docs/deploy-render.md)).
+  and profit, with sensible defaults for everything a company might do differently. A company's own way of working
+  is its settings and flags, never a fork. A company that wants its own server gets the same code deployed there
+  with one company.
 - **Simulated or real is the company's switch**, never fixed in code: e-mail, WhatsApp, SMS, maps and GPS each run as
   a labelled "simulated" stand-in until the company adds its service in **Connections**.
 
@@ -33,7 +39,8 @@ sensible default rather than a value in the code. A setting that does nothing ye
 6. [Masters and their endpoints](#masters-and-their-endpoints)
 7. [Code layout](#code-layout)
 8. [Tests and checks](#tests-and-checks)
-9. [Deploying](#deploying)
+9. [The platform (many companies)](#the-platform-many-companies)
+10. [Deploying](#deploying)
 
 ## What the app does
 
@@ -265,7 +272,9 @@ Settings you may change:
 | `PORT` | `3000` | Another port |
 | `CORS_ORIGINS` | empty | A browser app's address, e.g. `http://localhost:5173`, when it calls the API directly |
 | `EXPOSE_RESET_TOKEN` | `false` | `true` to test "Forgot password" without e-mail; the token comes back in the response (refused in production) |
-| `OWNER_EMAIL` | empty | The first Owner's e-mail: that account is created at start-up and sent a set-password link (required in production) |
+| `OWNER_EMAIL` | empty | The first company's first Owner: that account is created at start-up and sent a set-password link (required in production) |
+| `PLATFORM_EMAIL`, `PLATFORM_PASSWORD` | empty | The first developer of the platform dashboard (`/platform`); the password (12+ characters, a letter and a digit) is changed at first sign-in |
+| `DEFAULT_COMPANY_CODE` | from the company's name | The code the company already on the server gets when it becomes the first company |
 | `REDIS_URL` | empty | A Redis address, to keep rate limits in Redis instead of memory |
 | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | empty | Real SMTP credentials, to send e-mail |
 
@@ -501,6 +510,33 @@ The tests run on their own temporary MongoDB and cover:
 - races: duplicate codes, numbering, versions, pairings;
 - load, size limits and hostile input;
 - a fuzzer that sends random input to every endpoint and fails on any server error.
+
+## The platform (many companies)
+
+One server and one database, many companies. How it works:
+
+- **Every record carries its company's id** (`tenantId`). The company models are declared with `model` from
+  `src/core/tenancy/model.ts`, which adds the company scope (`src/core/tenancy/plugin.ts`): the id is set on every
+  new record and can't change; every find, count, update, delete and aggregate is limited to the current company,
+  whatever filter the code gives; and every index is led by `tenantId`, so "unique" means unique within a company.
+  Records whose id is a word (settings, numbering series) get the company's id in front of the word.
+- **The first company** has the id `default`. On the first start after the upgrade, every record already there is
+  marked with it and the old indexes are rebuilt per company; requests that name no company go to it, so a server
+  with one company works as it always has.
+- **Which company a request is for** comes from its company code: the web app sends it in the path
+  (`/api/v1/t/<code>/…`), and so do links and webhooks the app sends out (`?company=<code>` for the web app). It is
+  also accepted in an `X-Company` header. A sign-in token names its company and is refused in any other.
+- **Anything kept in memory per company** uses `perTenant` or `tenantKey` (`src/core/tenancy/context.ts`). Timers and
+  scheduled jobs run once for each active company (`forEachCompany`). Uploaded files go under a folder per company.
+  Code that goes around Mongoose (`Model.collection…`) must add `tenantId` itself.
+- **Each company's kind** (demonstration, trial or live), trial end and simulator are set on the platform. The first
+  company keeps the server's `COPY_PURPOSE`, `TRIAL_ENDS` and `DRIVER_PHONE_SIMULATOR` until a developer sets them.
+- **Secrets:** a company's connections read only server settings named for it (`CONNECTION_<CODE>_…`); the first
+  company keeps its old names. Each company's WhatsApp webhook secret is `MARICHI_TALKS_WEBHOOK_SECRET_<CODE>`.
+- **The platform's own records** (`platform_tenants`, `platform_developers`, `platform_log`) belong to no company.
+  Developers sign in at `/platform`; the first one comes from `PLATFORM_EMAIL` and `PLATFORM_PASSWORD`.
+- **Upgrades** run at each start (records marked, indexes, roles, data moves, default messages for every company);
+  the dashboard's "Run the upgrades on every company" runs them again.
 
 ## Deploying
 

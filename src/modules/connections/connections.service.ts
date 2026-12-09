@@ -16,6 +16,9 @@ import { baseShape, code, name, text, toUpdateSchema } from '../../core/masters/
 import { type FileStore, serverFileStore, setStoreResolver } from '../../core/storage/index.js';
 import { SystemState } from '../auth/systemState.model.js';
 import { Connection } from './connection.model.js';
+import { tenantKey } from '../../core/tenancy/context.js';
+import { companyApiUrl } from '../../core/tenancy/settings.js';
+import { serverSecret } from '../../core/connections/registry.js';
 
 export const MESSAGE_KINDS = ['email', 'sms', 'whatsapp'] as const;
 const isMessageKind = (kind: string) => (MESSAGE_KINDS as readonly string[]).includes(kind);
@@ -93,15 +96,15 @@ async function prepare(data: Plain, ctx?: { actorId?: string }) {
 }
 
 /** The address a service calls for this connection. */
-export const webhookUrlOf = (id: unknown) => `${env.APP_URL.replace(/\/$/, '')}/api/v1/hooks/${String(id)}`;
+export const webhookUrlOf = (id: unknown) => companyApiUrl(`/hooks/${String(id)}`);
 const takesCalls = (doc: Plain) => Boolean(providerFor(doc.kind as Kind, String(doc.provider))?.inbound);
 
 /** What the screen may know about secrets: each one's setting name and whether the server has it, never its value. */
 function present(doc: Plain) {
   const secrets = (doc.secrets ?? {}) as Record<string, string>;
   return {
-    secretsSet: Object.fromEntries(Object.entries(secrets).map(([k, envName]) => [k, Boolean(process.env[envName])])),
-    ...(doc.webhookSecretEnv ? { webhookSecretSet: Boolean(process.env[String(doc.webhookSecretEnv)]) } : {}),
+    secretsSet: Object.fromEntries(Object.entries(secrets).map(([k, envName]) => [k, Boolean(serverSecret(envName))])),
+    ...(doc.webhookSecretEnv ? { webhookSecretSet: Boolean(serverSecret(String(doc.webhookSecretEnv))) } : {}),
     ...(takesCalls(doc) ? { webhookUrl: webhookUrlOf(doc._id ?? doc.id) } : {}),
   };
 }
@@ -187,12 +190,12 @@ export async function recordError(connectionId: unknown, message: string) {
 const stores = new Map<string, { version: unknown; store: Promise<FileStore> }>();
 function storeOnConnection(connection: Plain): Promise<FileStore> {
   const id = String(connection._id);
-  const cached = stores.get(id);
+  const cached = stores.get(tenantKey(id));
   if (cached && cached.version === connection.version) return cached.store;
   const opened = openConnection<'storage'>(connection);
   if (!opened) return Promise.reject(new Error(`This server has no storage provider "${String(connection.provider)}"`));
   const store = opened.capability.store();
-  stores.set(id, { version: connection.version, store });
+  stores.set(tenantKey(id), { version: connection.version, store });
   return store;
 }
 setStoreResolver({
@@ -266,7 +269,7 @@ export async function testDraft(input: TestDraftInput) {
   }
   const names = { ...(input.secrets ?? {}) };
   for (const spec of describeSecrets(provider)) names[spec.key] ??= secretEnvName(input.code ?? 'NEW', spec.key);
-  const missing = describeSecrets(provider).filter((s) => s.required && !process.env[names[s.key]!]).map((s) => names[s.key]!);
+  const missing = describeSecrets(provider).filter((s) => s.required && !serverSecret(names[s.key]!)).map((s) => names[s.key]!);
   if (missing.length) return { ok: false, simulated: false, missing, message: `Set ${missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}` : missing[0]} on the server first, restart, then test again.` };
   const draft = { settings: parsed.data, secrets: names } as never;
   const ctx = contextFor(provider, draft);
@@ -302,7 +305,7 @@ export async function secretSetupFor(input: { connectionId?: string; kind?: Kind
   }
   const company = await Company.findOne().select('tradingName legalName').lean<{ tradingName?: string; legalName?: string }>();
   const key = String(company?.tradingName ?? company?.legalName ?? 'company').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'company';
-  return { names: names.map((name) => ({ name, set: Boolean(process.env[name]) })), ...secretSetup(names, input.target, key) };
+  return { names: names.map((name) => ({ name, set: Boolean(serverSecret(name)) })), ...secretSetup(names, input.target, key) };
 }
 
 /* The screen */
@@ -378,7 +381,7 @@ export async function receiveInbound(id: string, headers: { timestamp?: string; 
     return deliverInbound(connection, provider, raw, headers.contentType);
   }
   if (!connection.webhookSecretEnv) throw new NotFoundError('Not found');
-  const secret = process.env[String(connection.webhookSecretEnv)];
+  const secret = serverSecret(String(connection.webhookSecretEnv));
   if (!secret) {
     await recordError(connection._id, `A call came in, but ${String(connection.webhookSecretEnv)} is not set on the server, so it can't be checked`);
     throw new UnauthorizedError('This connection cannot check signatures yet');
