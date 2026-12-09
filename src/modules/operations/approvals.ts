@@ -6,6 +6,7 @@ import { Role } from '../roles/role.model.js';
 import { User } from '../users/user.model.js';
 import { sendButtons } from './actionTokens.js';
 import { convertTo, post, type MessageButton, type OpsContext, type Post } from './support.js';
+import { companyLink } from '../../core/tenancy/settings.js';
 
 /**
  * Who approves what comes from the company's `approval-policies`: levels by amount (or litres for fuel),
@@ -144,7 +145,7 @@ export async function moveUp(approval: Approval, at: Date) {
 
 /** SMS and e-mail have no answer buttons: they say what is waiting and where to decide it. An SMS is paid by length, so it keeps to the amount. */
 function outsideTheApp(message: Post, channel: 'sms' | 'email') {
-  const where = `Open the app to decide: ${env.APP_URL}`;
+  const where = `Open the app to decide: ${companyLink()}`;
   const rows = (message.rows ?? []).map(([name, value]) => `${name}: ${value}`);
   if (channel === 'email') return [message.text, ...rows, '', where].join('\n');
   return [`${message.title}.`, message.text, ...rows.filter((row) => row.startsWith('Amount:')).map((row) => `${row}.`), where].join(' ');

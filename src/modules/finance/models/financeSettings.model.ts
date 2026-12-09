@@ -1,4 +1,5 @@
-import { Schema, model } from 'mongoose';
+import { Schema } from 'mongoose';
+import { model } from '../../../core/tenancy/model.js';
 import { ObjectId } from '../../../core/masters/schema.js';
 
 /**

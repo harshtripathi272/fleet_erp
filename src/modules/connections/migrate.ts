@@ -5,6 +5,7 @@ import type { Plain } from '../../core/masters/types.js';
 import { Company } from '../company/company.model.js';
 import { Role } from '../roles/role.model.js';
 import { Connection, Migration } from './connection.model.js';
+import { currentConnection } from '../../core/tenancy/context.js';
 
 const STEP = 'connections-v1';
 
@@ -23,7 +24,7 @@ export async function migrateToConnections() {
   if (await Migration.exists({ _id: STEP })) return { moved: 0 };
   let moved = 0;
 
-  const old = await mongoose.connection.db!.collection('messageconnections').find({}).toArray().catch(() => [] as Plain[]);
+  const old = await currentConnection().db!.collection('messageconnections').find({}).toArray().catch(() => [] as Plain[]);
   for (const c of old as Plain[]) {
     if (await Connection.exists({ _id: c._id })) continue;
     const channel = String(c.channel);

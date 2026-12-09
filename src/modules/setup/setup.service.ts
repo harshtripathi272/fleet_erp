@@ -28,6 +28,9 @@ import { TARGET_FIELDS, TARGET_NEEDS, deployGuide } from './guide.js';
 import { type RecordsLevel, buildSnapshot, snapshotSummary } from './snapshot.js';
 import { BRAND_FILES, COMPANY_FILE_FORMAT, type CompanyFile, type CompanyFileInput, TARGETS, companyFileSchema } from './companyFile.js';
 import { TARGET_LABEL, TARGET_STATE, TESTED_TARGETS, buildKit, checkKit, kitName } from './kit.js';
+import { companyModels } from '../../core/tenancy/model.js';
+import { copyPurpose, trialEnds as trialEndsOn } from '../../core/tenancy/settings.js';
+import { currentTenant } from '../../core/tenancy/context.js';
 
 /**
  * The Company kit screen (#76). It starts from this installation, where the company was set up on the usual
@@ -226,15 +229,15 @@ export async function setupStatus() {
  * applied inside it: a demonstration, a trial or production. Only a demonstration can be cleared or reset.
  */
 export function installationFacts() {
-  const trialEnds = env.COPY_PURPOSE === 'trial' ? env.TRIAL_ENDS ?? null : null;
+  const trialEnds = trialEndsOn();
   const daysLeft = trialEnds ? Math.ceil((Date.parse(`${trialEnds}T23:59:59Z`) - Date.now()) / 86_400_000) : null;
-  return { purpose: env.COPY_PURPOSE, trialEnds, trialDaysLeft: daysLeft, version: env.APP_VERSION ?? null };
+  return { purpose: copyPurpose(), trialEnds, trialDaysLeft: daysLeft, version: env.APP_VERSION ?? null };
 }
 
 async function mayClear() {
-  return env.COPY_PURPOSE === 'demo';
+  return copyPurpose() === 'demo';
 }
-const companyName = async () => {
+export const companyName = async () => {
   const c = await Company.findOne().select('tradingName legalName').lean<{ tradingName?: string; legalName?: string }>();
   return c?.tradingName || c?.legalName || '';
 };
@@ -244,10 +247,10 @@ const companyName = async () => {
  * already in storage stay there, unreferenced. Allowed only by mayClear, confirmed by typing the company's name.
  */
 export async function clearCopy(confirm: string | undefined, keepUserId: string) {
-  if (!(await mayClear())) throw new ForbiddenError(`This is a ${env.COPY_PURPOSE} copy: only a demonstration copy can be cleared.`);
+  if (!(await mayClear())) throw new ForbiddenError(`This is a ${copyPurpose()} copy: only a demonstration copy can be cleared.`);
   const name = await companyName();
   if (name && (confirm ?? '').trim().toLowerCase() !== name.toLowerCase()) throw new ValidationError(`Type the company's name, ${name}, to clear this copy`, { confirm: ['Does not match'] });
-  const models = mongoose.models as Record<string, mongoose.Model<unknown>>;
+  const models = companyModels() as Record<string, mongoose.Model<unknown>>;
   for (const [modelName, model] of Object.entries(models)) {
     if (modelName === 'User') await model.deleteMany({ _id: { $ne: keepUserId } });
     else if (modelName === 'Role') await model.deleteMany({ isSystem: { $ne: true } });
@@ -262,7 +265,7 @@ export async function applyHere(input: { file: unknown; clear?: { confirm?: stri
   const parsed = companyFileSchema.safeParse(input.file);
   if (!parsed.success) throw new ValidationError('The company file has problems', { problems: parsed.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`) });
   // A file can't turn a trial or production copy into a demonstration: what a copy is comes from its environment.
-  if (parsed.data.purpose === 'demo' && env.COPY_PURPOSE !== 'demo') throw new ForbiddenError(`This is a ${env.COPY_PURPOSE} copy, so it can't be set up as a demonstration. Demonstrations run on a demo copy (COPY_PURPOSE=demo).`);
+  if (parsed.data.purpose === 'demo' && copyPurpose() !== 'demo') throw new ForbiddenError(`This is a ${copyPurpose()} copy, so it can't be set up as a demonstration. Demonstrations run on a demo copy (COPY_PURPOSE=demo).`);
   if (input.clear) {
     await clearCopy(input.clear.confirm, actor.userId);
     onResult({ step: 'clear', outcome: 'updated', detail: 'Everything on this copy was removed, except your account.' });
@@ -285,13 +288,14 @@ export async function applyHere(input: { file: unknown; clear?: { confirm?: stri
  * last loaded. Works every time, because clearing also forgets what was applied. Never on a trial or production copy.
  */
 export async function resetDemo(confirm: string | undefined, actor: { userId: string }) {
-  if (env.COPY_PURPOSE !== 'demo') throw new ForbiddenError(`This is a ${env.COPY_PURPOSE} copy: only a demonstration copy can be reset.`);
+  if (copyPurpose() !== 'demo') throw new ForbiddenError(`This is a ${copyPurpose()} copy: only a demonstration copy can be reset.`);
   const last = await lastAppliedFile();
   const sample = await SystemState.findOne({ key: 'sample-data' }).select('value.size').lean<{ value?: { size?: SampleSize } }>();
   const files = new Map((await draftFiles()).map((a) => [a.path, Buffer.from(a.data, 'base64')]));
   await clearCopy(confirm, actor.userId);
   const results: Result[] = [{ step: 'clear', outcome: 'updated', detail: 'Everything on this copy was removed, except your account.' }];
-  if (env.COMPANY_CONFIG) {
+  // COMPANY_CONFIG is the server's file for its first company; the platform's other companies reset from their own.
+  if (env.COMPANY_CONFIG && currentTenant().isDefault) {
     const out = await applyCompanyFile(env.COMPANY_CONFIG);
     results.push(...out.results);
   } else if (last) {
@@ -331,7 +335,7 @@ export async function previewApply(input: { file: unknown }) {
   const parsed = companyFileSchema.safeParse(input.file);
   if (!parsed.success) return { ok: false, problems: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })), sections: [] };
   const last = await lastAppliedFile();
-  const refused = parsed.data.purpose === 'demo' && env.COPY_PURPOSE !== 'demo' ? `This is a ${env.COPY_PURPOSE} copy, so a demonstration file can't be applied here.` : null;
+  const refused = parsed.data.purpose === 'demo' && copyPurpose() !== 'demo' ? `This is a ${copyPurpose()} copy, so a demonstration file can't be applied here.` : null;
   const sections = SECTIONS.filter((s) => s.key in parsed.data).map((s) => ({
     key: s.key, label: s.label,
     change: !last ? 'new' as const : isDeepStrictEqual(parsed.data[s.key], last[s.key as keyof typeof last]) ? 'unchanged' as const : 'changed' as const,

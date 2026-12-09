@@ -6,23 +6,22 @@
  */
 import { connectMongo, disconnectMongo } from '../core/db/mongo.js';
 import { logger } from '../core/logger/index.js';
-import { refreshRegional } from '../modules/company/regional.js';
+import { eachCompany } from './eachCompany.js';
 import { fetchIsDue, fetchRates } from '../modules/finance/rateFeed.service.js';
 
 await connectMongo();
-// Its messages use the company's formats, like the server's.
-await refreshRegional();
 let failed = false;
 try {
-  const due = process.argv.includes('--now') ? { due: true, reason: 'Asked to fetch now' } : await fetchIsDue();
-  if (!due.due) {
-    logger.info({ reason: due.reason }, 'Rate feed: nothing to do');
-    await disconnectMongo();
-    process.exit(0);
-  }
-  const run = await fetchRates({ trigger: 'schedule' });
-  failed = run.outcome === 'failed';
-  logger.info({ outcome: run.outcome, stored: run.stored, keptManual: run.keptManual, missing: run.missing, error: run.error }, 'Rate feed run finished');
+  failed = await eachCompany('Rate feed run', async () => {
+    const due = process.argv.includes('--now') ? { due: true, reason: 'Asked to fetch now' } : await fetchIsDue();
+    if (!due.due) {
+      logger.info({ reason: due.reason }, 'Rate feed: nothing to do');
+      return;
+    }
+    const run = await fetchRates({ trigger: 'schedule' });
+    if (run.outcome === 'failed') throw new Error(run.error ?? 'The rate feed failed');
+    logger.info({ outcome: run.outcome, stored: run.stored, keptManual: run.keptManual, missing: run.missing, error: run.error }, 'Rate feed run finished');
+  });
 } catch (err) {
   failed = true;
   logger.error({ err }, 'Rate feed run crashed');

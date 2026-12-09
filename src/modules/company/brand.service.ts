@@ -5,6 +5,7 @@ import { setSenderName } from '../../core/mail/mailer.js';
 import { storeOf } from '../../core/storage/index.js';
 import { StoredFile } from '../files/file.model.js';
 import { Company } from './company.model.js';
+import { simulatorOn } from '../../core/tenancy/settings.js';
 
 /**
  * The company's brand (#71): what the product is called and how it looks to everyone who uses it, staff, drivers
@@ -47,7 +48,7 @@ export async function publicBrand() {
     accent: brand.accent ?? null,
     watermark: { mode: watermark.mode ?? 'off', text: watermark.text ?? null, opacity: watermark.opacity ?? 0.08, angle: watermark.angle ?? 35, screens: Boolean(watermark.screens) },
     /** An installation with simulators on is a test copy: every document and screen says so. */
-    testMark: env.DRIVER_PHONE_SIMULATOR,
+    testMark: simulatorOn(),
   };
 }
 
@@ -58,7 +59,7 @@ export async function documentBrand(kind: 'tripSheet' | 'statement' | 'invoice')
   const mark = watermark.mode && watermark.mode !== 'off' && watermark[kind] !== false
     ? { text: watermark.mode === 'text' ? (watermark.text || null) : null, logo: watermark.mode === 'logo', opacity: watermark.opacity ?? 0.08, angle: watermark.angle ?? 35 }
     : null;
-  return { logo, watermark: mark, testMark: env.DRIVER_PHONE_SIMULATOR };
+  return { logo, watermark: mark, testMark: simulatorOn() };
 }
 
 async function readFile(id: string): Promise<Buffer> {

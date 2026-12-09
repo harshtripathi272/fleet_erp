@@ -9,6 +9,7 @@ import { Consignment, DriverDocument } from '../operations/models/cargo.model.js
 import { Trip } from '../operations/models/trip.model.js';
 import { Settlement } from '../operations/models/money.model.js';
 import { StoredFile, type StoredFileRecord } from './file.model.js';
+import { companyFileKey } from '../../core/tenancy/context.js';
 
 /** Who is asking: staff with their permissions, or a driver from the driver app. */
 export type { FileActor };
@@ -76,7 +77,7 @@ export async function upload(body: Buffer, rawName: string | undefined, actor: F
   } else if (!kind || !ACCEPTED_TYPES.includes(kind.mime)) throw new ValidationError('Send a photo (JPEG, PNG, WebP, HEIC) or a PDF');
   const name = (rawName ?? '').replace(/[\\/\u0000-\u001f]/g, '').trim().slice(0, 200) || `document.${kind!.ext}`;
   const at = new Date();
-  const key = `${at.toISOString().slice(0, 7)}/${randomUUID()}.${kind!.ext}`;
+  const key = companyFileKey(`${at.toISOString().slice(0, 7)}/${randomUUID()}.${kind!.ext}`);
   const { store, connectionId } = await storeForNew();
   await store.put(key, body, kind!.mime);
   const file = await StoredFile.create({

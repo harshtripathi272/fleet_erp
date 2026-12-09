@@ -1,4 +1,5 @@
-import { model, type Types } from 'mongoose';
+import { type Types } from 'mongoose';
+import { model } from '../../core/tenancy/model.js';
 import { ObjectId, masterSchema } from '../../core/masters/schema.js';
 
 export interface UserRecord {

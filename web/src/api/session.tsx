@@ -5,7 +5,8 @@ import { useBrand, Wordmark } from "../ui/brand";
 import { Button, Field, Modal } from "../ui/kit";
 import type { Action, Role } from "../domain/types";
 import { useApp } from "../store";
-import { api, ApiError, hasSession, onSignedOut, setTokens, type Tokens } from "./client";
+import { api, ApiError, hasSession, onSignedOut, reloadTokens, setTokens, type Tokens } from "./client";
+import { companyCode, setCompanyCode, validCompanyCode } from "./company";
 
 /** The desk, view and trip this browser tab has open (the office desks keep it; signing out forgets it). */
 export const DESK_SESSION = "fleet.tripdesk.session";
@@ -164,8 +165,9 @@ export function SignIn({ company, onSignedIn }: { company?: string; onSignedIn: 
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [code, setCode] = useState(companyCode);
   const queryClient = useQueryClient();
-  const options = useQuery({ queryKey: ["sign-in-options"], queryFn: () => api<SignInOptions>("/auth/options", { anonymous: true }), retry: false });
+  const options = useQuery({ queryKey: ["sign-in-options", companyCode()], queryFn: () => api<SignInOptions>("/auth/options", { anonymous: true }), retry: false });
   const go = (next: typeof mode) => { setMode(next); setError(""); setNotice(""); };
   // A new copy has nobody to sign in yet: it opens on making the first account, once the server has said so.
   const firstAccount = options.data?.firstOwner;
@@ -175,6 +177,17 @@ export function SignIn({ company, onSignedIn }: { company?: string; onSignedIn: 
     setBusy(true);
     setError("");
     setNotice("");
+    // Another company's code: its sign-in, its links and, once signed in, its brand.
+    const switched = code.trim().toLowerCase() !== companyCode();
+    if (switched) {
+      if (!validCompanyCode(code.trim().toLowerCase())) {
+        setError("A company code is 2 to 30 lowercase letters, digits or dashes.");
+        setBusy(false);
+        return;
+      }
+      setCompanyCode(code, false);
+      reloadTokens();
+    }
     try {
       if (mode === "forgot") {
         await api("/auth/forgot-password", { method: "POST", body: { email: email.trim() }, anonymous: true });
@@ -194,6 +207,8 @@ export function SignIn({ company, onSignedIn }: { company?: string; onSignedIn: 
         : await api<Tokens>("/auth/register", { method: "POST", body: { name, email, password }, anonymous: true });
       setTokens(tokens);
       queryClient.clear();
+      // The page starts again on the new company, with its name, colours and settings.
+      if (switched) { location.reload(); return; }
       onSignedIn();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Could not reach the server. Is the API running?");
@@ -220,6 +235,11 @@ export function SignIn({ company, onSignedIn }: { company?: string; onSignedIn: 
           return days !== null && days <= 3 ? <p className="signin-demo" role="note">{days > 0 ? `This trial ends on ${ends}: ${days} ${days === 1 ? "day" : "days"} left.` : `This trial ended on ${ends}.`}</p> : null;
         })()}
         <form className="signin" onSubmit={submit}>
+          {mode !== "reset" && (
+            <Field label="Company code" hint="Your company's short code, from whoever set up your account. Leave it empty for this server's first company.">
+              <input value={code} onChange={(e) => setCode(e.target.value.toLowerCase())} autoComplete="organization" autoCapitalize="none" spellCheck={false} pattern="[a-z0-9][a-z0-9-]{1,29}" />
+            </Field>
+          )}
           {mode === "up" && (
             <Field label="Name">
               <input value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" required />

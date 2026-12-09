@@ -6,6 +6,7 @@ import { getMaster, getRefTarget } from '../../core/masters/registry.js';
 import type { Action, Plain } from '../../core/masters/types.js';
 import { User } from '../users/user.model.js';
 import type { AuditQuery } from './audit.schema.js';
+import { companyModels } from '../../core/tenancy/model.js';
 
 /** Who is reading: masked values follow their `sensitive` permission on each master. */
 export interface AuditReader {
@@ -60,7 +61,7 @@ async function titles(rows: Row[]) {
   await Promise.all([...byEntity].map(async ([entity, ids]) => {
     // A master names its title field; other records (trips, requests, settlements) have a number.
     const target = getRefTarget(entity);
-    const model = target?.model ?? Object.values(mongoose.models).find((m) => m.collection.collectionName === entity.replace(/-/g, ''));
+    const model = target?.model ?? Object.values(companyModels()).find((m) => m.collection.collectionName === entity.replace(/-/g, ''));
     if (!model) return;
     const field = target?.titleField ?? 'number';
     const docs = await model.find({ _id: { $in: [...ids] } }).select(`${field} number code name`).lean() as Plain[];

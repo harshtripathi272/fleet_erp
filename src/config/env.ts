@@ -41,6 +41,16 @@ export const envSchema = z.object({
    * this copy sets it and restarts: the OWNER_EMAIL account takes this password once, and must change it at sign-in.
    */
   OWNER_PASSWORD_RESET: z.string().min(8, 'OWNER_PASSWORD_RESET must be at least 8 characters').max(128).regex(/[A-Za-z]/, 'OWNER_PASSWORD_RESET needs a letter').regex(/\d/, 'OWNER_PASSWORD_RESET needs a digit').optional(),
+  /**
+   * The platform (multi-tenant): one server holds many companies, each in its own database. PLATFORM_DB holds the
+   * list of companies and the developers' accounts; by default MONGODB_URI's database name with "_platform".
+   */
+  PLATFORM_DB: z.string().trim().regex(/^[A-Za-z0-9_-]{1,38}$/, 'Letters, digits, "_" or "-", up to 38').optional(),
+  /** The first developer account of the platform dashboard (/platform). Read when no developer account exists yet. */
+  PLATFORM_EMAIL: z.string().trim().toLowerCase().pipe(z.email()).optional(),
+  PLATFORM_PASSWORD: z.string().min(12, 'PLATFORM_PASSWORD must be at least 12 characters').max(128).regex(/[A-Za-z]/, 'PLATFORM_PASSWORD needs a letter').regex(/\d/, 'PLATFORM_PASSWORD needs a digit').optional(),
+  /** The company code given to the first company, the one already in MONGODB_URI's database. */
+  DEFAULT_COMPANY_CODE: z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9-]{1,29}$/, '2-30 lowercase letters, digits or dashes').optional(),
   CONSOLE_ENABLED: flag('true'),
   /** Timers inside the server for what a scheduled job does where one runs. Cloud Run turns this off: it scales to zero. */
   IN_PROCESS_JOBS: flag('true'),

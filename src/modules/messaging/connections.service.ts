@@ -3,6 +3,7 @@ import { type MessageSender, type OutgoingMessage, providerFor, providersOf, scr
 import { logger } from '../../core/logger/index.js';
 import type { Plain } from '../../core/masters/types.js';
 import { activeConnection, openConnection, using } from '../connections/connections.service.js';
+import { simulatorOn } from '../../core/tenancy/settings.js';
 
 /**
  * How each message channel sends, on top of connections (#59): its switched-on connection, else (e-mail)
@@ -48,7 +49,7 @@ const testSetup = () => simulatedBecause(REASON.testSetup, { setting: 'DRIVER_PH
 /** The sender for a given connection, switched on or not (used by "send a test message"). */
 export function senderOn(connection: Plain): Sender {
   const channel = connection.kind as Channel;
-  if (channel !== 'email' && env.DRIVER_PHONE_SIMULATOR) return { channel, connection, simulated: testSetup() };
+  if (channel !== 'email' && simulatorOn()) return { channel, connection, simulated: testSetup() };
   const opened = openConnection<Channel>(connection);
   if (!opened) {
     const provider = String(connection.provider);
@@ -70,7 +71,7 @@ export async function senderFor(channel: Channel): Promise<Sender> {
     if (now.via === 'server') return { channel, send: (m) => now.capability.send(m) };
     return { channel, simulated: simulatedBecause(REASON.noEmail, { setting: 'SMTP_HOST' }, 'E-mails are simulated: no e-mail connection is switched on and SMTP_HOST is not set') };
   }
-  if (env.DRIVER_PHONE_SIMULATOR) return { channel, simulated: testSetup() };
+  if (simulatorOn()) return { channel, simulated: testSetup() };
   return { channel, simulated: REASON.noConnection(channel) };
 }
 

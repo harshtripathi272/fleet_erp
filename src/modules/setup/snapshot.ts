@@ -3,6 +3,7 @@ import { listMasters } from '../../core/masters/registry.js';
 import type { Plain } from '../../core/masters/types.js';
 import { storeForNew, storeOf } from '../../core/storage/index.js';
 import { StoredFile } from '../files/file.model.js';
+import { companyModels } from '../../core/tenancy/model.js';
 
 /**
  * A company's records as they stand on this copy, to travel in its package and be restored once on first start.
@@ -22,7 +23,7 @@ const NEVER = new Set(['User', 'Role', 'Session', 'PasswordReset', 'SystemState'
 function modelsFor(level: RecordsLevel) {
   if (level === 'none') return [];
   const models = level === 'everything'
-    ? Object.values(mongoose.models)
+    ? Object.values(companyModels())
     : [...new Set(listMasters().map((d) => d.model))];
   return models.filter((m) => !NEVER.has(m.modelName)) as mongoose.Model<unknown>[];
 }
@@ -67,7 +68,7 @@ export async function restoreSnapshot(raw: Buffer, read: (name: string) => Promi
   const { collections, files } = EJSON.parse(raw.toString('utf8')) as { collections: Record<string, Plain[]>; files: Plain[] };
   let records = 0;
   for (const [name, docs] of Object.entries(collections)) {
-    const model = mongoose.models[name];
+    const model = companyModels()[name];
     if (!model || !docs.length) continue;
     try {
       const done = await model.collection.insertMany(docs, { ordered: false });

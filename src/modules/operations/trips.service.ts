@@ -42,6 +42,7 @@ import {
 } from './support.js';
 import type * as S from './operations.schema.js';
 import { operationsSettings } from './settings.js';
+import { simulatorOn } from '../../core/tenancy/settings.js';
 
 /* ---------- Names for messages ---------- */
 
@@ -710,7 +711,7 @@ async function leaveAfterWork(trip: HydratedDocument<any>, stops: Array<{ _id?: 
 /** A position report: kilometres along the route. The truck can't pass loading before the load is recorded, or offloading before delivery. */
 export async function reportPosition(id: string, input: S.PositionInput, ctx: OpsContext) {
   need(ctx, 'trips', 'update');
-  if (input.source === 'simulator' && !env.DRIVER_PHONE_SIMULATOR) throw new ForbiddenError('The drive simulator is switched off for this installation');
+  if (input.source === 'simulator' && !simulatorOn()) throw new ForbiddenError('The drive simulator is switched off for this installation');
   const at = new Date();
   const trip = await tripDoc(id);
   if (!trip.get('dispatchedAt') || !activeTrip(trip.toObject())) throw conflict('Dispatch the trip to start tracking.');

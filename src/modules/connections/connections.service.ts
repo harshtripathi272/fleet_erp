@@ -16,6 +16,8 @@ import { baseShape, code, name, text, toUpdateSchema } from '../../core/masters/
 import { type FileStore, serverFileStore, setStoreResolver } from '../../core/storage/index.js';
 import { SystemState } from '../auth/systemState.model.js';
 import { Connection } from './connection.model.js';
+import { tenantKey } from '../../core/tenancy/context.js';
+import { companyApiUrl } from '../../core/tenancy/settings.js';
 
 export const MESSAGE_KINDS = ['email', 'sms', 'whatsapp'] as const;
 const isMessageKind = (kind: string) => (MESSAGE_KINDS as readonly string[]).includes(kind);
@@ -93,7 +95,7 @@ async function prepare(data: Plain, ctx?: { actorId?: string }) {
 }
 
 /** The address a service calls for this connection. */
-export const webhookUrlOf = (id: unknown) => `${env.APP_URL.replace(/\/$/, '')}/api/v1/hooks/${String(id)}`;
+export const webhookUrlOf = (id: unknown) => companyApiUrl(`/hooks/${String(id)}`);
 const takesCalls = (doc: Plain) => Boolean(providerFor(doc.kind as Kind, String(doc.provider))?.inbound);
 
 /** What the screen may know about secrets: each one's setting name and whether the server has it, never its value. */
@@ -187,12 +189,12 @@ export async function recordError(connectionId: unknown, message: string) {
 const stores = new Map<string, { version: unknown; store: Promise<FileStore> }>();
 function storeOnConnection(connection: Plain): Promise<FileStore> {
   const id = String(connection._id);
-  const cached = stores.get(id);
+  const cached = stores.get(tenantKey(id));
   if (cached && cached.version === connection.version) return cached.store;
   const opened = openConnection<'storage'>(connection);
   if (!opened) return Promise.reject(new Error(`This server has no storage provider "${String(connection.provider)}"`));
   const store = opened.capability.store();
-  stores.set(id, { version: connection.version, store });
+  stores.set(tenantKey(id), { version: connection.version, store });
   return store;
 }
 setStoreResolver({

@@ -1,4 +1,5 @@
-import { Schema, model } from 'mongoose';
+import { Schema } from 'mongoose';
+import { model } from '../tenancy/model.js';
 
 const auditSchema = new Schema({
   entity: { type: String, required: true },

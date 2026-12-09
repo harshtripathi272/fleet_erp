@@ -20,13 +20,15 @@ phone, and a Reset button. It runs from the `develop` branch and updates itself 
 1. Sign in at <https://render.com> with the GitHub account that can read this repository.
 2. **New → Blueprint** → choose this repository and the `develop` branch, which holds `render.yaml`. Render reads `render.yaml` and shows one web service,
    `marichi-fleet-test`, with a 1 GB disk.
-3. Render asks for three values:
+3. Render asks for five values:
 
    | Setting | What to put |
    |---|---|
    | `MONGODB_URI` | The Atlas string from step 1.4 |
    | `OWNER_EMAIL` | The e-mail address you'll sign in with as the Owner |
    | `OWNER_PASSWORD` | Your Owner password: at least 8 characters, with a letter and a digit |
+   | `PLATFORM_EMAIL` | The developer e-mail for the platform dashboard, where every company is run |
+   | `PLATFORM_PASSWORD` | The developer's first password: at least 12 characters, with a letter and a digit |
 
 4. **Apply.** The first build takes about 5 minutes. When it says **Live**, open the address Render gives
    (`https://marichi-fleet-test.onrender.com` or similar).
@@ -63,7 +65,22 @@ Cloudinary instead (its free plan is enough for a test copy):
 Cloudinary can also be switched on from **Masters → Sending messages → Connections → File storage**. The API key and
 secret still go in Render → Environment: the screen names the two settings to add.
 
-## 5. Optional: real e-mail
+## 5. More companies on the same copy
+
+The copy holds many companies, each in its own database. The first one is the made-up company above.
+
+1. Open `https://<address>/platform` and sign in with `PLATFORM_EMAIL` and `PLATFORM_PASSWORD`. Choose your own
+   password when asked.
+2. **New company**: its name, a short company code (for example `elite`), the Owner's e-mail, and its kind: Trial for
+   a transporter trying it with their own data, Demonstration for made-up data, Live for a company running on it.
+3. Give the Owner the address with the code (`https://<address>/?company=elite`), the code, and the first password
+   the dashboard shows once. They choose their own at first sign-in.
+4. From the dashboard: open any company as its Owner for support, suspend or resume it, reset a demonstration, or
+   delete a suspended company with its database. Every action is in the platform's log.
+
+Atlas's free M0 holds only a few companies (500 collections in all). Move to Flex or M10 before adding more.
+
+## 6. Optional: real e-mail
 
 The copy starts with e-mail **simulated**: messages appear in the app's message log, marked "simulated". To send real
 e-mail, add a mail service in **Masters → Sending messages → Connections** (Resend, SendGrid, Mailgun or any mail

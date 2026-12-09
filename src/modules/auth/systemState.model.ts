@@ -1,4 +1,5 @@
-import { Schema, model } from 'mongoose';
+import { Schema } from 'mongoose';
+import { model } from '../../core/tenancy/model.js';
 
 /** Small key/value flags, e.g. whether the first owner account has been claimed. */
 const systemStateSchema = new Schema({

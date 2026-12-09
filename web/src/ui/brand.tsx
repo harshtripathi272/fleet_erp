@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { apiBase } from "../api/company";
 
 /**
  * The company's brand (#71): its product name, logo, icon, accent colour and watermark, from the public
@@ -36,7 +37,7 @@ export function BrandProvider({ children }: { children: ReactNode }) {
   const [stamp, setStamp] = useState(0);
   useEffect(() => {
     let live = true;
-    fetch("/api/v1/brand")
+    fetch(`${apiBase()}/brand`)
       .then((r) => (r.ok ? r.json() : null))
       .then((body) => { if (live && body?.data) setBrand({ ...NEUTRAL, ...body.data }); })
       .catch(() => {});

@@ -25,6 +25,7 @@ import { deskOf, refuse, type OpsContext } from './support.js';
 import { dispatchTrip, driverTripNow } from './trips.service.js';
 import type * as S from './operations.schema.js';
 import { answerAboutPhoto, sortOutPhoto } from './whatsappPapers.js';
+import { simulatorOn } from '../../core/tenancy/settings.js';
 
 /** The driver's open trip, which a WhatsApp message without a trip is filed against. */
 async function openTripOf(driverId: unknown) {
@@ -34,7 +35,7 @@ async function openTripOf(driverId: unknown) {
 
 /** Staff act as a driver's WhatsApp from the app: the simulated phone. */
 export async function simulate(input: S.SimulateInput, ctx: OpsContext) {
-  if (!env.DRIVER_PHONE_SIMULATOR) throw new ForbiddenError('The simulated driver phone is switched off');
+  if (!simulatorOn()) throw new ForbiddenError('The simulated driver phone is switched off');
   const tripId = input.tripId ?? (await openTripOf(input.driverId));
   const as = { ...ctx, asDriver: true, simulated: true };
   // The simulated phone behaves as WhatsApp does: a reply to the bot's question answers it (#135 Part 2).

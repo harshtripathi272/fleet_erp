@@ -9,14 +9,18 @@ and copper haulier in the sample data), and built from what transporters told us
 are on [#23](https://github.com/harshtripathi272/fleet_erp/issues/23); agent coordination on
 [#15](https://github.com/harshtripathi272/fleet_erp/issues/15).
 
-## One company, one copy of this repository
+## Many companies on one server
 
-- **Each company runs its own copy:** its own deploy and its own database. It's not a multi-company system.
+- **One server holds many companies (multi-tenant), each in its own database** on the same MongoDB. Companies never
+  share a record: their people, trucks, trips, money, files, settings and sign-ins are their own. A company's people
+  sign in with its **company code**; a sign-in opens only that company.
+- **Developers run every company from the platform dashboard** at `/platform`, with their own accounts. From there
+  they make companies with their Owner, set each one's kind (demonstration, trial or live) and simulator, suspend,
+  resume, reset a demonstration, open a company as its Owner for support, delete one, and run the upgrades on all of
+  them. See [The platform](#the-platform-many-companies).
 - **`main` holds the fundamentals** every transporter needs: trips, consignments, rate contracts, driver settlements
-  and profit, with sensible defaults for everything a company might do differently.
-- **A company's own features go in its fork** of this repository, not in `main`. There are no global updates pushed
-  to every company. A fork takes a fix from `main` when it chooses.
-- **Whoever does DevOps for a company deploys its fork.** We run one test copy, on Render ([docs/deploy-render.md](docs/deploy-render.md)).
+  and profit, with sensible defaults for everything a company might do differently. A company that needs its own
+  server can still have one: the same code with one company runs exactly as it did before.
 - **Simulated or real is the company's switch**, never fixed in code: e-mail, WhatsApp, SMS, maps and GPS each run as
   a labelled "simulated" stand-in until the company adds its service in **Connections**.
 
@@ -33,7 +37,8 @@ sensible default rather than a value in the code. A setting that does nothing ye
 6. [Masters and their endpoints](#masters-and-their-endpoints)
 7. [Code layout](#code-layout)
 8. [Tests and checks](#tests-and-checks)
-9. [Deploying](#deploying)
+9. [The platform (many companies)](#the-platform-many-companies)
+10. [Deploying](#deploying)
 
 ## What the app does
 
@@ -265,7 +270,10 @@ Settings you may change:
 | `PORT` | `3000` | Another port |
 | `CORS_ORIGINS` | empty | A browser app's address, e.g. `http://localhost:5173`, when it calls the API directly |
 | `EXPOSE_RESET_TOKEN` | `false` | `true` to test "Forgot password" without e-mail; the token comes back in the response (refused in production) |
-| `OWNER_EMAIL` | empty | The first Owner's e-mail: that account is created at start-up and sent a set-password link (required in production) |
+| `OWNER_EMAIL` | empty | The first company's first Owner: that account is created at start-up and sent a set-password link (required in production) |
+| `PLATFORM_EMAIL`, `PLATFORM_PASSWORD` | empty | The first developer of the platform dashboard (`/platform`); the password (12+ characters, a letter and a digit) is changed at first sign-in |
+| `PLATFORM_DB` | `<database>_platform` | Where the list of companies and the developers are kept |
+| `DEFAULT_COMPANY_CODE` | from the company's name | The code the first company gets when the existing database becomes the first company |
 | `REDIS_URL` | empty | A Redis address, to keep rate limits in Redis instead of memory |
 | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | empty | Real SMTP credentials, to send e-mail |
 
@@ -501,6 +509,29 @@ The tests run on their own temporary MongoDB and cover:
 - races: duplicate codes, numbering, versions, pairings;
 - load, size limits and hostile input;
 - a fuzzer that sends random input to every endpoint and fails on any server error.
+
+## The platform (many companies)
+
+One server, many companies. How it works:
+
+- **Each company has its own database** on the server's MongoDB, named `<database>_<code>` (for example
+  `fleet_acme`). The database in `MONGODB_URI` is the **first company**: on the first start after the upgrade it is
+  added to the list as it is, with everything in it, and requests that name no company go to it.
+- **Which company a request is for** comes from its company code: the web app sends it in the path
+  (`/api/v1/t/<code>/…`), and so do links and webhooks the app sends out (`?company=<code>` for the web app). The code
+  is also accepted in an `X-Company` header. A sign-in token names its company and is refused in any other.
+- **In the code**, models are declared with `model` from `src/core/tenancy/model.ts` instead of mongoose's: each use
+  reads and writes the current company's database. Anything kept in memory per company uses `perTenant` or
+  `tenantKey` (`src/core/tenancy/context.ts`). Timers and scheduled jobs run once for each active company
+  (`forEachCompany`). Uploaded files go under a folder per company.
+- **Each company's kind** (demonstration, trial or live), trial end and simulator are set on the platform. The first
+  company keeps the server's `COPY_PURPOSE`, `TRIAL_ENDS` and `DRIVER_PHONE_SIMULATOR` until a developer sets them.
+- **The platform's own database** (`PLATFORM_DB`) holds the list of companies, the developers and a log of what they
+  did. Developers sign in at `/platform`; the first one comes from `PLATFORM_EMAIL` and `PLATFORM_PASSWORD`.
+- **Upgrades** run for every company at each start (indexes, roles, data moves, default messages); the dashboard's
+  "Run the upgrades on every company" runs them again.
+- **MongoDB Atlas's free M0 tier** allows 100 databases and 500 collections in all, which is a few companies. Use
+  Flex or M10 for more than a demonstration.
 
 ## Deploying
 
