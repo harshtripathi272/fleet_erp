@@ -177,7 +177,7 @@ export async function legFigures(plan: Array<{ placeId: unknown }>): Promise<Arr
       const b = byId.get(String(plan[index]!.placeId))!.location as { lat: number; lng: number };
       try {
         const answer = await service.capability.route([a, b], AbortSignal.timeout(8000));
-        if (Number.isFinite(answer.km) && answer.km > 0) road.set(index, { km: Math.round(answer.km), hours: answer.hours });
+        if (Number.isFinite(answer.km) && answer.km > 0) road.set(index, { km: Math.round(answer.km), hours: answer.hours ?? 0 });
       } catch (err) {
         failed = (err as Error).message;
       }
