@@ -106,6 +106,7 @@ export async function addDeveloper(input: { email: string; name: string; passwor
 }
 
 export async function setDeveloperStatus(id: string, status: 'active' | 'disabled', by: { id: string; email: string }) {
+  if (!mongoose.isValidObjectId(id)) throw new ValidationError('No developer with that id');
   if (id === by.id && status === 'disabled') throw new ForbiddenError('You can\'t switch off your own account');
   if (status === 'disabled' && (await Developers().countDocuments({ status: 'active', _id: { $ne: id } })) === 0) throw new ForbiddenError('The platform needs at least one active developer');
   const developer = await Developers().findByIdAndUpdate(id, { $set: { status }, $inc: { tokenVersion: 1 } }, { new: true }).lean<DeveloperRecord>();

@@ -4,7 +4,7 @@ import { Button, Drawer, Empty, Field, Modal, Segmented, Status, SwitchField } f
 
 /**
  * The platform dashboard (multi-tenant), at /platform: for the developers who run this server, not for any
- * company. It lists every company with its people, trucks, trips and storage, makes new ones with their Owner,
+ * company. It lists every company with its people, trucks, drivers and trips, makes new ones with their Owner,
  * changes their kind (demonstration, trial, live) and simulator, suspends and resumes them, resets a
  * demonstration, opens a company as its Owner for support, deletes one, runs the upgrades on all of them, and
  * keeps the developers and a log of what was done. It signs in with a developer account, separate from every
@@ -16,13 +16,12 @@ interface Session { token: string; expiresAt: string }
 interface Developer { id: string; email: string; name: string; status: "active" | "disabled"; mustChangePassword: boolean; lastLoginAt: string | null }
 type Purpose = "demo" | "trial" | "production";
 interface Company {
-  id: string; slug: string; name: string; dbName: string; status: "active" | "suspended"; isDefault: boolean;
+  id: string; slug: string; name: string; status: "active" | "suspended"; isDefault: boolean;
   settings: { copyPurpose: Purpose; driverPhoneSimulator: boolean; trialEnds: string | null; fromServer: boolean };
   companyName: string | null; notes: string | null; suspendedReason: string | null;
   createdAt: string | null; lastStartedAt: string | null; lastStartError: string | null;
   counts: { users: number; trucks: number; drivers: number; trips: number; tripsOpen: number };
   lastActivityAt: string | null;
-  storage: { dataBytes: number; storageBytes: number; collections: number } | null;
 }
 interface LogEntry { _id: string; at: string; developerEmail?: string; action: string; tenantSlug?: string; summary: string }
 
@@ -172,7 +171,6 @@ function ChoosePassword({ developer, onDone }: { developer: Developer; onDone: (
 }
 
 const PURPOSE: Record<Purpose, string> = { demo: "Demonstration", trial: "Trial", production: "Live" };
-const megabytes = (bytes: number) => `${(bytes / 1048576).toLocaleString("en", { maximumFractionDigits: bytes < 10485760 ? 1 : 0 })} MB`;
 const when = (iso: string | null) => {
   if (!iso) return "—";
   const d = new Date(iso);
@@ -207,7 +205,7 @@ function Companies() {
   const [upgrade, setUpgrade] = useState<{ slug: string; ok: boolean; error?: string }[] | null>(null);
   const runUpgrade = useMutation({ mutationFn: () => call<{ slug: string; ok: boolean; error?: string }[]>("/upgrade", { method: "POST", body: {} }), onSuccess: (r) => { setUpgrade(r); void queryClient.invalidateQueries({ queryKey: ["tenants"] }); } });
   const companies = list.data ?? [];
-  const totals = companies.reduce((t, c) => ({ users: t.users + c.counts.users, trucks: t.trucks + c.counts.trucks, trips: t.trips + c.counts.tripsOpen, bytes: t.bytes + (c.storage?.storageBytes ?? 0) }), { users: 0, trucks: 0, trips: 0, bytes: 0 });
+  const totals = companies.reduce((t, c) => ({ users: t.users + c.counts.users, trucks: t.trucks + c.counts.trucks, trips: t.trips + c.counts.tripsOpen }), { users: 0, trucks: 0, trips: 0 });
   return (
     <>
       <div className="platform-actions">
@@ -227,7 +225,6 @@ function Companies() {
         <div><dt>Active people</dt><dd>{totals.users}</dd></div>
         <div><dt>Trucks</dt><dd>{totals.trucks}</dd></div>
         <div><dt>Trips under way</dt><dd>{totals.trips}</dd></div>
-        <div><dt>Storage</dt><dd>{megabytes(totals.bytes)}</dd></div>
       </dl>
       {list.isLoading ? <p className="muted">Loading…</p> : !companies.length ? <Empty title="No companies yet" /> : (
         <div className="card platform-table">
@@ -236,7 +233,7 @@ function Companies() {
               <tr>
                 <th>Company</th><th>Code</th><th>Kind</th><th>Standing</th>
                 <th className="right">People</th><th className="right">Trucks</th><th className="right">Drivers</th><th className="right">Trips (open)</th>
-                <th>Last activity</th><th className="right">Storage</th>
+                <th>Last activity</th>
               </tr>
             </thead>
             <tbody>
@@ -251,7 +248,6 @@ function Companies() {
                   <td className="right">{c.counts.drivers}</td>
                   <td className="right">{c.counts.trips} ({c.counts.tripsOpen})</td>
                   <td>{when(c.lastActivityAt)}</td>
-                  <td className="right">{c.storage ? megabytes(c.storage.storageBytes) : "—"}</td>
                 </tr>
               ))}
             </tbody>
@@ -310,7 +306,7 @@ function NewCompany({ onClose }: { onClose: () => void }) {
         <Field label="Owner's e-mail"><input type="email" value={ownerEmail} onChange={(e) => setOwnerEmail(e.target.value)} required /></Field>
         <Field label="Owner's name"><input value={ownerName} onChange={(e) => setOwnerName(e.target.value)} /></Field>
         <PurposeFields purpose={purpose} setPurpose={setPurpose} simulator={simulator} setSimulator={setSimulator} trialEnds={trialEnds} setTrialEnds={setTrialEnds} />
-        <p className="muted">It gets its own empty database. Its Owner signs in with a first password shown once, then sets up the company from inside.</p>
+        <p className="muted">It starts empty, with nothing of any other company. Its Owner signs in with a first password shown once, then sets up the company from inside.</p>
         {create.error && <p className="signin-error" role="alert">{(create.error as Error).message}</p>}
       </div>
     </Drawer>
@@ -380,7 +376,6 @@ function CompanyDrawer({ company, onClose }: { company: Company; onClose: () => 
         <dl className="platform-handover">
           <dt>Code</dt><dd className="mono">{company.slug}</dd>
           <dt>Address</dt><dd className="mono">{appAddress(company.slug)}</dd>
-          <dt>Database</dt><dd className="mono">{company.dbName}</dd>
           <dt>Made</dt><dd>{when(company.createdAt)}</dd>
           <dt>Last started</dt><dd>{when(company.lastStartedAt)}</dd>
           {company.lastStartError && <><dt>Start error</dt><dd className="signin-error">{company.lastStartError}</dd></>}
@@ -404,7 +399,7 @@ function CompanyDrawer({ company, onClose }: { company: Company; onClose: () => 
           </>
         ) : (
           <>
-            <p className="muted">Suspended. Resume to open it again, or delete it with its database.</p>
+            <p className="muted">Suspended. Resume to open it again, or delete it with all its records.</p>
             <div className="platform-actions">
               <Button busy={act.isPending && act.variables === "resume"} onClick={() => act.mutate("resume")}>Resume</Button>
               {!company.isDefault && <Button tone="danger" onClick={() => setAsking("delete")}>Delete</Button>}
@@ -428,7 +423,7 @@ function CompanyDrawer({ company, onClose }: { company: Company; onClose: () => 
         {asking === "reset" && <p>Every record goes, and its made-up data comes back with a fresh sign-in for each desk. The Owner's account stays.</p>}
         {asking === "delete" && (
           <>
-            <p>The company and its whole database ({company.dbName}) are deleted. This can't be undone.</p>
+            <p>The company and every one of its records are deleted. This can't be undone.</p>
             <Field label={`Type ${company.slug} to confirm`}><input value={confirm} onChange={(e) => setConfirm(e.target.value)} className="mono" /></Field>
           </>
         )}

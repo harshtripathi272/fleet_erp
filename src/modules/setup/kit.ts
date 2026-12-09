@@ -153,7 +153,6 @@ export function envTemplate(file: CompanyFile): string {
     '# OWNER_PASSWORD_RESET= (if the only owner forgets their password and there is no e-mail: set it, restart, sign in with it, remove it)',
     '# PLATFORM_EMAIL= (the first developer of the platform dashboard at /platform, for more companies on this server)',
     '# PLATFORM_PASSWORD= (that developer\'s first password: 12+ characters with a letter and a digit, changed at first sign-in)',
-    '# PLATFORM_DB= (where the list of companies is kept; default: this database name + _platform)',
     '# DEFAULT_COMPANY_CODE= (the code this company gets on the list of companies)',
     ...(file.deploy.target === 'gcp' && file.deploy.maxInstances > 1 ? ['# SECRET. Redis, which more than one instance needs so sign-in limits are shared: its rediss:// address.', set('REDIS_URL', '')] : []),
     ...secrets.flatMap((s) => [`# SECRET. ${s.why}.`, set(s.name, '')]),

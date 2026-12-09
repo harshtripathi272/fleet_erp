@@ -1,83 +1,46 @@
-import mongoose, { type Connection, type Model, type Schema } from 'mongoose';
-import { connectionFor, currentConnection } from './context.js';
+import mongoose, { type Model, type Schema } from 'mongoose';
+import { tenantScope } from './plugin.js';
 
 /**
- * Models that belong to the company doing the work (multi-tenant). `model(name, schema)` is a drop-in for
- * mongoose's: it returns a stand-in that, at each use, is the model compiled on the current company's database.
- * `Trip.find()`, `new Trip()`, `doc instanceof Trip` and `populate` all work as before; they only ever touch the
- * database of the company the request or job is for.
+ * Company models (multi-tenant). `model(name, schema)` is mongoose's own, with the company scope added first (see
+ * ./plugin.ts): every record carries its company's id and every query is limited to the current company. Declare
+ * every model that holds a company's records with it, never with mongoose's `model` directly.
  */
 
-const schemas = new Map<string, Schema>();
-const ready = new WeakSet<Connection>();
+const names = new Set<string>();
 
-/** Every company model, compiled on this connection (so `ref` and `populate` find each other). */
-function registerAll(connection: Connection) {
-  if (ready.has(connection) && Object.keys(connection.models).length >= schemas.size) return;
-  for (const [name, schema] of schemas) if (!connection.models[name]) connection.model(name, schema);
-  ready.add(connection);
+function companyModelOf(name: string, schema: Schema): Model<any> {
+  schema.plugin(tenantScope);
+  names.add(name);
+  return mongoose.model(name, schema);
 }
 
-function modelOn(connection: Connection, name: string): Model<any> {
-  const existing = connection.models[name];
-  if (existing) return existing;
-  registerAll(connection);
-  return connection.models[name] ?? connection.model(name, schemas.get(name)!);
+/** Declares a company model: mongoose's `model`, with every record kept to its company. */
+export const model = companyModelOf as unknown as typeof mongoose.model;
+
+/** Every company model, by name. */
+export function companyModels(): Record<string, Model<any>> {
+  return Object.fromEntries([...names].map((n) => [n, mongoose.model(n) as Model<any>]));
 }
 
-function tenantModel(name: string, schema: Schema): Model<any> {
-  if (schemas.has(name) && schemas.get(name) !== schema) throw new Error(`Model ${name} is declared twice`);
-  schemas.set(name, schema);
-  const resolve = () => modelOn(currentConnection(), name);
-  // The target is only a shape for the proxy (a constructible function); every use goes to the company's model.
-  const target = function companyModel() {} as unknown as Model<any>;
-  return new Proxy(target, {
-    get(_t, prop) {
-      const real = resolve() as unknown as Record<PropertyKey, unknown>;
-      const value = Reflect.get(real, prop, real);
-      return typeof value === 'function' && prop !== 'prototype' && prop !== 'constructor' ? (value as (...a: unknown[]) => unknown).bind(real) : value;
-    },
-    set(_t, prop, value) {
-      return Reflect.set(resolve() as object, prop, value);
-    },
-    has(_t, prop) {
-      return Reflect.has(resolve() as object, prop);
-    },
-    construct(_t, args) {
-      return Reflect.construct(resolve() as unknown as new (...a: unknown[]) => object, args);
-    },
-    apply(_t, thisArg, args) {
-      return Reflect.apply(resolve() as unknown as (...a: unknown[]) => unknown, thisArg, args);
-    },
-    getPrototypeOf() {
-      return Reflect.getPrototypeOf(resolve() as object);
-    },
-  });
-}
-
-/** Declares a company model: mongoose's `model`, bound to the current company's database at each use. */
-export const model = tenantModel as unknown as typeof mongoose.model;
-
-/** Every company model on the current company's database, by name (in place of `mongoose.models`). */
-export function companyModels(connection: Connection = currentConnection()): Record<string, Model<any>> {
-  registerAll(connection);
-  return connection.models as Record<string, Model<any>>;
-}
-
-/** Names of the company models (in place of `mongoose.modelNames()`). */
 export function companyModelNames(): string[] {
-  return [...schemas.keys()];
+  return [...names];
 }
 
-/** One company model by name on the current company's database (in place of `mongoose.model(name)`). */
 export function companyModel(name: string): Model<any> {
-  if (!schemas.has(name)) throw new Error(`No model named ${name}`);
-  return modelOn(currentConnection(), name);
+  if (!names.has(name)) throw new Error(`No company model named ${name}`);
+  return mongoose.model(name) as Model<any>;
 }
 
-/** Builds a company database's indexes, so unique rules hold before its first request. */
-export async function syncCompanyIndexes(dbName: string) {
-  const connection = connectionFor(dbName);
-  registerAll(connection);
-  await Promise.all(Object.values(connection.models).map((m) => m.init()));
+/**
+ * The data move to one shared database, safe to run at every start: records from before companies were marked get
+ * the first company's id, then each model's indexes are made to match its schema (the old one-company unique
+ * indexes go, and the per-company ones are built).
+ */
+export async function syncCompanyIndexes() {
+  for (const m of Object.values(companyModels())) {
+    // Before the company scope existed every record was the first company's. Raw on purpose: it fixes records the scope can't see.
+    await m.collection.updateMany({ tenantId: { $exists: false } }, { $set: { tenantId: 'default' } });
+    await m.syncIndexes();
+  }
 }

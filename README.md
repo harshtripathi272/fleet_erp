@@ -11,16 +11,18 @@ are on [#23](https://github.com/harshtripathi272/fleet_erp/issues/23); agent coo
 
 ## Many companies on one server
 
-- **One server holds many companies (multi-tenant), each in its own database** on the same MongoDB. Companies never
-  share a record: their people, trucks, trips, money, files, settings and sign-ins are their own. A company's people
+- **One server and one database hold many companies (multi-tenant).** Every record carries its company's id and
+  every read and write is limited to the current company, so companies never see each other's people, trucks,
+  trips, money, files, settings or sign-ins. A company's people
   sign in with its **company code**; a sign-in opens only that company.
 - **Developers run every company from the platform dashboard** at `/platform`, with their own accounts. From there
   they make companies with their Owner, set each one's kind (demonstration, trial or live) and simulator, suspend,
   resume, reset a demonstration, open a company as its Owner for support, delete one, and run the upgrades on all of
   them. See [The platform](#the-platform-many-companies).
 - **`main` holds the fundamentals** every transporter needs: trips, consignments, rate contracts, driver settlements
-  and profit, with sensible defaults for everything a company might do differently. A company that needs its own
-  server can still have one: the same code with one company runs exactly as it did before.
+  and profit, with sensible defaults for everything a company might do differently. A company's own way of working
+  is its settings and flags, never a fork. A company that wants its own server gets the same code deployed there
+  with one company.
 - **Simulated or real is the company's switch**, never fixed in code: e-mail, WhatsApp, SMS, maps and GPS each run as
   a labelled "simulated" stand-in until the company adds its service in **Connections**.
 
@@ -272,8 +274,7 @@ Settings you may change:
 | `EXPOSE_RESET_TOKEN` | `false` | `true` to test "Forgot password" without e-mail; the token comes back in the response (refused in production) |
 | `OWNER_EMAIL` | empty | The first company's first Owner: that account is created at start-up and sent a set-password link (required in production) |
 | `PLATFORM_EMAIL`, `PLATFORM_PASSWORD` | empty | The first developer of the platform dashboard (`/platform`); the password (12+ characters, a letter and a digit) is changed at first sign-in |
-| `PLATFORM_DB` | `<database>_platform` | Where the list of companies and the developers are kept |
-| `DEFAULT_COMPANY_CODE` | from the company's name | The code the first company gets when the existing database becomes the first company |
+| `DEFAULT_COMPANY_CODE` | from the company's name | The code the company already on the server gets when it becomes the first company |
 | `REDIS_URL` | empty | A Redis address, to keep rate limits in Redis instead of memory |
 | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | empty | Real SMTP credentials, to send e-mail |
 
@@ -512,26 +513,30 @@ The tests run on their own temporary MongoDB and cover:
 
 ## The platform (many companies)
 
-One server, many companies. How it works:
+One server and one database, many companies. How it works:
 
-- **Each company has its own database** on the server's MongoDB, named `<database>_<code>` (for example
-  `fleet_acme`). The database in `MONGODB_URI` is the **first company**: on the first start after the upgrade it is
-  added to the list as it is, with everything in it, and requests that name no company go to it.
+- **Every record carries its company's id** (`tenantId`). The company models are declared with `model` from
+  `src/core/tenancy/model.ts`, which adds the company scope (`src/core/tenancy/plugin.ts`): the id is set on every
+  new record and can't change; every find, count, update, delete and aggregate is limited to the current company,
+  whatever filter the code gives; and every index is led by `tenantId`, so "unique" means unique within a company.
+  Records whose id is a word (settings, numbering series) get the company's id in front of the word.
+- **The first company** has the id `default`. On the first start after the upgrade, every record already there is
+  marked with it and the old indexes are rebuilt per company; requests that name no company go to it, so a server
+  with one company works as it always has.
 - **Which company a request is for** comes from its company code: the web app sends it in the path
-  (`/api/v1/t/<code>/…`), and so do links and webhooks the app sends out (`?company=<code>` for the web app). The code
-  is also accepted in an `X-Company` header. A sign-in token names its company and is refused in any other.
-- **In the code**, models are declared with `model` from `src/core/tenancy/model.ts` instead of mongoose's: each use
-  reads and writes the current company's database. Anything kept in memory per company uses `perTenant` or
-  `tenantKey` (`src/core/tenancy/context.ts`). Timers and scheduled jobs run once for each active company
-  (`forEachCompany`). Uploaded files go under a folder per company.
+  (`/api/v1/t/<code>/…`), and so do links and webhooks the app sends out (`?company=<code>` for the web app). It is
+  also accepted in an `X-Company` header. A sign-in token names its company and is refused in any other.
+- **Anything kept in memory per company** uses `perTenant` or `tenantKey` (`src/core/tenancy/context.ts`). Timers and
+  scheduled jobs run once for each active company (`forEachCompany`). Uploaded files go under a folder per company.
+  Code that goes around Mongoose (`Model.collection…`) must add `tenantId` itself.
 - **Each company's kind** (demonstration, trial or live), trial end and simulator are set on the platform. The first
   company keeps the server's `COPY_PURPOSE`, `TRIAL_ENDS` and `DRIVER_PHONE_SIMULATOR` until a developer sets them.
-- **The platform's own database** (`PLATFORM_DB`) holds the list of companies, the developers and a log of what they
-  did. Developers sign in at `/platform`; the first one comes from `PLATFORM_EMAIL` and `PLATFORM_PASSWORD`.
-- **Upgrades** run for every company at each start (indexes, roles, data moves, default messages); the dashboard's
-  "Run the upgrades on every company" runs them again.
-- **MongoDB Atlas's free M0 tier** allows 100 databases and 500 collections in all, which is a few companies. Use
-  Flex or M10 for more than a demonstration.
+- **Secrets:** a company's connections read only server settings named for it (`CONNECTION_<CODE>_…`); the first
+  company keeps its old names. Each company's WhatsApp webhook secret is `MARICHI_TALKS_WEBHOOK_SECRET_<CODE>`.
+- **The platform's own records** (`platform_tenants`, `platform_developers`, `platform_log`) belong to no company.
+  Developers sign in at `/platform`; the first one comes from `PLATFORM_EMAIL` and `PLATFORM_PASSWORD`.
+- **Upgrades** run at each start (records marked, indexes, roles, data moves, default messages for every company);
+  the dashboard's "Run the upgrades on every company" runs them again.
 
 ## Deploying
 

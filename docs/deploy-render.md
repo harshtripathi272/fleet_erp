@@ -67,7 +67,7 @@ secret still go in Render → Environment: the screen names the two settings to 
 
 ## 5. More companies on the same copy
 
-The copy holds many companies, each in its own database. The first one is the made-up company above.
+The copy holds many companies in one database, each kept to its own records. The first one is the made-up company above.
 
 1. Open `https://<address>/platform` and sign in with `PLATFORM_EMAIL` and `PLATFORM_PASSWORD`. Choose your own
    password when asked.
@@ -76,9 +76,7 @@ The copy holds many companies, each in its own database. The first one is the ma
 3. Give the Owner the address with the code (`https://<address>/?company=elite`), the code, and the first password
    the dashboard shows once. They choose their own at first sign-in.
 4. From the dashboard: open any company as its Owner for support, suspend or resume it, reset a demonstration, or
-   delete a suspended company with its database. Every action is in the platform's log.
-
-Atlas's free M0 holds only a few companies (500 collections in all). Move to Flex or M10 before adding more.
+   delete a suspended company with all its records. Every action is in the platform's log.
 
 ## 6. Optional: real e-mail
 

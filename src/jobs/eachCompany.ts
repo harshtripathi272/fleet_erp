@@ -4,7 +4,7 @@ import { refreshRegional } from '../modules/company/regional.js';
 import { loadTenants } from '../modules/platform/tenants.service.js';
 
 /**
- * A scheduled job's work, once for each active company on the server (multi-tenant), each in its own database
+ * A scheduled job's work, once for each active company on the server (multi-tenant), each kept to its own records
  * and with its own formats. Returns true when it failed for any company; the others still ran.
  */
 export async function eachCompany(label: string, work: () => Promise<void>): Promise<boolean> {

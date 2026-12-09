@@ -4,6 +4,7 @@ import type { Plain } from '../../core/masters/types.js';
 import { storeForNew, storeOf } from '../../core/storage/index.js';
 import { StoredFile } from '../files/file.model.js';
 import { companyModels } from '../../core/tenancy/model.js';
+import { currentTenant } from '../../core/tenancy/context.js';
 
 /**
  * A company's records as they stand on this copy, to travel in its package and be restored once on first start.
@@ -71,7 +72,9 @@ export async function restoreSnapshot(raw: Buffer, read: (name: string) => Promi
     const model = companyModels()[name];
     if (!model || !docs.length) continue;
     try {
-      const done = await model.collection.insertMany(docs, { ordered: false });
+      // Raw on purpose (the records keep their ids), so the company is added here. A record whose id is already used
+      // (the same snapshot put into a second company) is skipped like any record already there.
+      const done = await model.collection.insertMany(docs.map((d) => ({ ...d, tenantId: currentTenant().id })), { ordered: false });
       records += done.insertedCount;
     } catch (err) {
       const e = err as { code?: number; insertedCount?: number; result?: { insertedCount?: number } };
@@ -85,7 +88,7 @@ export async function restoreSnapshot(raw: Buffer, read: (name: string) => Promi
     if (await StoredFile.exists({ _id: row._id } as Plain)) continue;
     const { store, connectionId } = await storeForNew();
     await store.put(String(row.key), await read(packagePath), String(row.mime));
-    await StoredFile.collection.insertOne({ ...row, ...(connectionId ? { connectionId: new mongoose.Types.ObjectId(connectionId) } : {}) } as never);
+    await StoredFile.collection.insertOne({ ...row, tenantId: currentTenant().id, ...(connectionId ? { connectionId: new mongoose.Types.ObjectId(connectionId) } : {}) } as never);
     restored += 1;
   }
   return { records, files: restored };

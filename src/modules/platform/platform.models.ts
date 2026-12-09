@@ -1,20 +1,16 @@
 import mongoose, { Schema, type Model } from 'mongoose';
-import { env } from '../../config/env.js';
-import { connectionFor } from '../../core/tenancy/context.js';
 
 /**
- * The platform's own database (multi-tenant): the list of companies and the developers who run them. It is never
- * a company's database, and no company model is ever compiled on it.
+ * The platform's own records (multi-tenant): the list of companies, the developers who run them and what they did.
+ * They sit in the same database as the companies' records, in collections of their own (platform_…), and belong
+ * to no company: they are declared with mongoose's `model`, without the company scope.
  */
 
-export const platformDbName = () => env.PLATFORM_DB ?? `${mongoose.connection.name || 'fleet'}_platform`;
-const platform = () => connectionFor(platformDbName());
-
 export interface TenantRecord {
-  _id: mongoose.Types.ObjectId;
+  /** The id every record of the company carries: "default" for the first company, else a new ObjectId's hex. */
+  _id: string;
   slug: string;
   name: string;
-  dbName: string;
   status: 'active' | 'suspended';
   isDefault: boolean;
   settings: { copyPurpose?: 'demo' | 'trial' | 'production'; driverPhoneSimulator?: boolean; trialEnds?: string };
@@ -28,9 +24,9 @@ export interface TenantRecord {
 }
 
 const tenantSchema = new Schema<TenantRecord>({
+  _id: { type: String, required: true },
   slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
   name: { type: String, required: true, trim: true },
-  dbName: { type: String, required: true, unique: true },
   status: { type: String, enum: ['active', 'suspended'], default: 'active' },
   isDefault: { type: Boolean, default: false },
   settings: {
@@ -43,7 +39,7 @@ const tenantSchema = new Schema<TenantRecord>({
   createdBy: String,
   lastStartedAt: Date,
   lastStartError: String,
-}, { timestamps: true, collection: 'tenants', minimize: false });
+}, { timestamps: true, collection: 'platform_tenants', minimize: false });
 
 export interface DeveloperRecord {
   _id: mongoose.Types.ObjectId;
@@ -68,7 +64,7 @@ const developerSchema = new Schema<DeveloperRecord>({
   lastLoginAt: Date,
   failedLogins: { type: Number, default: 0 },
   lockedUntil: Date,
-}, { timestamps: true, collection: 'developers' });
+}, { timestamps: true, collection: 'platform_developers' });
 
 export interface PlatformLogRecord {
   at: Date;
@@ -92,13 +88,10 @@ const platformLogSchema = new Schema<PlatformLogRecord>({
   ip: String,
 }, { collection: 'platform_log', versionKey: false });
 
-const compiled = <T>(name: string, schema: Schema<T>) => (): Model<T> => {
-  const connection = platform();
-  return (connection.models[name] as Model<T> | undefined) ?? connection.model<T>(name, schema);
-};
+const compiled = <T>(name: string, schema: Schema<T>) => (): Model<T> => (mongoose.models[name] as Model<T> | undefined) ?? mongoose.model<T>(name, schema);
 
-export const Tenants = compiled('Tenant', tenantSchema);
-export const Developers = compiled('Developer', developerSchema);
+export const Tenants = compiled('PlatformTenant', tenantSchema);
+export const Developers = compiled('PlatformDeveloper', developerSchema);
 export const PlatformLog = compiled('PlatformLog', platformLogSchema);
 
 /** Builds the platform's indexes (unique company codes and databases, unique developer e-mails). */

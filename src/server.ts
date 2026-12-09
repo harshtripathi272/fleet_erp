@@ -14,9 +14,9 @@ import { startTemplateRefresh, stopTemplateRefresh } from './modules/messaging/w
 import { refreshRegional } from './modules/company/regional.js';
 
 await connectMongo();
-// Every company on this server (multi-tenant), each in its own database: the existing database becomes the first
-// company once, then each active company starts (indexes, roles, migrations, its company file and first Owner for
-// the first company, regional formats, default messages).
+// Every company on this server (multi-tenant), in one database: the records already here become the first company
+// once, then each active company starts (indexes, roles, migrations, its company file and first Owner for the first
+// company, regional formats, default messages).
 const started = await startPlatform();
 for (const r of started.filter((x) => !x.ok)) logger.error({ company: r.slug, error: r.error }, 'A company did not start; the others did');
 await ensureFirstDeveloper();

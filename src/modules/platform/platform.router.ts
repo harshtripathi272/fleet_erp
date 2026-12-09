@@ -18,7 +18,8 @@ import * as Tenants from './tenants.service.js';
  */
 
 const MINUTE = 60_000;
-const id = z.strictObject({ id: z.string().regex(/^[0-9a-f]{24}$/, 'Not an id') });
+// A company's id is an ObjectId's hex, or "default" for the first company; developers' ids are ObjectIds.
+const id = z.strictObject({ id: z.string().regex(/^([0-9a-f]{24}|default)$/, 'Not an id') });
 const slug = z.string().trim().toLowerCase().regex(Tenants.SLUG, '2-30 lowercase letters, digits or dashes');
 const settings = z.strictObject({
   copyPurpose: z.enum(['demo', 'trial', 'production']).optional(),

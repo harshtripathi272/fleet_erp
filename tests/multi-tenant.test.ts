@@ -4,16 +4,17 @@ import mongoose from 'mongoose';
 import { api, startDatabase, stopDatabase } from './helpers.js';
 import { date, regional, setRegional } from '../src/core/format/regional.js';
 import { hashPassword } from '../src/core/security/password.js';
-import { connectionFor, currentTenant, runAsTenant } from '../src/core/tenancy/context.js';
+import { currentTenant, runAsTenant } from '../src/core/tenancy/context.js';
+import { companyModels } from '../src/core/tenancy/model.js';
 import { companyLink } from '../src/core/tenancy/settings.js';
 import { mayReadSecret, secretEnvName } from '../src/core/connections/registry.js';
 import { Developers, Tenants } from '../src/modules/platform/platform.models.js';
 import { createTenant, loadTenants, startPlatform, tenantBySlug } from '../src/modules/platform/tenants.service.js';
 
 /**
- * Multi-tenant: one server, many companies, each in its own database. A company never sees another's records; a
- * sign-in opens only its own company; developers run every company from the platform dashboard; the database that
- * was there before becomes the first company with everything in it.
+ * Multi-tenant: one server and one database, many companies, every record marked with its company. A company never
+ * sees another's records; a sign-in opens only its own company; developers run every company from the platform
+ * dashboard; the records that were there before become the first company's.
  */
 
 const PASSWORD = 'Passw0rd!';
@@ -51,20 +52,18 @@ describe('multi-tenant: many companies on one server', () => {
   });
   after(stopDatabase);
 
-  it('the database that was there becomes the first company, with its records, and requests that name no company go to it', async () => {
+  it('the records that were there become the first company\'s, and requests that name no company go to it', async () => {
     const first = (await Tenants().findOne({ isDefault: true }).lean())!;
     assert.equal(first.slug, 'old-haulage');
-    assert.equal(first.dbName, mongoose.connection.name);
+    assert.equal(first._id, 'default');
+    assert.equal((await mongoose.connection.db!.collection('companies').findOne({ legalName: 'Old Haulage Ltd' }))?.tenantId, 'default');
     const brand = await api().get('/api/v1/auth/options');
     assert.equal(brand.status, 200);
     assert.equal(brand.body.data.company, 'Old Haulage');
   });
 
-  it('each company has its own database, and its records are not in any other', async () => {
+  it('each company sees only its own records, and every record says whose it is', async () => {
     const acmeT = (await tenantBySlug('acme'))!;
-    const bravoT = (await tenantBySlug('bravo'))!;
-    assert.notEqual(acmeT.dbName, bravoT.dbName);
-    assert.notEqual(acmeT.dbName, mongoose.connection.name);
 
     const made = await api().post('/api/v1/vehicle-makes').set(as(acme)).send({ code: 'ACMEMAKE', name: 'Acme Make' });
     assert.equal(made.status, 201, JSON.stringify(made.body));
@@ -76,10 +75,33 @@ describe('multi-tenant: many companies on one server', () => {
     // And not by its id either.
     const byId = await api().get(`/api/v1/vehicle-makes/${made.body.data.id}`).set(as(bravo));
     assert.equal(byId.status, 404);
-    // On disk: the record is only in Acme's database.
-    assert.equal(await connectionFor(acmeT.dbName).db!.collection('vehiclemakes').countDocuments({ code: 'ACMEMAKE' }), 1);
-    assert.equal(await connectionFor(bravoT.dbName).db!.collection('vehiclemakes').countDocuments({ code: 'ACMEMAKE' }), 0);
-    assert.equal(await mongoose.connection.db!.collection('vehiclemakes').countDocuments({ code: 'ACMEMAKE' }), 0);
+    // Nor by changing it, archiving it or naming another company in the body.
+    assert.equal((await api().patch(`/api/v1/vehicle-makes/${made.body.data.id}`).set(as(bravo)).send({ name: 'Taken', version: made.body.data.version })).status, 404);
+    // On disk: one record, marked as Acme's.
+    const onDisk = await mongoose.connection.db!.collection('vehiclemakes').find({ code: 'ACMEMAKE' }).toArray();
+    assert.equal(onDisk.length, 1);
+    assert.equal(onDisk[0]!.tenantId, acmeT.id);
+    assert.equal(onDisk[0]!.name, 'Acme Make');
+  });
+
+  it('"unique" is within a company: two companies can use the same code, one company can\'t twice', async () => {
+    assert.equal((await api().post('/api/v1/vehicle-makes').set(as(acme)).send({ code: 'SAME', name: 'Acme same' })).status, 201);
+    assert.equal((await api().post('/api/v1/vehicle-makes').set(as(bravo)).send({ code: 'SAME', name: 'Bravo same' })).status, 201);
+    assert.equal((await api().post('/api/v1/vehicle-makes').set(as(acme)).send({ code: 'SAME', name: 'Acme again' })).status, 409);
+    // Every unique index of every company model is led by the company, except expiring ones, which are one field.
+    for (const [name, m] of Object.entries(companyModels())) {
+      for (const [fields, options] of m.schema.indexes()) {
+        if (options?.expireAfterSeconds !== undefined) continue;
+        assert.equal(Object.keys(fields)[0], 'tenantId', `${name} index ${JSON.stringify(fields)}`);
+      }
+    }
+  });
+
+  it('records named by a word (settings, numbering series, data moves) are kept apart per company', async () => {
+    const acmeT = (await tenantBySlug('acme'))!;
+    const ids = (await mongoose.connection.db!.collection('migrations').find({}).toArray()).map((d) => String(d._id));
+    assert.ok(ids.some((id) => !id.includes('|')), 'the first company keeps the plain word');
+    assert.ok(ids.some((id) => id.startsWith(`${acmeT.id}|`)), 'another company has the word after its id');
   });
 
   it('the same e-mail can be a person in two companies, each with their own password', async () => {
@@ -207,15 +229,14 @@ describe('multi-tenant: many companies on one server', () => {
     assert.ok(logs.body.data.some((l: { summary?: string }) => /platform developer dev@platform\.test/.test(l.summary ?? '')), JSON.stringify(logs.body.data.slice(0, 3)));
   });
 
-  it('deleting a company takes its database with it, only once suspended and confirmed, and never the first company', async () => {
+  it('deleting a company takes every one of its records, only once suspended and confirmed, and never the first company', async () => {
     const charlie = (await tenantBySlug('charlie'))!;
     const auth = { Authorization: `Bearer ${developer}` };
     assert.equal((await api().post(`/api/v1/platform/tenants/${charlie.id}/delete`).set(auth).send({ confirm: 'charlie' })).status, 409);
     await api().post(`/api/v1/platform/tenants/${charlie.id}/suspend`).set(auth).send({});
     assert.equal((await api().post(`/api/v1/platform/tenants/${charlie.id}/delete`).set(auth).send({ confirm: 'wrong' })).status, 422);
     assert.equal((await api().post(`/api/v1/platform/tenants/${charlie.id}/delete`).set(auth).send({ confirm: 'charlie' })).status, 200);
-    const dbs = (await mongoose.connection.db!.admin().listDatabases()).databases.map((d) => d.name);
-    assert.ok(!dbs.includes(charlie.dbName));
+    for (const m of Object.values(companyModels())) assert.equal(await m.collection.countDocuments({ tenantId: charlie.id }), 0, m.modelName);
     assert.equal(await tenantBySlug('charlie'), null);
     const first = (await Tenants().findOne({ isDefault: true }).lean())!;
     assert.equal((await api().post(`/api/v1/platform/tenants/${String(first._id)}/delete`).set(auth).send({ confirm: first.slug })).status, 403);
