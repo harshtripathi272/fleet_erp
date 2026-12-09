@@ -231,3 +231,18 @@ describe('e-mail', () => {
     } finally { globalThis.fetch = realFetch; env.UPLOAD_MAX_MB = limit; }
   });
 });
+
+describe('map routing: road distance for trip legs', () => {
+  test('Google Directions answer becomes km, hours and the line; a denied key is an error to fall back on', async () => {
+    const provider = providerFor('routing', 'google')!;
+    const routing = provider.open({ settings: {}, secret: (k: string) => (k === 'apiKey' ? 'test-key' : undefined) } as never) as { route: (p: Array<{ lat: number; lng: number }>) => Promise<{ km: number; hours?: number; shape: number[][] }> };
+    const calls = recordFetch(() => ({ body: { status: 'OK', routes: [{ legs: [{ distance: { value: 100000 }, duration: { value: 5400 } }, { distance: { value: 50000 }, duration: { value: 1800 } }], overview_polyline: { points: '_p~iF~ps|U_ulLnnqC_mqNvxq`@' } }] } }));
+    const answer = await routing.route([{ lat: -15.4167, lng: 28.2833 }, { lat: -13.9706, lng: 28.6693 }]);
+    assert.equal(answer.km, 150);
+    assert.equal(answer.hours, 2);
+    assert.equal(answer.shape.length, 3);
+    assert.match(calls[0]!.url, /^https:\/\/maps\.googleapis\.com\/maps\/api\/directions\/json\?origin=-15\.4167,28\.2833&destination=-13\.9706,28\.6693&key=test-key$/);
+    recordFetch(() => ({ body: { status: 'REQUEST_DENIED', error_message: 'legacy API not enabled' } }));
+    await assert.rejects(routing.route([{ lat: 0, lng: 0 }, { lat: 1, lng: 1 }]), /REQUEST_DENIED/);
+  });
+});
