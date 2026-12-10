@@ -154,3 +154,127 @@
     padding: 12px 16px;
   }
 }
+
+/* The whole platform: sections along the top, a company's own page under them. */
+.platform-top {
+  overflow-x: auto;
+}
+.platform-tabs {
+  overflow-x: auto;
+}
+.platform-tabs button {
+  white-space: nowrap;
+}
+.platform-crumbs {
+  margin-bottom: 8px;
+}
+.platform-subline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: -8px 0 16px;
+  color: var(--ink-2);
+}
+.platform-page {
+  max-width: 1080px;
+  min-width: 0;
+}
+.platform-page .settings-section {
+  margin-bottom: 24px;
+}
+.platform-text {
+  max-width: 70ch;
+  white-space: pre-wrap;
+}
+.platform-stack {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.platform-number {
+  width: 140px;
+}
+.platform-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+.platform-link:hover {
+  text-decoration: underline;
+}
+.platform-sections {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+.platform-sections > nav {
+  display: grid;
+  gap: 2px;
+  position: sticky;
+  top: 16px;
+}
+.platform-sections > nav button {
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--ink-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.platform-sections > nav button.is-on {
+  background: var(--paper-2);
+  color: var(--ink);
+  font-weight: 600;
+}
+.platform-json {
+  padding: 16px 20px 20px;
+}
+.platform-json textarea {
+  width: 100%;
+  font-size: 13px;
+  line-height: 1.5;
+  resize: vertical;
+}
+.platform-json .platform-actions {
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.platform-row-actions {
+  white-space: nowrap;
+}
+.platform-row-actions .btn + .btn {
+  margin-left: 4px;
+}
+.platform-cut {
+  max-width: 280px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.platform-secret {
+  display: block;
+  white-space: nowrap;
+}
+.platform-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+@media (max-width: 900px) {
+  .platform-sections {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .platform-sections > nav {
+    position: static;
+    grid-auto-flow: column;
+    overflow-x: auto;
+  }
+}

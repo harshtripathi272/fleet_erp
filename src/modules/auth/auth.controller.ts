@@ -1,3 +1,4 @@
+import { companyNotice } from '../platform/notice.js';
 import type { Request } from 'express';
 import { env } from '../../config/env.js';
 import { ApiResponse } from '../../core/response/index.js';
@@ -28,7 +29,7 @@ export const logoutAll = asyncHandler(async (req, res) => {
 });
 export const me = asyncHandler(async (req, res) => {
   // `simulators`: whether this installation allows the simulated phone and drive, so screens can hide them.
-  ApiResponse.success(res, { ...(await AuthService.me(auth(req).userId)), permissions: auth(req).permissions, simulators: simulatorOn() });
+  ApiResponse.success(res, { ...(await AuthService.me(auth(req).userId)), permissions: auth(req).permissions, simulators: simulatorOn(), notice: await companyNotice() });
 });
 export const updateMe = asyncHandler(async (req, res) => {
   ApiResponse.success(res, await AuthService.updateMe(auth(req).userId, req.body), 'Profile updated');

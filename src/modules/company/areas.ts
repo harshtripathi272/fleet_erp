@@ -9,7 +9,7 @@ import { Company } from './company.model.js';
  * switched on again. The areas themselves are listed in areaList.ts; a new area is one entry there.
  */
 import { AREAS, DEFAULT_AREAS, areaOf, type AreaKey } from './areaList.js';
-import { perTenant } from '../../core/tenancy/context.js';
+import { currentTenant, perTenant } from '../../core/tenancy/context.js';
 export { AREAS, AREA_KEYS, DEFAULT_AREAS, areaOf, type Area, type AreaKey, type AreaState } from './areaList.js';
 
 /**
@@ -34,7 +34,9 @@ export async function areasOn(): Promise<Set<string>> {
   const { cached } = store.get();
   if (cached && Date.now() - cached.at < TTL_MS) return cached.on;
   const company = await Company.findOne().select('modules').lean<{ modules?: string[] }>();
-  const chosen = company?.modules ?? DEFAULT_AREAS;
+  const allowed = currentTenant().allowedAreas;
+  // The platform may allow only some areas: those it doesn't are off whatever the company chose.
+  const chosen = (company?.modules ?? DEFAULT_AREAS).filter((m) => !allowed || allowed.includes(m));
   const isOn = (a: (typeof AREAS)[number]) => ('always' in a && a.always) || (a.state !== 'not-built' && chosen.includes(a.key));
   const on = new Set<string>(AREAS.filter((a) => isOn(a) && (!('within' in a) || chosen.includes(a.within))).map((a) => a.key));
   store.get().cached = { at: Date.now(), on };

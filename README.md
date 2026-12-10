@@ -538,6 +538,43 @@ One server and one database, many companies. How it works:
 - **Upgrades** run at each start (records marked, indexes, roles, data moves, default messages for every company);
   the dashboard's "Run the upgrades on every company" runs them again.
 
+### What the platform controls
+
+Each company has its own page on the dashboard. The tabs below are all served by `src/modules/platform/` (`controls.service.ts`, `copy.service.ts`, `settings.service.ts`).
+
+- **Standing.**
+  - **Active:** the company works normally.
+  - **Read-only:** people sign in and look, and every change is refused with the reason.
+  - **Suspended:** nobody gets in.
+  - A trial past its last day turns read-only by itself. The platform's settings can make it suspended or let it carry on instead. Extending the trial opens it again.
+  - Maintenance makes every company read-only at once.
+- **Plan and access.**
+  - A plan label and a contact.
+  - Limits on active users, trucks, drivers and branches. Past a limit the company can't add more.
+  - The areas the company may switch on.
+  - Locks on parts of its set-up (areas, brand, regional, desks and words, roles, connections). A locked part is the platform's to change, not the company's people's.
+  - A notice shown on every screen.
+  - Limits and locks never stop the platform itself: it works through `runAsPlatform`.
+- **Settings.** Every setting of the company, plus copying another company's set-up (never its people or records).
+- **Downloads.** Its set-up as a company file, and its records.
+- **People.** Add a person, set a password, unlock, sign out everywhere, switch on or off, change roles, or open the company as that person. A list shows its sign-ins.
+- **Roles.** Each role's permissions.
+- **Connections.** Switch a connection on or off, test it, see whether its secrets are set, and set which providers the company may use.
+- **Records and activity.**
+- **Jobs.** Run any of them now for this company.
+- **Database.** A company can be given a database of its own on the same cluster, or brought back to the shared one.
+  - Every company model is a stand-in that resolves to the current company's database (`src/core/tenancy/model.ts`).
+  - The move closes the company, then copies and counts every record before removing the old copies.
+
+Developers have roles:
+
+| Role | What it may do |
+| --- | --- |
+| Viewer | Look. |
+| Support | Help people and run jobs. |
+| Admin | Run companies. |
+| Owner | Everything, including developers, the platform's settings and database moves. Developers from before roles existed are owners. |
+
 ## Deploying
 
 **Our test copy** runs on Render with MongoDB Atlas: [docs/deploy-render.md](docs/deploy-render.md) and `render.yaml`.

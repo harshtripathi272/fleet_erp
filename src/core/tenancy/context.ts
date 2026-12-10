@@ -20,16 +20,39 @@ export interface TenantSettings {
   trialEnds?: string;
 }
 
+/** How many of each a company may have; a missing figure has no limit. */
+export interface TenantLimits { users?: number; vehicles?: number; drivers?: number; branches?: number }
+export const LIMIT_KEYS = ['users', 'vehicles', 'drivers', 'branches'] as const;
+
+/** Parts of a company's set-up only the platform may change; the company's own people see them but can't edit. */
+export interface TenantLocks { areas?: boolean; brand?: boolean; roles?: boolean; connections?: boolean; regional?: boolean; workspace?: boolean }
+export const LOCK_KEYS = ['areas', 'brand', 'roles', 'connections', 'regional', 'workspace'] as const;
+
+export type TenantStatus = 'active' | 'read-only' | 'suspended';
+
 export interface Tenant {
   /** The id every record of the company carries; "default" for the first company. */
   id: string;
   /** The company code people type at sign-in and that links carry: lowercase letters, digits and dashes. */
   slug: string;
   name: string;
-  status: 'active' | 'suspended';
+  /** Read-only: people sign in and see everything, and nothing can be changed. Suspended: nobody gets in. */
+  status: TenantStatus;
+  /** Why it is read-only, when it is (the platform's reason, or "The trial ended on …"). */
+  readOnlyReason?: string;
   settings: TenantSettings;
   /** The first company (id "default"): requests that name no company go to it. */
   isDefault?: boolean;
+  limits?: TenantLimits;
+  /** The areas the company may switch on; missing, every area. */
+  allowedAreas?: string[];
+  locks?: TenantLocks;
+  /** A notice shown at the top of every screen of the company. */
+  banner?: { text: string; tone: 'info' | 'warning' } | null;
+  /** A database of its own on the same cluster; missing, the shared database. */
+  database?: string;
+  /** Set while the platform's dashboard works on the company: locks and limits don't stop a developer. */
+  viaPlatform?: boolean;
 }
 
 export const DEFAULT_TENANT_ID = 'default';
@@ -61,6 +84,14 @@ export function runAsTenant<T>(tenant: Tenant, fn: () => T): T {
     return (query && typeof query.exec === 'function' && typeof query.then === 'function' ? query.exec() : result) as T;
   });
 }
+
+/** Runs `fn` as the company on behalf of the platform: what it locked for the company's people, a developer may still change. */
+export function runAsPlatform<T>(tenant: Tenant, fn: () => T): T {
+  return runAsTenant({ ...tenant, viaPlatform: true }, fn);
+}
+
+/** Whether the platform locked this part of the current company's set-up against its own people. */
+export const lockedForCompany = (key: keyof TenantLocks) => Boolean(currentTenant().locks?.[key]) && !currentTenant().viaPlatform;
 
 /** A key for anything kept in memory per company (caches, settings), so companies never see each other's. */
 export function tenantKey(key = '') {
@@ -109,6 +140,7 @@ export function setTenantLister(next: () => Tenant[]) {
 export async function forEachCompany(fn: () => Promise<unknown>, onError: (err: unknown, tenant: Tenant) => void = () => undefined) {
   const all = lister();
   // A server with a list runs only its active companies; one with no list (one company) runs the default.
+  // A read-only company changes nothing, so its timers (reminders, escalations, sends) wait too.
   for (const tenant of all.length ? all.filter((t) => t.status === 'active') : [defaultTenant()]) {
     try {
       await runAsTenant(tenant, fn);

@@ -18,7 +18,7 @@ declare global {
       requestId: string;
       auth?: AuthContext;
       /** A platform developer, on the dashboard's routes (/api/v1/platform). */
-      developer?: { id: string; email: string; name: string };
+      developer?: { id: string; email: string; name: string; role: 'owner' | 'admin' | 'support' | 'viewer' };
     }
   }
 }
