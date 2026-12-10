@@ -6,7 +6,7 @@ import { logger } from '../../core/logger/index.js';
 import { PLATFORM_AUDIENCE, signAccessToken, verifyAccessToken } from '../../core/security/jwt.js';
 import { dummyPasswordHash, hashPassword, verifyPassword } from '../../core/security/password.js';
 import { randomToken } from '../../core/security/tokens.js';
-import { Developers, PlatformLog, type DeveloperRecord } from './platform.models.js';
+import { DEVELOPER_ROLES, Developers, PlatformLog, type DeveloperRecord, type DeveloperRole } from './platform.models.js';
 
 /**
  * The developers who run the platform (multi-tenant): their own accounts in the platform's database, never a
@@ -17,9 +17,24 @@ const TOKEN_HOURS = 12;
 const MAX_FAILURES = 5;
 const LOCK_MINUTES = 15;
 
-const present = (d: Pick<DeveloperRecord, '_id' | 'email' | 'name' | 'status' | 'mustChangePassword' | 'lastLoginAt'>) => ({
-  id: String(d._id), email: d.email, name: d.name, status: d.status, mustChangePassword: d.mustChangePassword, lastLoginAt: d.lastLoginAt ?? null,
+// Developers from before roles existed ran everything: they are owners.
+const roleOf = (d: Pick<DeveloperRecord, 'role'>): DeveloperRole => d.role ?? 'owner';
+
+const present = (d: Pick<DeveloperRecord, '_id' | 'email' | 'name' | 'status' | 'mustChangePassword' | 'lastLoginAt' | 'role'>) => ({
+  id: String(d._id), email: d.email, name: d.name, role: roleOf(d), status: d.status, mustChangePassword: d.mustChangePassword, lastLoginAt: d.lastLoginAt ?? null,
 });
+
+/** What each role may do, from least to most. */
+const RANK: Record<DeveloperRole, number> = { viewer: 0, support: 1, admin: 2, owner: 3 };
+export type Need = 'read' | 'support' | 'admin' | 'owner';
+const NEED_RANK: Record<Need, number> = { read: 0, support: 1, admin: 2, owner: 3 };
+
+/** Refuses a developer whose role does not reach what the route needs. */
+export const requireRole = (need: Need): RequestHandler => (req, _res, next) => {
+  const role = req.developer?.role ?? 'viewer';
+  if (RANK[role] < NEED_RANK[need]) throw new ForbiddenError(`Your platform role (${role}) can't do this; it needs ${need === 'read' ? 'any role' : `a ${need}`}.`);
+  next();
+};
 
 export const strongPassword = (password: string) => password.length >= 12 && /[A-Za-z]/.test(password) && /\d/.test(password);
 
@@ -27,7 +42,7 @@ export const strongPassword = (password: string) => password.length >= 12 && /[A
 export async function ensureFirstDeveloper() {
   if (!env.PLATFORM_EMAIL || !env.PLATFORM_PASSWORD) return { created: false };
   if (await Developers().exists({})) return { created: false };
-  await Developers().create({ email: env.PLATFORM_EMAIL, name: env.PLATFORM_EMAIL.split('@')[0]!, passwordHash: await hashPassword(env.PLATFORM_PASSWORD), mustChangePassword: true });
+  await Developers().create({ email: env.PLATFORM_EMAIL, name: env.PLATFORM_EMAIL.split('@')[0]!, role: 'owner', passwordHash: await hashPassword(env.PLATFORM_PASSWORD), mustChangePassword: true });
   logger.info({}, 'First platform developer created from PLATFORM_EMAIL; the password must be changed at first sign-in');
   return { created: true };
 }
@@ -63,7 +78,7 @@ export const requireDeveloper: RequestHandler = async (req, _res, next) => {
   const developer = await Developers().findById(claims.sub).lean<DeveloperRecord>();
   if (!developer || developer.status !== 'active' || (developer.tokenVersion ?? 0) !== claims.tv) throw new UnauthorizedError('Session expired. Sign in again.');
   if (developer.mustChangePassword && !req.path.startsWith('/me')) throw new ForbiddenError('Choose a new password first');
-  req.developer = { id: String(developer._id), email: developer.email, name: developer.name };
+  req.developer = { id: String(developer._id), email: developer.email, name: developer.name, role: roleOf(developer) };
   next();
 };
 
@@ -95,13 +110,13 @@ export async function listDevelopers() {
 }
 
 /** Another developer, with a first password they change at their first sign-in. */
-export async function addDeveloper(input: { email: string; name: string; password?: string }, by: { id: string; email: string }) {
+export async function addDeveloper(input: { email: string; name: string; password?: string; role?: DeveloperRole }, by: { id: string; email: string }) {
   const email = input.email.trim().toLowerCase();
   if (await Developers().exists({ email })) throw new ConflictError('A developer already has that e-mail');
   const password = input.password ?? `${randomToken(12)}4k`;
   if (!strongPassword(password)) throw new ValidationError('Use at least 12 characters, with a letter and a digit', { password: ['Too weak'] });
-  const created = await Developers().create({ email, name: input.name.trim(), passwordHash: await hashPassword(password), mustChangePassword: true });
-  await PlatformLog().create({ developerId: by.id, developerEmail: by.email, action: 'developer', summary: `${by.email} added the developer ${email}` });
+  const created = await Developers().create({ email, name: input.name.trim(), role: input.role ?? 'viewer', passwordHash: await hashPassword(password), mustChangePassword: true });
+  await PlatformLog().create({ developerId: by.id, developerEmail: by.email, action: 'developer', summary: `${by.email} added the developer ${email} (${input.role ?? 'viewer'})` });
   return { developer: present(created.toObject()), password: input.password ? undefined : password };
 }
 
@@ -113,4 +128,31 @@ export async function setDeveloperStatus(id: string, status: 'active' | 'disable
   if (!developer) throw new ValidationError('No developer with that id');
   await PlatformLog().create({ developerId: by.id, developerEmail: by.email, action: 'developer', summary: `${by.email} ${status === 'disabled' ? 'switched off' : 'switched on'} ${developer.email}` });
   return present(developer);
+}
+
+async function activeOwners(exceptId: string) {
+  return Developers().countDocuments({ status: 'active', _id: { $ne: exceptId }, $or: [{ role: 'owner' }, { role: { $exists: false } }] });
+}
+
+/** Changes a developer's role or name. The platform always keeps one active owner. */
+export async function changeDeveloper(id: string, changes: { role?: DeveloperRole; name?: string }, by: { id: string; email: string }) {
+  if (!mongoose.isValidObjectId(id)) throw new ValidationError('No developer with that id');
+  if (changes.role && !DEVELOPER_ROLES.includes(changes.role)) throw new ValidationError('No such role');
+  const before = await Developers().findById(id).lean<DeveloperRecord>();
+  if (!before) throw new ValidationError('No developer with that id');
+  if (changes.role && changes.role !== 'owner' && roleOf(before) === 'owner' && (await activeOwners(id)) === 0) throw new ForbiddenError('The platform needs at least one active owner');
+  const developer = await Developers().findByIdAndUpdate(id, { $set: { ...(changes.role ? { role: changes.role } : {}), ...(changes.name ? { name: changes.name.trim() } : {}) }, ...(changes.role ? { $inc: { tokenVersion: 1 } } : {}) }, { new: true }).lean<DeveloperRecord>();
+  await PlatformLog().create({ developerId: by.id, developerEmail: by.email, action: 'developer', summary: `${by.email} changed ${before.email}${changes.role ? `: role ${changes.role}` : ''}${changes.name ? `, name ${changes.name}` : ''}` });
+  return present(developer!);
+}
+
+/** A new first password for another developer, shown once; they choose their own at their next sign-in. */
+export async function resetDeveloperPassword(id: string, by: { id: string; email: string }) {
+  if (!mongoose.isValidObjectId(id)) throw new ValidationError('No developer with that id');
+  if (id === by.id) throw new ForbiddenError('Change your own password from your account');
+  const password = `${randomToken(12)}4k`;
+  const developer = await Developers().findByIdAndUpdate(id, { $set: { passwordHash: await hashPassword(password), mustChangePassword: true, failedLogins: 0 }, $unset: { lockedUntil: 1 }, $inc: { tokenVersion: 1 } }, { new: true }).lean<DeveloperRecord>();
+  if (!developer) throw new ValidationError('No developer with that id');
+  await PlatformLog().create({ developerId: by.id, developerEmail: by.email, action: 'developer', summary: `${by.email} reset the password of ${developer.email}` });
+  return { developer: present(developer), password };
 }

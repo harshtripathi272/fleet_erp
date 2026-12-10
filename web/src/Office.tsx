@@ -436,6 +436,8 @@ function Shell({
         </div>
       </aside>
       <main className="main" ref={main}>
+        {me.notice?.readOnly && <p className="company-notice is-warning" role="status">Read-only: {me.notice.readOnly}. You can look at everything; nothing can be changed for now.</p>}
+        {me.notice?.banners.map((b, i) => <p key={i} className={`company-notice${b.tone === "warning" ? " is-warning" : ""}`} role="status">{b.text}</p>)}
         {role !== "driver" && (
           <header className="topbar">
             <h1>

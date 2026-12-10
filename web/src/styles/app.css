@@ -1591,3 +1591,17 @@
     justify-self: start;
   }
 }
+
+/* What the platform tells a company (multi-tenant): its notice, and why nothing can be changed. */
+.company-notice {
+  margin: 0;
+  padding: 8px 24px;
+  background: var(--sky-50);
+  color: var(--sky);
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+}
+.company-notice.is-warning {
+  background: var(--brass-50);
+  color: var(--brass);
+}

@@ -11,11 +11,21 @@ export interface TenantRecord {
   _id: string;
   slug: string;
   name: string;
-  status: 'active' | 'suspended';
+  status: 'active' | 'read-only' | 'suspended';
   isDefault: boolean;
   settings: { copyPurpose?: 'demo' | 'trial' | 'production'; driverPhoneSimulator?: boolean; trialEnds?: string };
   notes?: string;
   suspendedReason?: string;
+  readOnlyReason?: string;
+  /** A label for what the company pays for (trial, basic, pro…): the platform's own words. */
+  plan?: string;
+  contact?: { name?: string; email?: string; phone?: string };
+  limits?: { users?: number; vehicles?: number; drivers?: number; branches?: number };
+  allowedAreas?: string[] | null;
+  locks?: { areas?: boolean; brand?: boolean; roles?: boolean; connections?: boolean; regional?: boolean; workspace?: boolean };
+  banner?: { text: string; tone: 'info' | 'warning' } | null;
+  /** A database of its own, on the same cluster; missing, the shared database. */
+  database?: string;
   createdBy?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -27,7 +37,7 @@ const tenantSchema = new Schema<TenantRecord>({
   _id: { type: String, required: true },
   slug: { type: String, required: true, unique: true, lowercase: true, trim: true },
   name: { type: String, required: true, trim: true },
-  status: { type: String, enum: ['active', 'suspended'], default: 'active' },
+  status: { type: String, enum: ['active', 'read-only', 'suspended'], default: 'active' },
   isDefault: { type: Boolean, default: false },
   settings: {
     copyPurpose: { type: String, enum: ['demo', 'trial', 'production'] },
@@ -36,15 +46,32 @@ const tenantSchema = new Schema<TenantRecord>({
   },
   notes: String,
   suspendedReason: String,
+  readOnlyReason: String,
+  plan: String,
+  contact: { name: String, email: String, phone: String },
+  limits: { users: Number, vehicles: Number, drivers: Number, branches: Number },
+  allowedAreas: { type: [String], default: undefined },
+  locks: { areas: Boolean, brand: Boolean, roles: Boolean, connections: Boolean, regional: Boolean, workspace: Boolean },
+  banner: { type: { text: String, tone: { type: String, enum: ['info', 'warning'] } }, default: null, _id: false },
+  database: { type: String, unique: true, sparse: true },
   createdBy: String,
   lastStartedAt: Date,
   lastStartError: String,
 }, { timestamps: true, collection: 'platform_tenants', minimize: false });
 
+/**
+ * What a developer may do on the platform. Owner: everything, developers included. Admin: everything about
+ * companies, not the developers or the platform's own settings. Support: sees everything, opens a company as a
+ * user, helps its people (passwords, locks, sign-outs) and runs its jobs. Viewer: sees everything, changes nothing.
+ */
+export const DEVELOPER_ROLES = ['owner', 'admin', 'support', 'viewer'] as const;
+export type DeveloperRole = (typeof DEVELOPER_ROLES)[number];
+
 export interface DeveloperRecord {
   _id: mongoose.Types.ObjectId;
   email: string;
   name: string;
+  role?: DeveloperRole;
   passwordHash: string;
   tokenVersion: number;
   status: 'active' | 'disabled';
@@ -57,6 +84,7 @@ export interface DeveloperRecord {
 const developerSchema = new Schema<DeveloperRecord>({
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
   name: { type: String, required: true, trim: true },
+  role: { type: String, enum: DEVELOPER_ROLES },
   passwordHash: { type: String, required: true, select: false },
   tokenVersion: { type: Number, default: 0 },
   status: { type: String, enum: ['active', 'disabled'], default: 'active' },
@@ -88,13 +116,44 @@ const platformLogSchema = new Schema<PlatformLogRecord>({
   ip: String,
 }, { collection: 'platform_log', versionKey: false });
 
+/** The platform's own settings: one record. */
+export interface PlatformSettingsRecord {
+  _id: 'platform';
+  /** Every company read-only, with this notice: for upgrades and moves. */
+  maintenance: { on: boolean; message?: string };
+  /** A notice on every company's screens, under each company's own. */
+  banner?: { text: string; tone: 'info' | 'warning' } | null;
+  /** What a new company starts with. */
+  newCompany: { trialDays: number; copyPurpose: 'demo' | 'trial' | 'production'; plan?: string; limits?: { users?: number; vehicles?: number; drivers?: number; branches?: number }; allowedAreas?: string[] | null };
+  /** When a trial ends: the company turns read-only, is suspended, or carries on. */
+  trialEndAction: 'read-only' | 'suspend' | 'nothing';
+  updatedBy?: string;
+  updatedAt?: Date;
+}
+
+const platformSettingsSchema = new Schema<PlatformSettingsRecord>({
+  _id: { type: String, default: 'platform' },
+  maintenance: { on: { type: Boolean, default: false }, message: String },
+  banner: { type: { text: String, tone: { type: String, enum: ['info', 'warning'] } }, default: null, _id: false },
+  newCompany: {
+    trialDays: { type: Number, default: 30 },
+    copyPurpose: { type: String, enum: ['demo', 'trial', 'production'], default: 'trial' },
+    plan: String,
+    limits: { users: Number, vehicles: Number, drivers: Number, branches: Number },
+    allowedAreas: { type: [String], default: undefined },
+  },
+  trialEndAction: { type: String, enum: ['read-only', 'suspend', 'nothing'], default: 'read-only' },
+  updatedBy: String,
+}, { timestamps: true, collection: 'platform_settings', minimize: false });
+
 const compiled = <T>(name: string, schema: Schema<T>) => (): Model<T> => (mongoose.models[name] as Model<T> | undefined) ?? mongoose.model<T>(name, schema);
 
 export const Tenants = compiled('PlatformTenant', tenantSchema);
 export const Developers = compiled('PlatformDeveloper', developerSchema);
 export const PlatformLog = compiled('PlatformLog', platformLogSchema);
+export const PlatformSettings = compiled('PlatformSettings', platformSettingsSchema);
 
 /** Builds the platform's indexes (unique company codes and databases, unique developer e-mails). */
 export async function syncPlatformIndexes() {
-  await Promise.all([Tenants().init(), Developers().init(), PlatformLog().init()]);
+  await Promise.all([Tenants().init(), Developers().init(), PlatformLog().init(), PlatformSettings().init()]);
 }

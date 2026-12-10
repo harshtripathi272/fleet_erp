@@ -1,6 +1,9 @@
 import mongoose from 'mongoose';
 import { clearAreasCache } from './areas.js';
-import { ConflictError, NotFoundError } from '../../core/errors/index.js';
+import { ConflictError, ForbiddenError, NotFoundError } from '../../core/errors/index.js';
+import { currentTenant, type TenantLocks } from '../../core/tenancy/context.js';
+import { assertUnlocked } from '../../core/tenancy/controls.js';
+import { AREAS } from './areaList.js';
 import { audit, comparable, diff } from '../../core/masters/audit.js';
 import { getRefTarget } from '../../core/masters/registry.js';
 import { ValidationError } from '../../core/errors/index.js';
@@ -50,6 +53,7 @@ export async function saveCompany(input: Plain, actorId?: string, requestId?: st
   await assertRef('baseCurrencyId', 'currencies', input.baseCurrencyId);
   const { version, ...changes } = input;
   const existing = await Company.findOne();
+  assertCompanyControls(changes, (existing?.toObject() ?? {}) as Plain);
   if (!existing) {
     if (!changes.legalName) throw new ValidationError('Legal name is required', { legalName: ['Required'] });
     const created = await Company.create({ ...Object.fromEntries(Object.entries(changes).filter(([, v]) => v !== null)), updatedBy: actorId });
@@ -88,4 +92,28 @@ export async function saveCompany(input: Plain, actorId?: string, requestId?: st
   clearAreasCache();
   await audit({ entity: 'company', entityId: existing._id, action: 'update', actorId, requestId, changes: diff(auditable(before), auditable(existing.toObject() as Plain)) });
   return present(existing.toObject() as Plain);
+}
+
+/**
+ * What the platform holds the company's own people to (multi-tenant): parts it locked, and areas it does not allow.
+ * A part sent unchanged is fine (the settings screen sends the whole record).
+ */
+function assertCompanyControls(changes: Plain, before: Plain) {
+  const tenant = currentTenant();
+  if (tenant.allowedAreas && Array.isArray(changes.modules)) {
+    const refused = (changes.modules as string[]).filter((m) => !tenant.allowedAreas!.includes(m) && !AREAS.some((a) => a.key === m && 'always' in a && a.always));
+    if (refused.length) throw new ForbiddenError(`This company's plan doesn't include ${refused.map((k) => AREAS.find((a) => a.key === k)?.name ?? k).join(', ')}. Ask the platform to allow it.`);
+  }
+  if (tenant.viaPlatform || !tenant.locks) return;
+  const MERGED = new Set(['brand', 'watermark', 'regional']);
+  const after = (k: string) => (MERGED.has(k) && changes[k] ? { ...((before[k] as Plain | undefined) ?? {}), ...(changes[k] as Plain) } : changes[k]);
+  const same = (k: string) => JSON.stringify(comparable(after(k)) ?? null) === JSON.stringify(comparable(before[k]) ?? null);
+  const parts: [keyof TenantLocks, string[]][] = [
+    ['areas', ['modules']], ['brand', ['brand', 'watermark', 'logoUrl']], ['regional', ['regional', 'countryId', 'timezone', 'dateFormat', 'fiscalYearStartMonth']], ['workspace', ['vocabulary', 'stages', 'desks']],
+  ];
+  for (const [lock, keys] of parts) {
+    if (!tenant.locks[lock]) continue;
+    const changed = keys.filter((k) => k in changes && !same(k));
+    if (changed.length) assertUnlocked(lock);
+  }
 }

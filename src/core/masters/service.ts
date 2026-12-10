@@ -8,6 +8,7 @@ import { validateDynamicValues, type DynamicField } from './dynamicFields.js';
 import { linkRecordFiles } from './fileFields.js';
 import { assertReferences, usageOf, valuesAt, type Usage } from './references.js';
 import type { MasterContext, MasterDefinition, Plain } from './types.js';
+import { assertMasterUnlocked, assertWithinLimit } from '../tenancy/controls.js';
 
 /* ---------- Pluggable providers (set by the configuration module) ---------- */
 
@@ -171,6 +172,8 @@ export async function getById(def: MasterDefinition, id: string, ctx: ServiceCon
 /* ---------- Writes ---------- */
 
 export async function create(def: MasterDefinition, input: Plain, ctx: ServiceContext = {}) {
+  assertMasterUnlocked(def.key);
+  await assertWithinLimit(def.key, def.model);
   const data: Plain = { ...input };
   if (def.autoCode && !data.code) {
     const generated = await generateCode(def.key, data);
@@ -197,6 +200,7 @@ export async function create(def: MasterDefinition, input: Plain, ctx: ServiceCo
 }
 
 export async function update(def: MasterDefinition, id: string, input: Plain, ctx: ServiceContext = {}) {
+  assertMasterUnlocked(def.key);
   const doc = await loadDoc(def, id);
   const before = doc.toObject() as Plain;
   if (before.status === 'archived') throw new ConflictError(`Restore this ${def.singular.toLowerCase()} before editing it`);
@@ -240,6 +244,7 @@ export async function update(def: MasterDefinition, id: string, input: Plain, ct
 }
 
 export async function archive(def: MasterDefinition, id: string, reason: string | undefined, ctx: ServiceContext = {}) {
+  assertMasterUnlocked(def.key);
   const doc = await loadDoc(def, id);
   const before = doc.toObject() as Plain;
   if (before.status === 'archived') throw new ConflictError(`${def.singular} is already archived`);
@@ -255,6 +260,8 @@ export async function archive(def: MasterDefinition, id: string, reason: string 
 }
 
 export async function restore(def: MasterDefinition, id: string, ctx: ServiceContext = {}) {
+  assertMasterUnlocked(def.key);
+  await assertWithinLimit(def.key, def.model);
   const doc = await loadDoc(def, id);
   if (doc.get('status') !== 'archived') throw new ConflictError(`${def.singular} is not archived`);
   doc.set({ status: 'active', archivedAt: undefined, archivedBy: undefined, archiveReason: undefined, updatedBy: ctx.actorId });
@@ -264,6 +271,7 @@ export async function restore(def: MasterDefinition, id: string, ctx: ServiceCon
 }
 
 export async function remove(def: MasterDefinition, id: string, ctx: ServiceContext = {}) {
+  assertMasterUnlocked(def.key);
   const doc = await loadDoc(def, id);
   const inUse = await usageOf(def.key, id, false);
   if (inUse.length) throw new ConflictError(`${def.singular} is referenced by other records and can only be archived`, { usage: inUse });
