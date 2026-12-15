@@ -63,6 +63,8 @@ export interface Operations {
   reads: { thread: string; at: string }[];
   /** What the first load left out: how far back it reaches, and each driver's balance from older records. */
   history?: { from: string; older: boolean; carried: Record<string, number> };
+  /** Whether WhatsApp messages really go out, or are only shown on the simulated phone. */
+  channels?: { whatsapp: "live" | "simulated" };
 }
 
 const index = (rows: Rec[]) => new Map(rows.map((r) => [String(r.id), r]));
@@ -162,6 +164,7 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
       tankL: positive(v.tankCapacityL, model?.tankCapacityL) ?? 0,
       emptyKmpl: positive(v.kmPerLEmpty, model?.kmPerLEmpty, norm?.kmPerLEmpty) ?? 0,
       loadedKmpl: positive(v.kmPerLLoaded, model?.kmPerLLoaded, norm?.kmPerLLoaded) ?? 0,
+      reservePct: Number(norm?.reservePercent ?? ref.company?.operations?.defaultFuelReservePercent ?? 6),
       capacityT: positive(v.payloadKg) ? v.payloadKg / 1000 : undefined,
       driverId: ref.drivers.find((d) => d.status === "active" && d.assignedVehicleId === v.id)?.id,
       trailerId: v.currentTrailerId,
@@ -192,7 +195,7 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
     const symbol = String(units.get(String(p.unitId))?.symbol ?? units.get(String(p.unitId))?.code ?? "t");
     const price = p.shortagePricePerUnit as Rec | undefined;
     return {
-      id: p.id, name: p.name, kind: p.volumeCorrected ? "fuel" : "general",
+      id: p.id, name: p.name, groupId: p.groupId, kind: p.volumeCorrected ? "fuel" : "general",
       measure: p.volumeCorrected ? "volume" : units.get(String(p.unitId))?.dimension === "mass" ? "weighed" : "counted",
       unit: p.volumeCorrected ? "L" : symbol,
       decimals: Number(units.get(String(p.unitId))?.decimals ?? 2),
@@ -216,6 +219,7 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
     settlementId: t.settlementId,
     stages: (t.stages ?? []).map((s: Rec) => ({ code: s.code, name: s.name, completesOn: s.completesOn, completedAt: s.completedAt })),
     stage: t.stage ?? null,
+    profit: t.profit ? { status: t.profit.status, revenueBase: baseMajor(t.profit.revenueMinor), profitBase: baseMajor(t.profit.profitMinor) } : undefined,
   })).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 
   const requests: FundRequest[] = ops.requests.map((r) => ({
@@ -323,6 +327,8 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
       fx,
       roadDistanceFactor: Number(ref.company?.operations?.roadDistanceFactor ?? 1.28),
       averageSpeedKmh: Number(ref.company?.operations?.averageSpeedKmh ?? 62),
+      shortageAllowancePct: Number(ref.company?.operations?.defaultShortageAllowancePercent ?? 0.3),
+      whatsappLive: ops.channels?.whatsapp === "live",
       stopBeforeLoading: ref.company?.operations?.stopBeforeLoading !== false,
       cargoKinds: ref.company?.operations?.cargoKinds ?? ["volume", "weighed", "counted"],
       loadedTripOutcomes: ref.company?.operations?.loadedTripOutcomes ?? ["return", "transfer", "write_off"],
@@ -377,5 +383,6 @@ export function freightRules(f: Rec): FreightRules {
     manualPriceNeedsReason: f.manualPriceNeedsReason !== false,
     ownRateNeedsApproval: Boolean(f.ownRateNeedsApproval),
     showProfitOnTripList: Boolean(f.showProfitOnTripList),
+    tripsWithoutCargo: Boolean(f.tripsWithoutCargo),
   };
 }

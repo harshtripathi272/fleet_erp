@@ -1,18 +1,19 @@
 import { useHeldTrucks } from "../api/areas";
 import { can } from "../api/session";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import { api } from "../api/client";
 import { useApp } from "../store";
 import { byId, fuelEstimate, leg, stopsFromTruck, validateStops } from "../domain/calc";
-import { activeTrip, placeName } from "../domain/helpers";
+import { activeTrip, onWhatsApp, placeName } from "../domain/helpers";
+import { useBusy } from "./useBusy";
 import type { RouteStop, Truck } from "../domain/types";
 import { usePlacement } from "./usePlacement";
 import { Button, Drawer, Field, Status } from "../ui/kit";
 import { fromLocalInput, km, L, localInput, inBase } from "../ui/format";
 import { StopEditor } from "./stages";
 import { MiniRoute } from "../tracking/MiniRoute";
-import { wl } from "../domain/words";
+import { w, wl } from "../domain/words";
 import { AddNew, FirstTripSteps } from "./firstTrip";
 import { capacityLine, ConsignmentRows, consignmentBody, draftConsignment, draftProblem, isEmptyDraft, stopsFromRows, type DraftConsignment } from "../consignments/ConsignmentRows";
 
@@ -49,6 +50,7 @@ export function NewTrip({ open, onClose, onCreated }: { open: boolean; onClose: 
     setStopsByHand(false);
     setDrafts([draftConsignment(data.baseCurrency?.id)]);
     setStart(localInput(new Date(Date.now() + data.settings.clockOffsetMs + 36e5 * 2).toISOString()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, data.settings.clockOffsetMs]);
   const pickTruck = (id: string) => {
     const found = byId(data.trucks, id);
@@ -81,14 +83,30 @@ export function NewTrip({ open, onClose, onCreated }: { open: boolean; onClose: 
       if (built) setStops(built);
     }
   };
-  const problem = validateStops(stops);
-  const cargoProblem = drafts.map((d, i) => draftProblem(data, d, i + 1)).find(Boolean);
+  const problem = validateStops(stops, data.settings.freight);
+  const cargoProblems = drafts.map((d, i) => draftProblem(data, d, i + 1)).filter((p): p is string => Boolean(p));
   const onBoard = capacityLine(data, drafts, stops, truck, byId(data.trailers, trailerId));
   const preview = useMemo(() => {
     if (problem || !truck) return undefined;
     const s = stops.map((x, i) => ({ ...x, id: String(i), legKm: i ? leg(data, stops[i - 1].placeId, x.placeId).km : 0, legHours: 0 }));
     return { stops: s, km: s.reduce((a, b) => a + b.legKm, 0), fuel: byId(data.routes, routeId)?.fuelBudgetL ?? fuelEstimate({ stops: s }, truck) };
   }, [data, stops, truck, problem, routeId]);
+  // Everything that still keeps the trip from being made, in the order of the form, each with where to fix it (#248).
+  const todo: { text: string; at: string }[] = !truck ? [{ text: `Choose the ${wl(data, "truck")}.`, at: "truck" }] : [
+    ...(!company.ready ? [{ text: "Fill in the company's required fields.", at: "company" }] : []),
+    ...(!driverId ? [{ text: `Choose the ${wl(data, "driver")}.`, at: "people" }] : []),
+    ...(!customerId ? [{ text: `Choose the ${wl(data, "customer")}.`, at: "people" }] : []),
+    ...cargoProblems.map((text) => ({ text, at: "cargo" })),
+    ...(onBoard.refuse ? onBoard.over.map((text) => ({ text, at: "cargo" })) : []),
+    ...(problem ? [{ text: problem, at: "stops" }] : []),
+  ];
+  const form = useRef<HTMLDivElement>(null);
+  const show = (at: string) => {
+    const found = form.current?.querySelector<HTMLElement>(`[data-at="${at}"]`);
+    found?.scrollIntoView({ behavior: "smooth", block: "center" });
+    found?.querySelector<HTMLElement>("select, input, button")?.focus({ preventScroll: true });
+  };
+  const [creating, act] = useBusy();
   const create = async () => {
     if (!truck) return;
     if (
@@ -105,13 +123,13 @@ export function NewTrip({ open, onClose, onCreated }: { open: boolean; onClose: 
           plannedStart: fromLocalInput(start),
           consignments: drafts.filter((d) => !isEmptyDraft(d)).map((d) => consignmentBody(data, d, stops)),
         },
-        "Trip created. The driver has it on WhatsApp.",
+        `${w(data, "trip")} created. ${onWhatsApp(data, `The ${wl(data, "driver")} has it on WhatsApp.`)}`,
       )
     ) {
       onClose();
-      // The new trip is the truck's open one.
-      const open = await api<{ id: string }[]>("/trips", { query: { vehicleId: truck.id, state: "open", limit: 1 } }).catch(() => []);
-      if (open[0]) onCreated(open[0].id);
+      // The truck's newest trip: one planned behind the trip on the road isn't its open one.
+      const newest = await api<{ id: string }[]>("/trips", { query: { vehicleId: truck.id, limit: 1 } }).catch(() => []);
+      if (newest[0]) onCreated(newest[0].id);
     }
   };
   return (
@@ -122,20 +140,25 @@ export function NewTrip({ open, onClose, onCreated }: { open: boolean; onClose: 
       width={760}
       footer={
         <>
+          {todo[0] && (
+            <button type="button" className="link-btn form-todo" onClick={() => show(todo[0]!.at)}>
+              {todo[0].text}{todo.length > 1 ? ` Then ${todo.length - 1} more.` : ""}
+            </button>
+          )}
           <Button tone="quiet" onClick={onClose}>
             Cancel
           </Button>
-          <Button tone="primary" disabled={!truck || !driverId || !customerId || Boolean(problem) || Boolean(cargoProblem) || (onBoard.refuse && onBoard.over.length > 0) || !company.ready} onClick={create}>
-            <Check /> Create trip
+          <Button tone="primary" busy={creating} disabled={todo.length > 0} onClick={() => void act(create)}>
+            <Check /> Create {wl(data, "trip")}
           </Button>
         </>
       }
     >
-      <div className="stack">
+      <div className="stack" ref={form}>
         {free.length === 0 && <p className="form-problem">{data.trucks.length ? "Every truck is on a trip and has its next trip planned." : "No trucks yet."}</p>}
         {!data.trucks.length && <FirstTripSteps />}
         <AddNew master="vehicles" what={wl(data, "truck")} onCreated={pickTruck} />
-        <div className="truck-pick" role="radiogroup" aria-label="Truck">
+        <div className="truck-pick" data-at="truck" role="radiogroup" aria-label="Truck">
           {free.map((t) => (
             <button key={t.id} role="radio" aria-checked={t.id === truckId} disabled={held.has(t.id)} className={`truck-tile ${t.id === truckId ? "on" : ""}`} onClick={() => pickTruck(t.id)}>
               <strong>{t.plate}</strong>
@@ -150,10 +173,10 @@ export function NewTrip({ open, onClose, onCreated }: { open: boolean; onClose: 
             </button>
           ))}
         </div>
-        {truck && company.block}
+        {truck && <div data-at="company">{company.block}</div>}
         {truck && (
           <>
-            <div className="grid-2">
+            <div className="grid-2" data-at="people">
               <Field label="Driver">
                 <select value={driverId} onChange={(e) => setDriverId(e.target.value)}>
                   <option value="">Choose driver</option>
@@ -206,14 +229,18 @@ export function NewTrip({ open, onClose, onCreated }: { open: boolean; onClose: 
                 </select>
               </Field>
             </div>
+            <div className="stack" data-at="cargo">
             <ConsignmentRows data={data} value={drafts} stops={stops} onChange={changeDrafts} routeChosen={Boolean(routeId)} customerId={customerId} routeId={routeId} />
             {onBoard.text && <p className="framed-line">{onBoard.text}</p>}
             {onBoard.note && <p className="muted">{onBoard.note}</p>}
             {onBoard.over.map((o) => <p key={o} className="form-problem">{o}{onBoard.refuse ? " Lower a quantity, or choose a bigger truck." : ""}</p>)}
-            {cargoProblem && <p className="form-problem">{cargoProblem}</p>}
+            {cargoProblems.map((p) => <p key={p} className="form-problem">{p}</p>)}
+            </div>
+            <div className="stack" data-at="stops">
             <StopEditor stops={stops} onChange={(next) => { setStops(next); setStopsByHand(true); }} startLocked={truck.placeId || undefined} />
             {!routeId && !stopsByHand && <p className="muted">The stops follow the {wl(data, "consignment", true)} above. Change them here to set the order by hand.</p>}
             <AddNew master="places" what="place" />
+            </div>
             {preview && stops.find((x) => x.kind === "load")?.placeId === stops.find((x) => x.kind === "offload")?.placeId && (
               <p className="muted">Loading and offloading are at the same place. Check that's right.</p>
             )}

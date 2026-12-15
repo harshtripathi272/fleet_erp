@@ -51,6 +51,8 @@ export interface Truck {
   tankL: number;
   emptyKmpl: number;
   loadedKmpl: number;
+  /** Extra fuel on the route's estimate, in percent: its fuel norm's, else the company's. */
+  reservePct: number;
   /** The truck's payload; empty when not set, so no limit is made up (#102). */
   capacityT?: number;
   driverId?: string;
@@ -94,6 +96,7 @@ export interface Product {
   kind: "fuel" | "general";
   /** How it is measured: corrected to 20 °C, weighed on a weighbridge, or counted in its unit. */
   measure: "volume" | "weighed" | "counted";
+  groupId?: string;
   unit: Unit;
   decimals: number;
   fuelGroup?: "diesel" | "petrol" | "jet";
@@ -124,6 +127,8 @@ export interface FreightRules {
   /** A rate other than the customer's contract waits for Finance (#151). */
   ownRateNeedsApproval: boolean;
   showProfitOnTripList: boolean;
+  /** Empty runs and repositioning: a trip may have no loading point. */
+  tripsWithoutCargo: boolean;
 }
 export interface Settings {
   company: string;
@@ -136,6 +141,10 @@ export interface Settings {
   roadDistanceFactor: number;
   /** Company trip settings: average driving speed for times and ETAs. */
   averageSpeedKmh: number;
+  /** Company trip settings: the transit loss allowed when neither a shortage policy nor the goods set one. */
+  shortageAllowancePct: number;
+  /** WhatsApp messages really go out; otherwise they are only shown on the simulated phone. */
+  whatsappLive: boolean;
   /** Company trip settings: a trip that left but never loaded may be stopped. */
   stopBeforeLoading: boolean;
   /** Company trip settings: the kinds of cargo it carries. */
@@ -218,6 +227,8 @@ export interface Trip {
   /** The trip type's configured stages and where the trip is (from the API). */
   stages?: { code: string; name: string; completesOn: string; completedAt?: string }[];
   stage?: { code: string; name: string; completesOn: string; done: boolean } | null;
+  /** Its revenue and profit as last worked out, for people who may see them. */
+  profit?: { status: "estimate" | "provisional" | "final"; revenueBase: number; profitBase: number };
 }
 
 export interface Decision {
@@ -516,7 +527,7 @@ export type Action =
   | { type: "nomination.send"; id: string }
   | { type: "nomination.accept"; id: string }
   | { type: "nomination.convert"; id: string; routeId?: string; offloadPlaceId?: string }
-  | { type: "nomination.cancel"; id: string }
+  | { type: "nomination.cancel"; id: string; reason?: string; tellCustomer?: boolean }
   | {
       type: "trip.create";
       custom?: Record<string, unknown>;

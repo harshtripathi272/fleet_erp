@@ -230,3 +230,37 @@
 .price-from p { margin: 0; }
 .price-from-decide { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .price-from-decide .input { flex: 1 1 220px; max-width: 320px; }
+
+/* ---------- Dates typed in the company's format ---------- */
+.date-range { display: flex; align-items: center; gap: 10px; flex: none; }
+.date-field { display: inline-flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: 13.5px; white-space: nowrap; }
+.date-box { position: relative; display: inline-flex; align-items: center; }
+.desk-tools .date-box .input { width: 132px; padding-right: 32px; font-variant-numeric: tabular-nums; }
+.date-box > svg { position: absolute; right: 10px; color: var(--ink-3); pointer-events: none; }
+.date-box .date-pick { position: absolute; right: 0; top: 0; width: 34px; height: 100%; padding: 0; border: 0; opacity: 0; cursor: pointer; }
+.date-field.is-wrong .input { border-color: var(--rust); }
+
+/* ---------- Consignments on a phone: a card each ---------- */
+.cn-cards { display: none; list-style: none; margin: 0; padding: 0; }
+.cn-cards button { display: grid; gap: 3px; width: 100%; padding: 12px 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font-size: 14px; text-align: left; overflow-wrap: anywhere; }
+.cn-cards button:active { background: var(--surface-2); }
+.cn-card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+@media (max-width: 560px) {
+  .cn-cards { display: grid; gap: 8px; }
+  .cn-table-frame { display: none; }
+  .date-range { flex: 1 1 100%; gap: 10px; }
+  .date-field { display: grid; flex: 1 1 0; gap: 4px; min-width: 0; }
+  .desk-tools .date-box, .desk-tools .date-box .input { width: 100%; }
+  .consignments-screen .desk-tools > select.input, .cn-report .desk-tools > select.input { flex: 1 1 calc(50% - 6px); }
+  .cn-report-actions .btn { flex: 1 1 auto; }
+}
+
+/* ---------- What is missing, beside the button that is off ---------- */
+.measure-missing { align-self: center; font-size: 13.5px; }
+.measure-short { margin: 8px 0 0; font-size: 13.5px; }
+.to-place { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.held-note { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.form-todo { margin-right: auto; min-width: 0; color: var(--rust); text-align: left; white-space: normal; }
+.trip-row-money { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--ink-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.trip-row-money b { color: var(--ink); font-weight: 600; }
+.trip-row-money b.profit-loss { color: var(--rust); }

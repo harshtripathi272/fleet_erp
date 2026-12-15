@@ -4,15 +4,17 @@ import { ArrowRight, Check, Plus } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import type { Rec } from "../api/adapter";
 import { useApp } from "../store";
-import { placeName } from "../domain/helpers";
-import { byId, measureFuel, round } from "../domain/calc";
+import { can } from "../api/session";
+import { onWhatsApp, placeName } from "../domain/helpers";
+import { useShortageRules } from "./useShortageRules";
+import { byId, measureFuel, round, shortageOf } from "../domain/calc";
 import { w, wl } from "../domain/words";
 import type { DriverDoc, Product, Stop, Trip } from "../domain/types";
 import { Button, Empty, Field, Status, UnitInput } from "../ui/kit";
-import { clockTime, day, hoursText, num } from "../ui/format";
+import { clockTime, day, hoursText, inBase, num } from "../ui/format";
 import { DocHeader, DocPhoto, ReturnDoc, UploadDoc } from "../desks/stages";
 import { usePlacement } from "../desks/usePlacement";
-import { CN_STATUS_LABEL, REFUSAL_OUTCOME, cnStatusTone, maySplit, type Cn, type CnLeg, type CnRefusal } from "./model";
+import { CN_STATUS_LABEL, REFUSAL_OUTCOME, cnStatusTone, maySplit, tripCns, type Cn, type CnLeg, type CnRefusal } from "./model";
 import { ConsignmentDrawer } from "./ConsignmentDrawer";
 import { SplitDelivery } from "./SplitDelivery";
 
@@ -29,7 +31,10 @@ type Gate = { gate: { index: number; stopId: string; reason: string; why: string
 export function StopWork({ trip, kind }: { trip: Trip; kind: Kind }) {
   const { data } = useApp();
   const [adding, setAdding] = useState(false);
-  const cns = data.cns.filter((c) => c.tripId === trip.id && c.status !== "cancelled");
+  const cns = tripCns(data.cns, trip.id);
+  const unplaced = kind === "drop" ? cns.filter((c) => c.legs.some((l) => l.kind === "drop" && l.status === "planned" && !l.stopId)) : [];
+  const [placing, setPlacing] = useState<Cn | null>(null);
+  const client = useQueryClient();
   const stopKind = kind === "pickup" ? "load" : "offload";
   // Stops of this kind in route order, and any other stop a consignment's leg of this kind is attached to.
   const stops = trip.stops.filter((s) => s.kind === stopKind || cns.some((c) => c.legs.some((l) => l.kind === kind && l.stopId === s.id)));
@@ -43,6 +48,12 @@ export function StopWork({ trip, kind }: { trip: Trip; kind: Kind }) {
     <div className="stop-work stack">
       {unfiled.length > 0 && <PhotosToFile trip={trip} docs={unfiled} cns={cns} kind={kind} />}
       {kind === "drop" && cns.flatMap((c) => (c.refusals ?? []).filter((r) => r.status === "to_decide").map((r) => <RefusalDecision key={r.id} c={c} r={r} />))}
+      {unplaced.map((c) => (
+        <div key={c.id} className="framed-line to-place">
+          <span><b className="mono">{c.number}</b> for {c.consigneeName}: where it is dropped isn't decided yet.</span>
+          <Button size="sm" tone="primary" onClick={() => setPlacing(c)}>Choose where</Button>
+        </div>
+      ))}
       {stops.map((s) => (
         <StopBlock key={s.id} trip={trip} stop={s} kind={kind} cns={cns} openByDefault={s.id === current?.id} />
       ))}
@@ -56,12 +67,15 @@ export function StopWork({ trip, kind }: { trip: Trip; kind: Kind }) {
         </p>
       )}
       {adding && <ConsignmentDrawer tripId={trip.id} onClose={() => setAdding(false)} />}
+      {placing && <SplitDelivery c={placing} mode="change" onClose={() => setPlacing(null)} onSaved={() => { setPlacing(null); void client.refetchQueries({ queryKey: ["operations"] }); }} />}
     </div>
   );
 }
 
 function StopBlock({ trip, stop, kind, cns, openByDefault }: { trip: Trip; stop: Stop; kind: Kind; cns: Cn[]; openByDefault: boolean }) {
-  const { data } = useApp();
+  const { data, me } = useApp();
+  const client = useQueryClient();
+  const mayRecord = can(me, "consignments", "update");
   const [open, setOpen] = useState(openByDefault);
   const [working, setWorking] = useState<string | null>(null);
   const [splitting, setSplitting] = useState<Cn | null>(null);
@@ -113,12 +127,12 @@ function StopBlock({ trip, stop, kind, cns, openByDefault }: { trip: Trip; stop:
                     </span>
                   </div>
                   <div className="stop-actions">
-                    {l.status === "planned" && working !== l.id && (
+                    {l.status === "planned" && working !== l.id && mayRecord && trip.dispatchedAt && !trip.endedAt && (
                       <Button size="sm" tone={photo || stop.arrivedAt ? "primary" : "secondary"} onClick={() => setWorking(l.id)}>
                         {photo || stop.arrivedAt ? `Record ${verb}` : "Type it without a photo"}
                       </Button>
                     )}
-                    {kind === "drop" && l.status === "planned" && maySplit(c, types.data) && <Button size="sm" tone="quiet" onClick={() => setSplitting(c)}>Split delivery</Button>}
+                    {kind === "drop" && l.status === "planned" && mayRecord && maySplit(c, types.data) && <Button size="sm" tone="quiet" onClick={() => setSplitting(c)}>Split delivery</Button>}
                   </div>
                 </li>
               );
@@ -130,7 +144,7 @@ function StopBlock({ trip, stop, kind, cns, openByDefault }: { trip: Trip; stop:
         const found = here.find((x) => x.l.id === working);
         return found ? <RecordLeg key={working} trip={trip} c={found.c} leg={found.l} kind={kind} onDone={() => setWorking(null)} /> : null;
       })()}
-      {splitting && <SplitDelivery c={splitting} onClose={() => setSplitting(null)} onSaved={() => setSplitting(null)} />}
+      {splitting && <SplitDelivery c={splitting} onClose={() => setSplitting(null)} onSaved={() => { setSplitting(null); void client.refetchQueries({ queryKey: ["operations"] }); }} />}
     </section>
   );
 }
@@ -198,7 +212,26 @@ function RecordLeg({ trip, c, leg, kind, onDone }: { trip: Trip; c: Cn; leg: CnL
     };
     return out;
   }, [measures, docs, photo, seals, pod, override, kind, base, company.custom, times, loadInfo]); // eslint-disable-line react-hooks/exhaustive-deps
-  const ready = (body.measures as Rec[]).length > 0 && company.ready;
+  const rules = useShortageRules(kind === "drop");
+  /** What came off in this record, in the goods' own unit; fuel in litres at 20 °C. */
+  const typedQty = (m: MeasureForm) => {
+    const p = productOf(m.lineId);
+    if (!p) return undefined;
+    if (p.kind === "fuel") return m.ambientL && m.tempC && m.density ? (m.cert ? Number(m.cert) : measureFuel(p, { ambientL: Number(m.ambientL), tempC: Number(m.tempC), density: Number(m.density) }).std20L) : undefined;
+    if (p.measure === "weighed") return m.gross && m.tare && Number(m.gross) > Number(m.tare) ? round(Number(m.gross) - Number(m.tare), p.decimals) : undefined;
+    return m.qty ? Number(m.qty) : undefined;
+  };
+  // The last drop settles the shortage, so what would be recorded is shown before it is (#280).
+  const lastDrop = kind === "drop" && c.legs.every((l) => l.kind !== "drop" || l.status !== "planned" || l.id === leg.id);
+  const total = (lineId: string, of: "pickup" | "drop") => c.legs.filter((l) => l.kind === of && l.status === "done").flatMap((l) => l.actual ?? []).filter((m) => m.lineId === lineId).reduce((s, m) => s + (m.certStd20L ?? m.std20L ?? m.qty), 0);
+  const shortageOn = (m: MeasureForm) => {
+    const now = lastDrop ? typedQty(m) : undefined;
+    return now === undefined ? undefined : shortageOf(data, productOf(m.lineId)?.id, total(m.lineId, "pickup"), total(m.lineId, "drop") + now, rules);
+  };
+  // What is still missing, beside the button, so a button that is off is never a puzzle (#202).
+  const missing = measures.map((m) => measureProblem(productOf(m.lineId), m)).find(Boolean)
+    ?? (!(body.measures as Rec[]).length ? "Enter what was " + (kind === "pickup" ? "loaded." : "offloaded.") : undefined);
+  const ready = !missing && company.ready;
 
   const record = async () => {
     setBusy(true);
@@ -207,7 +240,7 @@ function RecordLeg({ trip, c, leg, kind, onDone }: { trip: Trip; c: Cn; leg: CnL
       const res = await api<Rec>(`/consignments/${c.id}/legs/${leg.id}/record`, { method: "POST", body });
       const checks = res.checks as Rec | undefined;
       const warnings = [...(((checks?.capacity as Rec | undefined)?.warnings as string[] | undefined) ?? []), ...(((checks?.papers as Rec | undefined)?.warnings as string[] | undefined) ?? [])];
-      toast(warnings?.length ? warnings.join(" ") : kind === "pickup" ? `Loading of ${c.number} recorded. The driver is told.` : `Delivery of ${c.number} recorded.`);
+      toast(warnings?.length ? warnings.join(" ") : kind === "pickup" ? `Loading of ${c.number} recorded. ${onWhatsApp(data, "The driver is told on WhatsApp.")}` : `Delivery of ${c.number} recorded.`);
       await client.refetchQueries({ queryKey: ["operations"] });
       onDone();
     } catch (err) {
@@ -256,7 +289,7 @@ function RecordLeg({ trip, c, leg, kind, onDone }: { trip: Trip; c: Cn; leg: CnL
           {measures.map((m) => {
             const line = c.lines.find((l) => l.id === m.lineId)!;
             const p = productOf(m.lineId);
-            return <MeasureBlock key={m.lineId} product={p} line={line} value={m} onChange={(patch) => setM(m.lineId, patch)} drop={kind === "drop"} multi={c.lines.length > 1} />;
+            return <MeasureBlock key={m.lineId} product={p} line={line} value={m} onChange={(patch) => setM(m.lineId, patch)} drop={kind === "drop"} multi={c.lines.length > 1} shortage={shortageOn(m)} />;
           })}
         </section>
 
@@ -297,6 +330,7 @@ function RecordLeg({ trip, c, leg, kind, onDone }: { trip: Trip; c: Cn; leg: CnL
         )}
         <div className="record-actions">
           {photo && <ReturnDoc doc={photo as DriverDoc} />}
+          {missing && <span className="muted measure-missing">{missing}</span>}
           <Button tone="quiet" onClick={onDone}>Cancel</Button>
           <Button tone="primary" busy={busy} disabled={!ready} onClick={() => void record()}><Check /> {kind === "pickup" ? "Record loading" : "Record delivery"}</Button>
         </div>
@@ -305,8 +339,31 @@ function RecordLeg({ trip, c, leg, kind, onDone }: { trip: Trip; c: Cn; leg: CnL
   );
 }
 
+/** What is wrong with, or missing from, one goods line's figures, in words. A line left empty isn't a problem. */
+function measureProblem(p: Product | undefined, m: MeasureForm): string | undefined {
+  const name = p?.name ?? "the goods";
+  if (p?.kind === "fuel") {
+    if (m.ambientL && (!m.tempC || !m.density)) return `Enter the temperature and the density of ${name}.`;
+    return tooMuchTaken(m, Number(m.ambientL));
+  }
+  if (p?.measure === "weighed") {
+    if (m.gross && !m.tare) return `Enter the tare of ${name}.`;
+    if (m.tare && !m.gross) return `Enter the gross of ${name}.`;
+    if (m.gross && Number(m.tare) >= Number(m.gross)) return "The tare must be less than the gross.";
+    return tooMuchTaken(m, Number(m.gross) - Number(m.tare));
+  }
+  return tooMuchTaken(m, Number(m.qty));
+}
+/** Accepted and damaged are part of what came off the truck (#208). */
+function tooMuchTaken(m: MeasureForm, off: number): string | undefined {
+  if (!(off > 0)) return m.accepted || m.damaged ? "Enter what came off the truck first." : undefined;
+  if (Number(m.accepted) > off + 0.0005) return "Accepted can't be more than what came off the truck.";
+  if (Number(m.damaged) > off + 0.0005) return "Damaged can't be more than what came off the truck.";
+  return undefined;
+}
+
 /** The quantities of one goods line, shaped by the product (today's measure form, kept whole). */
-function MeasureBlock({ product, line, value, onChange, drop, multi }: { product?: Product; line: Cn["lines"][number]; value: MeasureForm; onChange: (p: Partial<MeasureForm>) => void; drop: boolean; multi: boolean }) {
+function MeasureBlock({ product, line, value, onChange, drop, multi, shortage }: { product?: Product; line: Cn["lines"][number]; value: MeasureForm; onChange: (p: Partial<MeasureForm>) => void; drop: boolean; multi: boolean; shortage?: ReturnType<typeof shortageOf> }) {
   const fuel = product?.kind === "fuel";
   const weighed = product?.measure === "weighed";
   const unit = product?.unit ?? line.unit;
@@ -327,7 +384,7 @@ function MeasureBlock({ product, line, value, onChange, drop, multi }: { product
           <>
             <Field label="Weighbridge ticket"><input value={value.ticketNo} onChange={(e) => onChange({ ticketNo: e.target.value })} /></Field>
             <Field label="Gross"><UnitInput label="Gross" unit={unit} value={value.gross} onChange={(v) => onChange({ gross: v })} /></Field>
-            <Field label="Tare"><UnitInput label="Tare" unit={unit} value={value.tare} onChange={(v) => onChange({ tare: v })} /></Field>
+            <Field label="Tare" hint={value.gross && value.tare && Number(value.tare) >= Number(value.gross) ? <span className="bad">Must be less than the gross.</span> : undefined}><UnitInput label="Tare" unit={unit} value={value.tare} onChange={(v) => onChange({ tare: v })} /></Field>
           </>
         ) : (
           <>
@@ -350,6 +407,14 @@ function MeasureBlock({ product, line, value, onChange, drop, multi }: { product
         </div>
       )}
       {net !== undefined && <div className="calc-strip"><strong>{num(net, 0, 3)}&nbsp;{unit} net</strong></div>}
+      {shortage && (
+        <p className={`measure-short ${shortage.netShortL > 0 ? "bad" : "muted"}`}>
+          {shortage.lossL > 0 ? `${num(shortage.lossL, 0, 3)} ${shortage.unit} less than loaded. ` : "Nothing lost on the road. "}
+          {shortage.netShortL > 0
+            ? `${num(shortage.netShortL, 0, 3)} ${shortage.unit} is beyond the ${num(shortage.allowancePct, 0, 4)}% allowance${shortage.amountBase > 0 ? `: ${inBase(shortage.amountBase)}, for Finance to charge or waive` : ""}.`
+            : shortage.lossL > 0 ? `Within the ${num(shortage.allowancePct, 0, 4)}% allowance.` : ""}
+        </p>
+      )}
     </div>
   );
 }

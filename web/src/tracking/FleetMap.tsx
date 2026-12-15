@@ -8,26 +8,44 @@ export function FleetMap({ onTrip }: { onTrip: (id: string) => void }) {
   const { data } = useApp();
   const W = 640;
   const H = 360;
+  const trips = data.trips.filter((t) => t.dispatchedAt && activeTrip(t));
+  // Framed on where trucks are and go now; with nothing under way, on every place. A place with no position recorded
+  // sits at 0, 0, off the coast of Africa, and would shrink everything else into a corner (#312).
+  const inUse = new Set([...data.trips.filter(activeTrip).flatMap((t) => t.stops.map((s) => s.placeId)), ...data.trucks.map((t) => t.placeId)]);
+  const located = data.places.filter((p) => p.lat || p.lng);
+  const used = located.filter((p) => inUse.has(p.id));
+  const shown = used.length > 1 ? used : located;
+  const frame = shown.map((p) => p.id).join();
   const view = useMemo(() => {
-    const lats = data.places.map((p) => p.lat);
-    const lngs = data.places.map((p) => p.lng);
+    const lats = shown.map((p) => p.lat);
+    const lngs = shown.map((p) => p.lng);
+    if (!lats.length) return () => [W / 2, H / 2] as const;
     const k = Math.cos((((Math.min(...lats) + Math.max(...lats)) / 2) * Math.PI) / 180);
     const minX = Math.min(...lngs) * k;
     const maxX = Math.max(...lngs) * k;
     const minY = -Math.max(...lats);
     const maxY = -Math.min(...lats);
     const pad = 30;
-    const scale = Math.min((W - pad * 2) / (maxX - minX), (H - pad * 2) / (maxY - minY));
+    // One place, or several in one town, still get a frame with some land around them.
+    const spanX = Math.max(maxX - minX, 0.5), spanY = Math.max(maxY - minY, 0.5);
+    const scale = Math.min((W - pad * 2) / spanX, (H - pad * 2) / spanY);
     const ox = (W - (maxX - minX) * scale) / 2;
     const oy = (H - (maxY - minY) * scale) / 2;
     return (lng: number, lat: number) => [ox + (lng * k - minX) * scale, oy + (-lat - minY) * scale] as const;
-  }, [data.places]);
-  // Each place's name, put above its dot, or below, left or right of it when that would cover another name.
+  }, [frame]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Each place's name, put above its dot, or below, left or right of it when that would cover another name or a truck's
+  // plate. With no room on any side it is left out; its dot says the name when pointed at (#189).
   const labels = useMemo(() => {
-    const placed: { x: number; y: number; w: number; h: number }[] = [];
+    const placed: { x: number; y: number; w: number; h: number }[] = trips.map((t) => {
+      const pos = positionAt(data, t, t.tracking?.km ?? 0);
+      const [x, y] = view(pos.lng, pos.lat);
+      return { x: x - 7, y: y - 8, w: 20 + (byId(data.trucks, t.truckId)?.plate.length ?? 0) * 7, h: 16 };
+    });
     const hits = (b: { x: number; y: number; w: number; h: number }) => placed.some((o) => b.x < o.x + o.w && o.x < b.x + b.w && b.y < o.y + o.h && o.y < b.y + b.h);
     const out = new Map<string, { text: string; dx: number; dy: number; anchor: "middle" | "start" | "end" }>();
-    for (const p of data.places.filter((pl) => pl.kind !== "border")) {
+    // Places on a trip under way are named first.
+    const onTrip = new Set(trips.flatMap((t) => t.stops.map((s) => s.placeId)));
+    for (const p of shown.filter((pl) => pl.kind !== "border").sort((a, b) => Number(onTrip.has(b.id)) - Number(onTrip.has(a.id)))) {
       const [x, y] = view(p.lng, p.lat);
       const text = shortName(p.name);
       const w = text.length * 6.2;
@@ -38,13 +56,13 @@ export function FleetMap({ onTrip }: { onTrip: (id: string) => void }) {
         { dx: 8, dy: 4, anchor: "start" as const, box: { x: x + 7, y: y - h / 2, w, h } },
         { dx: -8, dy: 4, anchor: "end" as const, box: { x: x - 7 - w, y: y - h / 2, w, h } },
       ];
-      const spot = spots.find((s) => !hits(s.box)) ?? spots[0]!;
+      const spot = spots.find((s) => s.box.x > 2 && s.box.x + w < W - 2 && s.box.y > 2 && s.box.y + h < H - 2 && !hits(s.box));
+      if (!spot) continue;
       placed.push(spot.box);
       out.set(p.id, { text, dx: spot.dx, dy: spot.dy, anchor: spot.anchor });
     }
     return out;
-  }, [data.places, view]);
-  const trips = data.trips.filter((t) => t.dispatchedAt && activeTrip(t));
+  }, [data, view]); // eslint-disable-line react-hooks/exhaustive-deps
   const planned = data.trips.filter((t) => !t.dispatchedAt && activeTrip(t));
   const toPath = (shape: [number, number][]) => shape.map((p, i) => `${i ? "L" : "M"}${view(p[0], p[1]).map((v) => v.toFixed(1)).join(" ")}`).join("");
   return (
@@ -60,10 +78,11 @@ export function FleetMap({ onTrip }: { onTrip: (id: string) => void }) {
       </defs>
       <rect width={W} height={H} fill="url(#fm-grid)" />
       {trips.map((t) => tripShape(data, t).map((shape, i) => <path key={`${t.id}${i}`} d={toPath(shape)} className="fm-route" />))}
-      {data.places.map((p) => {
+      {shown.map((p) => {
         const [x, y] = view(p.lng, p.lat);
         return (
           <g key={p.id} transform={`translate(${x} ${y})`} className={`fm-place fm-${p.kind}`}>
+            <title>{p.name}</title>
             <circle r={p.kind === "border" ? 2.5 : 3.2} />
             {labels.has(p.id) && (
               <text x={labels.get(p.id)!.dx} y={labels.get(p.id)!.dy} textAnchor={labels.get(p.id)!.anchor}>
@@ -75,7 +94,7 @@ export function FleetMap({ onTrip }: { onTrip: (id: string) => void }) {
       })}
       {planned.map((t) => {
         const place = byId(data.places, byId(data.trucks, t.truckId)?.placeId);
-        if (!place) return null;
+        if (!place || !shown.includes(place)) return null;
         const [x, y] = view(place.lng, place.lat);
         return <circle key={t.id} cx={x + 7} cy={y + 5} r={3.5} className="fm-parked" />;
       })}

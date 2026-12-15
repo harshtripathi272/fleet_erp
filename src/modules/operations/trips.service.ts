@@ -499,7 +499,10 @@ export async function updateTrip(id: string, input: S.UpdateTripInput, ctx: OpsC
     trip.set('routeId', input.routeId ?? undefined);
   }
   if (input.stops) {
-    if ((await operationsSettings()).tripStartsFromTruck && truck.placeId && input.stops[0]?.placeId !== truck.placeId) throw refuse(`${truck.plate} is at ${await placeName(truck.placeId)}. The trip starts there.`);
+    // Behind another trip it starts where that one ends, not where the truck is now (#102).
+    const before = isWaiting(trip.toObject()) ? await Trip.findById(trip.get('startsAfterTripId')).select('stops').lean<Plain>() : null;
+    const from = before ? String(((before.stops ?? []) as Plain[]).at(-1)?.placeId ?? '') : truck.placeId;
+    if ((await operationsSettings()).tripStartsFromTruck && from && input.stops[0]?.placeId !== from) throw refuse(before ? `${truck.plate} will be at ${await placeName(from)} when the trip before this one ends. This trip starts there.` : `${truck.plate} is at ${await placeName(from)}. The trip starts there.`);
     trip.set('stops', await buildStops(input.stops, { tripsWithoutCargo: (await freightSettings()).tripsWithoutCargo }));
     // The plan changed: its consignments' pickups and drops find their stops again.
     await reattachAll(trip, ctx);

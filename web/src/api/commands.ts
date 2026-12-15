@@ -58,7 +58,7 @@ export async function runCommand(action: Action, ctx: { data: AppData; role: Rol
     case "nomination.accept": await api(`/nominations/${action.id}/accept`, { method: "POST", body: {} }); return;
     case "customer.reply": await api(`/nominations/${action.nominationId}/accept`, { method: "POST", body: { customerReply: true } }); return;
     case "nomination.convert": await api(`/nominations/${action.id}/convert`, { method: "POST", body: clean({ routeId: blank(action.routeId), offloadPlaceId: blank(action.offloadPlaceId) }) }); return;
-    case "nomination.cancel": await api(`/nominations/${action.id}/cancel`, { method: "POST" }); return;
+    case "nomination.cancel": await api(`/nominations/${action.id}/cancel`, { method: "POST", body: clean({ reason: blank(action.reason?.trim()), tellCustomer: action.tellCustomer || undefined }) }); return;
 
     /* Trips */
     case "trip.create":

@@ -40,7 +40,16 @@ export function SimProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (!running || !tripId) return;
+    // One position at a time, and the first one refused stops the drive: it would be refused again every tick (#294).
+    let sending = false;
+    const ping = async (km: number, kmh: number, minutes: number) => {
+      sending = true;
+      const ok = await run({ type: "trip.ping", tripId, km, speed: kmh, advanceMs: minutes * 6e4 });
+      sending = false;
+      if (!ok) setRunning(false);
+    };
     const timer = window.setInterval(() => {
+      if (sending) return;
       const d = latest.current;
       const trip = byId(d.trips, tripId);
       if (!trip || !trip.dispatchedAt || trip.endedAt) {
@@ -54,14 +63,14 @@ export function SimProvider({ children }: { children: ReactNode }) {
       const wall = holding >= 0 ? cum[holding] : total;
       if (at >= wall - 0.01) {
         setRunning(false);
-        if ((trip.tracking?.speed ?? 0) > 0) run({ type: "trip.ping", tripId, km: at, speed: 0 });
+        if ((trip.tracking?.speed ?? 0) > 0) void ping(at, 0, 0);
         // The same sentence as the trip page.
         setNote(holding >= 0 ? nextStep(d, trip).waiting : "Arrived");
         return;
       }
       if (hold.current > 0) {
         hold.current -= 1;
-        run({ type: "trip.ping", tripId, km: at, speed: 0, advanceMs: SIM_MINUTES * 6e4 * speed * 3 });
+        void ping(at, 0, SIM_MINUTES * speed * 3);
         return;
       }
       const kmh = 58 + Math.sin(Date.now() / 2400) * 9 + Math.random() * 6;
@@ -73,8 +82,7 @@ export function SimProvider({ children }: { children: ReactNode }) {
         hold.current = 3;
         setNote(`Clearing ${placeName(d, trip.stops[border].placeId)}`);
       } else if (hold.current === 0) setNote(undefined);
-      const ok = run({ type: "trip.ping", tripId, km: next, speed: Math.round(kmh), advanceMs: SIM_MINUTES * 6e4 * speed });
-      if (!ok) setRunning(false);
+      void ping(next, Math.round(kmh), SIM_MINUTES * speed);
     }, TICK_MS);
     return () => window.clearInterval(timer);
   }, [running, tripId, run, speed]);

@@ -1,4 +1,5 @@
-import { byId, measureFuel, volume20 } from "./calc";
+import { isLoaded, tripCns } from "../consignments/model";
+import { byId, measureFuel } from "./calc";
 import type { AppData, DocKind, Extracted, Trip } from "./types";
 
 /** Small deterministic generator so the same photo always reads the same way. */
@@ -83,13 +84,20 @@ export function readDocument(
     };
   }
   if (kind === "delivery") {
-    const c = data.consignments.find((x) => x.tripId === trip.id && !x.delivered);
-    if (!c) return { docNo: `POD-${n(10000, 99999)}` };
-    const p = byId(data.products, c.productId)!;
-    if (p.kind !== "fuel") return { docNo: `POD-${n(10000, 99999)}`, qty: c.load.qty };
-    const loaded20 = volume20(c.load) ?? c.load.qty;
+    // The next drop on the route, with its own part of the load: a split delivery has a paper for each.
+    const at = (stopId: string | null) => (stopId ? trip.stops.findIndex((s) => s.id === stopId) : Infinity);
+    const next = tripCns(data.cns, trip.id).filter(isLoaded).flatMap((c) => c.legs.filter((l) => l.kind === "drop" && l.status === "planned").map((l) => ({ c, l }))).sort((a, b) => at(a.l.stopId) - at(b.l.stopId))[0];
+    const line = next?.c.lines[0];
+    const p = byId(data.products, line?.productId);
+    if (!next || !line || !p) return { docNo: `POD-${n(10000, 99999)}` };
+    const of = (kind: "pickup" | "drop") => next.c.legs.filter((l) => l.kind === kind && l.status === "done").flatMap((l) => l.actual ?? []).filter((m) => m.lineId === line.id);
+    const up = of("pickup");
+    const left = (read: (m: (typeof up)[number]) => number) => up.reduce((s, m) => s + read(m), 0) - of("drop").reduce((s, m) => s + read(m), 0);
+    const part = next.l.planned?.find((x) => x.lineId === line.id)?.qty;
+    if (p.kind !== "fuel") return { docNo: `POD-${n(10000, 99999)}`, qty: part ?? left((m) => m.qty) };
+    const loaded20 = part ?? left((m) => m.certStd20L ?? m.std20L ?? m.qty);
     const tempC = n(19, 26, 1);
-    const density = Math.round(((c.load.density ?? 835) + n(-0.8, 0.8, 1)) * 10) / 10;
+    const density = Math.round(((up.at(-1)?.density ?? 835) + n(-0.8, 0.8, 1)) * 10) / 10;
     const lossPct = variant === "1" ? n(0.08, 0.2, 2) : n(0.38, 0.52, 2);
     const target20 = loaded20 * (1 - lossPct / 100);
     const vcf = measureFuel(p, { ambientL: 1000, tempC, density }).vcf ?? 1;

@@ -4,10 +4,11 @@ import { Check, MessageCircle, Pencil, Plus, Send, Truck as TruckIcon, X } from 
 import { useApp } from "../store";
 import { useMay } from "../api/session";
 import { byId, leg } from "../domain/calc";
-import { activeTrip, placeName } from "../domain/helpers";
+import { activeTrip, firstName, onWhatsApp, placeName } from "../domain/helpers";
+import { useBusy } from "./useBusy";
 import { nextStep } from "../domain/turn";
 import type { AppData, Nomination } from "../domain/types";
-import { Avatar, Button, Drawer, Empty, Field, Modal, Segmented, Status } from "../ui/kit";
+import { Avatar, Button, Drawer, Empty, Field, Modal, Segmented, Status, SwitchField } from "../ui/kit";
 import { AddNew, FirstTripSteps } from "./firstTrip";
 import { ago, day, hoursText, km, localDate, num } from "../ui/format";
 import { Turn } from "./Trips";
@@ -60,7 +61,8 @@ export function Nominations() {
         )}
       </div>
       <NominationForm open={editing !== null} editing={editing === "new" ? undefined : editing ?? undefined} onClose={() => setEditing(null)} />
-      <Convert n={converting} onClose={() => setConverting(null)} />
+      {/* A fresh form for each nomination: a route picked for one never carries into the next (#284). */}
+      <Convert key={converting?.id ?? "none"} n={converting} onClose={() => setConverting(null)} />
     </div>
   );
 }
@@ -72,6 +74,8 @@ function NominationCard({ n, onEdit, onConvert }: { n: Nomination; onEdit: () =>
   const product = byId(data.products, n.productId);
   const at = STEPS.indexOf(n.status as (typeof STEPS)[number]);
   const ops = may("nomination.send");
+  const [cancelling, setCancelling] = useState(false);
+  const [busy, act] = useBusy();
   return (
     <article className={`nom nom-${n.status}`}>
       <header className="nom-head">
@@ -153,14 +157,14 @@ function NominationCard({ n, onEdit, onConvert }: { n: Nomination; onEdit: () =>
             </Button>
           )}
           {ops && (
-            <Button tone="quiet" size="sm" onClick={() => run({ type: "nomination.cancel", id: n.id }, "Nomination cancelled.")}>
+            <Button tone="quiet" size="sm" onClick={() => setCancelling(true)}>
               <X /> Cancel
             </Button>
           )}
           <span className="spacer" />
           {ops && n.status === "draft" && (
-            <Button tone="primary" onClick={() => run({ type: "nomination.send", id: n.id }, `Sent to ${customer.name} on WhatsApp.`)}>
-              <Send /> Send to {customer.contact.split(" ")[0]}
+            <Button tone="primary" busy={busy} onClick={() => void act(() => run({ type: "nomination.send", id: n.id }, `Marked as sent to ${customer.name}. ${onWhatsApp(data, "They have it on WhatsApp.")}`))}>
+              <Send /> Send to {firstName(customer.contact.trim()) || customer.name}
             </Button>
           )}
           {ops && n.status === "sent" && (
@@ -168,7 +172,7 @@ function NominationCard({ n, onEdit, onConvert }: { n: Nomination; onEdit: () =>
               <Button onClick={() => setOverlay({ phone: true })}>
                 <MessageCircle /> See chat
               </Button>
-              <Button tone="primary" onClick={() => run({ type: "nomination.accept", id: n.id }, "Marked accepted.")}>
+              <Button tone="primary" busy={busy} onClick={() => void act(() => run({ type: "nomination.accept", id: n.id }, "Marked accepted."))}>
                 <Check /> Customer accepted
               </Button>
             </>
@@ -180,7 +184,30 @@ function NominationCard({ n, onEdit, onConvert }: { n: Nomination; onEdit: () =>
           )}
         </footer>
       )}
+      {cancelling && <CancelNomination n={n} customer={customer.name} onClose={() => setCancelling(false)} />}
     </article>
+  );
+}
+
+/** Asked first, with why; a customer who already has the nomination is told, unless the office says otherwise (#371). */
+function CancelNomination({ n, customer, onClose }: { n: Nomination; customer: string; onClose: () => void }) {
+  const { data, run } = useApp();
+  const known = n.status !== "draft";
+  const [reason, setReason] = useState("");
+  const [tell, setTell] = useState(known);
+  const [busy, act] = useBusy();
+  const cancel = async () => {
+    if (await run({ type: "nomination.cancel", id: n.id, reason, tellCustomer: known && tell }, `${w(data, "nomination")} cancelled.${known && tell ? ` ${onWhatsApp(data, `${customer} is told on WhatsApp.`)}` : ""}`)) onClose();
+  };
+  return (
+    <Modal open title={`Cancel ${n.no}?`} onClose={onClose}
+      footer={<><Button tone="quiet" onClick={onClose}>Keep it</Button><Button tone="danger" busy={busy} onClick={() => void act(cancel)}>Cancel {wl(data, "nomination")}</Button></>}>
+      <div className="form-stack">
+        <p className="muted">{n.trucks.length === 1 ? `Its ${wl(data, "truck")} is` : `Its ${n.trucks.length} ${wl(data, "truck", true)} are`} free for other work.{known ? ` ${customer} already has this ${wl(data, "nomination")}.` : ""}</p>
+        <Field label="Reason" hint={known && tell ? `${customer} sees this.` : "Optional"}><input value={reason} autoFocus placeholder="No trucks free that day" onChange={(e) => setReason(e.target.value)} /></Field>
+        {known && <SwitchField label={`Tell ${customer}`} hint="A message on their chat that it is cancelled, with the reason." checked={tell} onChange={setTell} />}
+      </div>
+    </Modal>
   );
 }
 
@@ -377,11 +404,12 @@ function Convert({ n, onClose }: { n: Nomination | null; onClose: () => void }) 
   const routes = n ? data.routes.filter((r) => r.stops.some((s) => s.kind === "load" && s.placeId === n.loadingPlaceId)) : [];
   const [routeId, setRouteId] = useState("");
   const [offloadId, setOffloadId] = useState("");
-  const chosen = routeId || routes[0]?.id || "";
+  const chosen = routes.some((r) => r.id === routeId) ? routeId : routes[0]?.id ?? "";
+  const [busy, act] = useBusy();
   return (
     <Modal
       open={Boolean(n)}
-      title={n ? `Create ${n.trucks.length} trips` : ""}
+      title={n ? `Create ${n.trucks.length} ${wl(data, "trip", n.trucks.length !== 1)}` : ""}
       onClose={onClose}
       footer={
         <>
@@ -390,10 +418,11 @@ function Convert({ n, onClose }: { n: Nomination | null; onClose: () => void }) 
           </Button>
           <Button
             tone="primary"
+            busy={busy}
             disabled={!chosen && !offloadId}
-            onClick={async () => {
-              if (n && (await run({ type: "nomination.convert", id: n.id, routeId: chosen || undefined, offloadPlaceId: chosen ? undefined : offloadId }, `${w(data, "trip", true)} created. Each ${wl(data, "driver")} has theirs on WhatsApp.`))) onClose();
-            }}
+            onClick={() => void act(async () => {
+              if (n && (await run({ type: "nomination.convert", id: n.id, routeId: chosen || undefined, offloadPlaceId: chosen ? undefined : offloadId }, `${w(data, "trip", n.trucks.length !== 1)} created. ${onWhatsApp(data, `Each ${wl(data, "driver")} has theirs on WhatsApp.`)}`))) onClose();
+            })}
           >
             <Check /> Create {wl(data, "trip", true)}
           </Button>
