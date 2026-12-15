@@ -190,7 +190,8 @@ export async function cancelNomination(id: string, input: S.CancelNominationInpu
   await resolve(`${nomination._id}-accepted`, 'Cancelled');
   const why = input.reason ? `: ${input.reason}` : '';
   if (sent && input.tellCustomer) {
-    await post(customerThread(nomination.get('customerId')), at, { from: 'me', title: `Nomination ${nomination.get('number')} cancelled`, text: input.reason ? `${input.reason.replace(/\.?\s*$/, '')}.` : 'We are sorry: these trucks are no longer coming.' }, ctx);
+    const reason = input.reason?.replace(/\.?\s*$/, '') || 'These trucks are no longer coming';
+    await post(customerThread(nomination.get('customerId')), at, { from: 'me', title: `Nomination ${nomination.get('number')} cancelled`, text: `${reason}.`, wa: { template: 'nomination_cancelled', values: [String(nomination.get('number')), reason] } }, ctx);
   }
   await log(ctx, at, `${nomination.get('number')} cancelled${why}${sent && input.tellCustomer ? '. The customer was told' : ''}`, { entity: 'nominations', entityId: nomination._id });
   return present(nomination.toObject());

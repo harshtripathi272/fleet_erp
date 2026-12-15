@@ -332,3 +332,70 @@ describe('numbers, readings and the report', () => {
     assert.ok(thread.some((m) => /cancelled/.test(m.title ?? '') && m.text === 'No trucks free that day.'));
   });
 });
+
+describe('what the desks work out for themselves', () => {
+  const at = '2026-12-01T06:00:00.000Z';
+  const stop = (id: string, kind: string, placeId: string, arrivedAt?: string) => ({ id, kind, placeId, legKm: 100, legHours: 2, arrivedAt });
+  const leg = (id: string, kind: string, stopId: string | null, status: string, qty?: number) => ({ id, kind, stopId, placeId: 'p', status, sequence: 1, recordedAt: status === 'done' ? at : undefined, actual: qty === undefined ? undefined : [{ lineId: 'l', qty, unit: 't' }] });
+  const base = () => ({
+    baseCurrency: { code: 'ZMW', minorUnits: 2 }, currencies: [{ id: 'zmw', code: 'ZMW', minorUnits: 2 }], rates: [], routes: [], trucks: [{ id: 'a', plate: 'A' }], drivers: [{ id: 'd', name: 'Bwalya Chileshe' }],
+    places: ['dar', 'ndola', 'lsk'].map((id) => ({ id, name: id, kind: 'depot', lat: 1, lng: 1 })), settings: { shortageAllowancePct: 1, fx: {}, stages: [], words: {} },
+    products: [{ id: 'cu', name: 'Copper', kind: 'general', unit: 't', decimals: 2, shortagePricePerL: 10 }, { id: 'cem', name: 'Cement', kind: 'general', unit: 't', decimals: 2, shortagePct: 0.5, groupId: 'g' }],
+    requests: [], docs: [], expenses: [], settlements: [], nominations: [], consignments: [], messages: [], categories: [],
+    trips: [{ id: 't', no: 'TRIP/1', truckId: 'a', driverId: 'd', createdAt: at, dispatchedAt: at, stops: [stop('s0', 'start', 'lsk', at), stop('s1', 'load', 'dar', at), stop('s2', 'offload', 'ndola', at), stop('s3', 'offload', 'lsk'), stop('s4', 'end', 'lsk')] }],
+    cns: [{ id: 'c', number: 'CN/1', tripId: 't', status: 'delivering', lines: [{ id: 'l', productId: 'cu', unit: 't' }], documents: [], legs: [leg('u', 'pickup', 's1', 'done', 10), leg('x', 'drop', 's2', 'done', 4), leg('y', 'drop', 's3', 'planned')] }],
+  });
+
+  test('after the first drop of a split delivery the truck can be marked on to the next (#282), and the stages don\'t finish early', async () => {
+    const turn = await import('../web/src/domain/turn.js' as string) as { holdingStop: (d: any, t: any) => number; nextStep: (d: any, t: any) => any; stageTimes: (d: any, t: any) => any };
+    const data = base();
+    const t = data.trips[0];
+    assert.equal(turn.holdingStop(data, t), 3, 'the next drop holds it, not the first offloading point');
+    assert.equal(turn.nextStep(data, t).stage, 'transit');
+    assert.deepEqual([turn.stageTimes(data, t).loading, turn.stageTimes(data, t).transit, turn.stageTimes(data, t).offloading], [at, undefined, undefined]);
+    data.cns[0]!.legs[2] = leg('y', 'drop', 's3', 'done', 6);
+    assert.equal(turn.holdingStop(data, t), -1);
+    assert.equal(turn.nextStep(data, t).move, 'end');
+  });
+
+  test('the shortage shown while typing is the one recorded: policy, then goods, then the company\'s default (#280)', async () => {
+    const { shortageOf, validateStops } = await import('../web/src/domain/calc.js' as string) as { shortageOf: (...a: any[]) => any; validateStops: (s: any, o?: any) => string | null };
+    const data = base();
+    assert.deepEqual([shortageOf(data, 'cu', 100, 98).allowancePct, shortageOf(data, 'cu', 100, 98).netShortL, shortageOf(data, 'cu', 100, 98).amountBase], [1, 1, 10]);
+    assert.equal(shortageOf(data, 'cem', 100, 98).allowancePct, 0.5);
+    const policy = { productGroupId: 'g', allowanceKind: 'absolute', allowanceValue: 1.5, bearer: 'shared', driverSharePercent: 50, pricePerUnit: { amountMinor: 2000, currencyId: 'zmw' } };
+    const shared = shortageOf(data, 'cem', 100, 98, [policy]);
+    assert.deepEqual([shared.netShortL, shared.amountBase], [0.5, 5]);
+    // A drop still to be confirmed leaves the trip without an offloading point, as the server allows.
+    assert.equal(validateStops([{ kind: 'start', placeId: 'a' }, { kind: 'load', placeId: 'b' }, { kind: 'end', placeId: 'b' }]), null);
+  });
+
+  test('a date is typed and read in the company\'s own format (#253)', async () => {
+    const { setRegional } = await import('../web/src/ui/format.js' as string) as { setRegional: (r: any) => void };
+    const { readDate } = await import('../web/src/ui/DateInput.js' as string) as { readDate: (t: string) => string | undefined };
+    setRegional({ dateFormat: 'DD/MM/YYYY' });
+    assert.equal(readDate('02/12/2026'), '2026-12-02');
+    assert.equal(readDate('31/02/2026'), undefined);
+    setRegional({ dateFormat: 'MM/DD/YYYY' });
+    assert.equal(readDate('02/12/26'), '2026-02-12');
+    setRegional(undefined);
+  });
+});
+
+describe('what the desks are sent', () => {
+  test('whether WhatsApp is real (#201), and each trip\'s profit kept up to date for the list when the company shows it (#296)', async () => {
+    const sync = async (since?: string) => ok(await as(owner).get('/operations/sync', since ? { since } : {}));
+    const company = ok(await as(owner).get('/company'));
+    ok(await as(owner).put('/company', { version: company.version, freight: { showProfitOnTripList: true } }));
+    const t = await trip({ consignments: [{ lines: [{ productId: ids.diesel, plannedQty: 38000 }], rate: { basis: 'per_consignment', price: zmw(5000) } }] });
+    const first = await sync();
+    assert.equal(first.channels.whatsapp, 'simulated');
+    let shown: any;
+    for (let i = 0; i < 40 && shown?.revenueMinor !== 5000_00; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+      shown = (await sync(first.serverTime)).trips.find((x: any) => x.id === t.id)?.profit ?? shown;
+    }
+    assert.equal(shown.revenueMinor, 5000_00);
+    assert.equal(ok(await as(ops).get('/operations/sync')).trips.find((x: any) => x.id === t.id).profit, undefined, 'never to someone who may not see profit');
+  });
+});

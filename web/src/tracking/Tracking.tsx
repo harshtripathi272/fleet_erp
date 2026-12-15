@@ -15,7 +15,7 @@ import { activeTrip, placeName, routeLabel } from "../domain/helpers";
 import { holdingStop, nextStep } from "../domain/turn";
 import { useSim } from "./sim";
 import { Dashcam } from "./Dashcam";
-import { clock, day, hm, hoursText, km, L } from "../ui/format";
+import { clock, day, hm, hoursText, km, num } from "../ui/format";
 import { Button } from "../ui/kit";
 import { useBusy } from "../desks/useBusy";
 import { StopsTimeline } from "../desks/Trips";
@@ -227,7 +227,7 @@ export default function Tracking({ tripId }: { tripId: string }) {
           <div className="gauge">
             <MapPin size={16} />
             <span>{next ? placeName(data, next.placeId) : "Arrived"}</span>
-            <strong>{next ? km(toNext).replace(" km", "") : "—"}</strong>
+            <strong>{next ? num(Math.round(toNext)) : "—"}</strong>
             <small>{next && eta ? `km · ${day(new Date(eta).toISOString())} ${hm(new Date(eta).toISOString())}` : ""}</small>
           </div>
           <div className="gauge">
