@@ -54,7 +54,14 @@ const offeredChoices = (info: Rec | undefined, codeOrder: string[], current: unk
 /** A new record starts with the company's default values (#65), nested ones included. */
 const companyDefaults = (def: Def): Rec => {
   const out: Rec = {};
+  const creatable = new Set(Object.keys(((def.createSchema as Rec | undefined)?.properties as Rec | undefined) ?? {}));
   for (const f of (def.fields as Rec[]) ?? []) {
+    // A new record starts from what the server would save (#368): A4, portrait, logo on, unless the company chose otherwise.
+    const own = f.default;
+    if (f.companyDefault === undefined && ["string", "number", "boolean"].includes(typeof own) && !String(f.path).includes(".") && creatable.has(String(f.path))) {
+      out[String(f.path)] = own;
+      continue;
+    }
     if (f.companyDefault === undefined) continue;
     const parts = String(f.path).split(".");
     let node = out;
@@ -73,6 +80,12 @@ const BASE_KEYS = new Set(["status", "validFrom", "validTo", "branchIds", "tags"
 const OPEN = "fleet.masters.open";
 const remembered = () => { try { return sessionStorage.getItem(OPEN); } catch { return null; } };
 const remember = (key: string) => { try { sessionStorage.setItem(OPEN, key); } catch { /* private mode: nothing to keep */ } };
+
+/** How often each master was opened on this device, for the short list at the top. */
+const USES = "fleet.masters.uses";
+const STARTERS = ["parties", "places", "products", "vehicles", "drivers", "routes"];
+const usesSoFar = (): Record<string, number> => { try { return JSON.parse(localStorage.getItem(USES) ?? "{}") as Record<string, number>; } catch { return {}; } };
+const countUse = (key: string) => { try { const uses = usesSoFar(); localStorage.setItem(USES, JSON.stringify({ ...uses, [key]: (uses[key] ?? 0) + 1 })); } catch { /* private mode: the starters stay */ } };
 
 /** Records filled in step by step, and the steps where a company field can be asked (#67). The API holds the same list. */
 export const OPERATIONAL_RECORDS = [
@@ -103,6 +116,7 @@ export function MastersScreen({ initialEntity, initialId }: { initialEntity?: st
     setSelectedState(key);
     setOpenId(id);
     remember(key);
+    countUse(key);
     setOpened(true);
     setBrowsing(false);
     // Leaving the audit log drops its filters from the address bar.
@@ -113,9 +127,15 @@ export function MastersScreen({ initialEntity, initialId }: { initialEntity?: st
   const defs = (masters.data ?? []).filter((d) => d.key !== "custom-records" && d.permissions?.read && (!d.hidden || can(me, "company", "update")));
   const groups = useMemo(() => {
     const out = new Map<string, Def[]>();
-    for (const d of defs) if (!filter || `${d.label} ${d.description}`.toLowerCase().includes(filter.toLowerCase())) out.set(d.group, [...(out.get(d.group) ?? []), d]);
+    for (const d of defs) if (filter ? true : !COMING_SOON_MASTERS[d.key]) if (!filter || `${d.label} ${d.description}`.toLowerCase().includes(filter.toLowerCase())) out.set(d.group, [...(out.get(d.group) ?? []), d]);
     return [...out.entries()];
   }, [defs, filter]);
+  // The few this person opens, or the ones every company starts with until they have opened some (#196).
+  const often = useMemo(() => {
+    const uses = usesSoFar();
+    const opened = defs.filter((d) => uses[d.key]).sort((a, b) => uses[b.key]! - uses[a.key]!);
+    return [...opened, ...STARTERS.map((k) => defs.find((d) => d.key === k)).filter((d): d is Def => Boolean(d) && !opened.includes(d!))].slice(0, 6);
+  }, [masters.data]); // eslint-disable-line react-hooks/exhaustive-deps
   if (masters.isLoading) return <p className="muted">Loading the masters…</p>;
   if (masters.error) return <Empty title="Could not load the masters">{(masters.error as Error).message}</Empty>;
   const custom = selected.startsWith("custom:") ? customMasters.data?.find((c) => `custom:${c.id}` === selected) : undefined;
@@ -127,6 +147,12 @@ export function MastersScreen({ initialEntity, initialId }: { initialEntity?: st
           <Search size={15} />
           <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Find a master" />
         </label>
+        {!filter && often.length > 0 && (
+          <section>
+            <h3>Used most</h3>
+            {often.map((d) => <button key={d.key} title={String(d.label)} className={d.key === selected ? "on" : ""} onClick={() => setSelected(d.key)}>{d.label}</button>)}
+          </section>
+        )}
         {(() => {
           // Settings pages that are not masters: the company, and how messages are sent (#19).
           const pages = [
@@ -142,7 +168,7 @@ export function MastersScreen({ initialEntity, initialId }: { initialEntity?: st
             <section>
               <h3>Organisation</h3>
               {pages.map((p) => (
-                <button key={p.key} className={selected === p.key ? "on" : ""} onClick={() => setSelected(p.key)}>
+                <button key={p.key} title={p.label} className={selected === p.key ? "on" : ""} onClick={() => setSelected(p.key)}>
                   {p.label}{"badge" in p && p.badge ? <b className="setup-badge" aria-label={`${p.badge} steps missing`}>{p.badge}</b> : null}
                 </button>
               ))}
@@ -153,7 +179,7 @@ export function MastersScreen({ initialEntity, initialId }: { initialEntity?: st
           <section key={group}>
             <h3>{group}</h3>
             {list.map((d) => (
-              <button key={d.key} className={d.key === selected ? "on" : ""} onClick={() => setSelected(d.key)}>{d.label}{d.hidden && <span className="muted"> · hidden</span>}{COMING_SOON_MASTERS[d.key] && <> <ComingSoonTag /></>}</button>
+              <button key={d.key} title={String(d.label)} className={d.key === selected ? "on" : ""} onClick={() => setSelected(d.key)}>{d.label}{d.hidden && <span className="muted"> · hidden</span>}{COMING_SOON_MASTERS[d.key] && <> <ComingSoonTag /></>}</button>
             ))}
           </section>
         ))}
@@ -214,13 +240,13 @@ function Records({ def, defs, openId }: { def: Def; defs: Def[]; openId?: string
           <h2>{def.label}</h2>
           {def.description && <p>{def.description}</p>}
         </div>
-        <div className="row-actions">
+        {(can(me, "company", "update") || creatable(def)) && <div className="row-actions">
           {can(me, "company", "update") && <Button onClick={() => setCustomising(true)}><Settings2 size={15} /> Customise</Button>}
           {creatable(def) && !def.managed?.create && <Button onClick={() => setImporting(true)}><Upload size={15} /> Import</Button>}
           {creatable(def) && (
             <Button tone="primary" onClick={() => setOpen("new")}><Plus size={16} /> New {def.singular.toLowerCase()}</Button>
           )}
-        </div>
+        </div>}
       </header>
       {def.key === "exchange-rates" && <RateFeed />}
       {def.key === "exchange-rates" && <MoneySettings billing={false} />}
@@ -252,7 +278,8 @@ function Records({ def, defs, openId }: { def: Def; defs: Def[]; openId?: string
                   <td><Status tone={r.status === "active" ? "ok" : r.status === "archived" ? "mute" : "wait"}>{label(String(r.status))}</Status></td>
                 </tr>
               ))}
-              {rows.data && !rows.data.data.length && <tr><td colSpan={columns.length + 1} className="muted">Nothing here yet.</td></tr>}
+              {!rows.data && <tr><td colSpan={columns.length + 1} className="muted">Loading…</td></tr>}
+              {rows.data && !rows.data.data.length && <tr><td colSpan={columns.length + 1} className="muted">{search.trim() || status ? `No ${def.label.toLowerCase()} match. Clear the search or choose another status.` : `No ${def.label.toLowerCase()} yet.`}</td></tr>}
             </tbody>
           </table>
         </div>
@@ -305,7 +332,8 @@ const WRAPPERS = new Set(["body", "data", "formErrors", "fieldErrors", "referenc
 function problemsOf(details: unknown, prefix = "", out: Record<string, string> = {}): Record<string, string> {
   if (!details || typeof details !== "object" || Array.isArray(details)) return out;
   for (const [k, v] of Object.entries(details as Record<string, unknown>)) {
-    if (k === "currentVersion" || k === "usage") continue;
+    // "fields" lists the keys of a clash (#367): the error's own message says what is wrong.
+    if (k === "currentVersion" || k === "usage" || (k === "fields" && !prefix)) continue;
     if (WRAPPERS.has(k)) { problemsOf(v, prefix, out); continue; }
     const path = `${prefix}${k}`;
     if (typeof v === "string") out[path] = v;
@@ -355,7 +383,13 @@ function RecordDrawer({ def, defs, id, onClose, initial, onCreated }: { def: Def
       setProblems(marked);
       // Each problem by the field's own name, and marked on the field.
       const named = Object.entries(marked).map(([p, m]) => `${fieldTitle(def, p)}: ${m}`);
-      toast(err instanceof ApiError ? (named.length ? `Check the marked fields. ${named.join(". ")}` : err.message) : "That didn't work.", "error");
+      toast(err instanceof ApiError ? (named.length > 1 ? `${named.length} fields need attention. They are marked in the form.` : named.length ? named[0]! : err.message) : "That didn't work.", "error");
+      // The first one comes into view, ready to be put right (#179).
+      if (named.length) setTimeout(() => {
+        const first = document.querySelector<HTMLElement>(".drawer .field-problem");
+        first?.scrollIntoView({ block: "center" });
+        first?.closest(".field")?.querySelector<HTMLElement>("input, select, textarea")?.focus({ preventScroll: true });
+      });
     } finally {
       setBusy(false);
     }
@@ -467,6 +501,14 @@ export function QuickAdd({ master, what, initial, onCreated, onClose }: { master
 }
 
 /** A message template filled with sample values, shown the way the person would receive it. */
+/** "142 characters, 1 SMS" — and a warning when it becomes 2 or more billed messages (#369). */
+function smsLength(sms: Rec) {
+  const segments = Number(sms.segments ?? 1);
+  const chars = Number(sms.characters ?? 0);
+  const special = sms.encoding === "UCS-2" ? " It has characters outside the basic SMS set, so each SMS holds 70 instead of 160." : "";
+  return `${chars} characters, ${segments} SMS${segments > 1 ? ` (billed as ${segments} messages)` : ""}.${special}`;
+}
+
 function TemplatePreview({ preview }: { preview: Rec }) {
   if (preview.error) return <p className="signin-error">{String(preview.error)}</p>;
   return (
@@ -475,6 +517,8 @@ function TemplatePreview({ preview }: { preview: Rec }) {
       {Boolean(preview.subject) && <strong>{String(preview.subject)}</strong>}
       <p className="template-body">{String(preview.body ?? "")}</p>
       {(preview.buttons as Rec[] | undefined)?.length ? <div className="row-actions">{(preview.buttons as Rec[]).map((b, i) => <span key={i} className="chip">{String(b.label ?? b.text ?? b)}</span>)}</div> : null}
+      {preview.sms ? <p className="muted small">{smsLength(preview.sms as Rec)}</p> : null}
+      {(preview.notForEvent as string[] | undefined)?.length ? <p className="signin-error">Not filled in for "{String(preview.eventLabel ?? preview.event)}", so it would be blank: {(preview.notForEvent as string[]).map((n) => `{{${n}}}`).join(", ")}. Take it out of the template.</p> : null}
       {(preview.sampleValuesUsedFor as string[] | undefined)?.length ? <p className="muted small">Sample values for: {(preview.sampleValuesUsedFor as string[]).join(", ")}</p> : null}
     </div>
   );
@@ -566,14 +610,20 @@ function HistoryList({ def, id }: { def: Def; id: string }) {
 
 function CustomRecords({ master, defs }: { master: Rec; defs: Def[] }) {
   const client = useQueryClient();
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const [sort, setSort] = useState("title");
+  const [page, setPage] = useState(1);
   const { toast } = useApp();
-  const rows = useQuery({ queryKey: ["custom-records", master.id], queryFn: () => api<Rec[]>(`/custom-masters/${master.id}/records`, { query: { limit: 100, status: "all" } }) });
+  const rows = useQuery({ queryKey: ["custom-records", master.id, search, status, sort, page], queryFn: () => request<Rec[]>(`/custom-masters/${master.id}/records`, { query: { search: search.trim() || undefined, status: status || undefined, sort, page, limit: 25 } }), placeholderData: (before) => before });
+  const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState<Rec | "new" | null>(null);
   const [draft, setDraft] = useState<Rec>({});
   // Fields with select choices resolved by the API (lists may be beyond this person's reach).
   const described = useQuery({ queryKey: ["custom-fields-of", master.id], queryFn: () => api<Rec[]>(`/custom-masters/${master.id}/fields`) });
   const fields = (described.data ?? master.fields ?? []) as Rec[];
   const save = async () => {
+    setBusy(true);
     try {
       if (open === "new") await api(`/custom-masters/${master.id}/records`, { method: "POST", body: { data: clean(draft) } });
       else if (open) await api(`/custom-masters/${master.id}/records/${open.id}`, { method: "PATCH", body: { data: clean(draft), version: open.version } });
@@ -582,6 +632,8 @@ function CustomRecords({ master, defs }: { master: Rec; defs: Def[] }) {
       await client.invalidateQueries({ queryKey: ["custom-records", master.id] });
     } catch (e) {
       toast((e as Error).message, "error");
+    } finally {
+      setBusy(false);
     }
   };
   const [sure, setSure] = useState(false);
@@ -603,11 +655,30 @@ function CustomRecords({ master, defs }: { master: Rec; defs: Def[] }) {
         <div className="masters-title"><h2>{master.name}</h2>{master.description && <p>{master.description}</p>}</div>
         <Button tone="primary" onClick={() => { setDraft({}); setOpen("new"); }}><Plus size={16} /> New record</Button>
       </header>
+      <div className="desk-tools">
+        <label className="search">
+          <Search size={15} />
+          <input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1); }} placeholder={`Search ${String(master.name).toLowerCase()}`} />
+        </label>
+        <select className="input" value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} aria-label="Status">
+          <option value="">Active and inactive</option>
+          <option value="archived">Archived</option>
+          <option value="all">All</option>
+        </select>
+        <select className="input" value={sort} onChange={(e) => setSort(e.target.value)} aria-label="Sort">
+          <option value="title">Name, A to Z</option>
+          <option value="-title">Name, Z to A</option>
+          <option value="-createdAt">Newest first</option>
+          <option value="createdAt">Oldest first</option>
+        </select>
+      </div>
+      {rows.error && <Empty title="Could not load">{(rows.error as Error).message}</Empty>}
       <div className="table-frame">
         <table className="table">
           <thead><tr>{fields.slice(0, 4).map((f) => <th key={f.key}>{f.label}</th>)}<th>Status</th></tr></thead>
           <tbody>
-            {(rows.data ?? []).map((r) => (
+            {rows.data && !rows.data.data.length && <tr><td colSpan={Math.min(fields.length, 4) + 1} className="muted">{search.trim() || status ? "Nothing matches. Clear the search or choose another status." : "No records yet."}</td></tr>}
+            {(rows.data?.data ?? []).map((r) => (
               <tr key={r.id} className="clickable" onClick={() => { setDraft(r.data ?? {}); setSure(false); setOpen(r); }}>
                 {fields.slice(0, 4).map((f) => <td key={f.key}><Value value={r.data?.[f.key]} field={{ ref: f.referenceMaster, type: f.type, company: true }} defs={defs} /></td>)}
                 <td><Status tone={r.status === "active" ? "ok" : "mute"}>{label(String(r.status))}</Status></td>
@@ -616,6 +687,13 @@ function CustomRecords({ master, defs }: { master: Rec; defs: Def[] }) {
           </tbody>
         </table>
       </div>
+      {rows.data?.meta && rows.data.meta.totalPages > 1 && (
+        <div className="pager">
+          <Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button>
+          <span className="muted">Page {page} of {rows.data.meta.totalPages} · {rows.data.meta.total} records</span>
+          <Button size="sm" disabled={!rows.data.meta.hasNextPage} onClick={() => setPage(page + 1)}>Next</Button>
+        </div>
+      )}
       {open && (
         <Drawer open title={open === "new" ? `New record in ${master.name}` : master.name} onClose={() => setOpen(null)} footer={
           <>
@@ -626,7 +704,7 @@ function CustomRecords({ master, defs }: { master: Rec; defs: Def[] }) {
               ? <Button tone="danger" onClick={() => void act(`/records/${open.id}`, "DELETE", "Deleted")}><Trash2 size={15} /> Delete for good</Button>
               : <Button tone="danger" onClick={() => setSure(true)}><Trash2 size={15} /> Delete</Button>)}
             <span className="spacer" />
-            {(open === "new" || open.status !== "archived") && <Button tone="primary" onClick={save}>Save</Button>}
+            {(open === "new" || open.status !== "archived") && <Button tone="primary" busy={busy} onClick={save}>Save</Button>}
           </>
         }>
           {open !== "new" && open.status === "archived" && <p className="drawer-note">Archived. Restore it to make changes.</p>}
@@ -948,54 +1026,81 @@ function MinorInput({ value, onChange, currencyId, disabled, label: name }: { va
 
 function MoneyInput({ value, onChange, disabled }: { value?: Rec; onChange: (v: unknown) => void; disabled?: boolean }) {
   const { data } = useApp();
-  const currency = data.currencies?.find((c) => c.id === value?.currencyId) ?? data.baseCurrency;
+  // Chosen before an amount is typed: kept here, since a currency on its own isn't an amount.
+  const [chosen, setChosen] = useState<string>();
+  const currency = data.currencies?.find((c) => c.id === (value?.currencyId ?? chosen)) ?? data.baseCurrency;
   const units = 10 ** (currency?.minorUnits ?? 2);
   return (
     <span className="money-input">
       <input type="number" step="any" disabled={disabled} value={value?.amountMinor === undefined ? "" : String(value.amountMinor / units)}
         onChange={(e) => onChange(e.target.value === "" ? undefined : { amountMinor: Math.round(Number(e.target.value) * units), currencyId: value?.currencyId ?? currency?.id })} />
-      <select disabled={disabled} value={value?.currencyId ?? currency?.id ?? ""} onChange={(e) => onChange({ amountMinor: value?.amountMinor ?? 0, currencyId: e.target.value })}>
+      <select disabled={disabled} value={value?.currencyId ?? currency?.id ?? ""} aria-label="Currency" onChange={(e) => {
+        // The amount typed stays what it was: 1,000.00 becomes 1,000, not 100,000, in a currency without cents (#314).
+        const next = 10 ** (data.currencies?.find((c) => c.id === e.target.value)?.minorUnits ?? 2);
+        setChosen(e.target.value);
+        if (value?.amountMinor !== undefined) onChange({ amountMinor: Math.round((value.amountMinor / units) * next), currencyId: e.target.value });
+      }}>
         {(data.currencies ?? []).map((c) => <option key={c.id} value={c.id}>{c.code}</option>)}
       </select>
     </span>
   );
 }
 
-/** Active records of the linked master, by name; loads the first 100 and searches beyond them. */
+const OPTIONS_PAGE = 100;
+/** Active records of the linked master, by name; loads the first 100 and searches beyond them (#313). */
 function useOptions(target: string, defs: Def[], search = "") {
   const def = defs.find((d) => d.key === target);
   return useQuery({
     queryKey: ["options", target, search],
-    queryFn: async () => (await api<Rec[]>(`/${target}`, { query: { status: "active", limit: 100, search: search || undefined } })).map((r) => ({ id: String(r.id), roles: r.roles as string[] | undefined, name: titleOf(r, def) })),
+    queryFn: async () => (await api<Rec[]>(`/${target}`, { query: { status: "active", limit: OPTIONS_PAGE, search: search || undefined } })).map((r) => ({ id: String(r.id), roles: r.roles as string[] | undefined, name: titleOf(r, def) })),
     enabled: Boolean(target && def?.permissions?.read),
     staleTime: 30_000,
+    placeholderData: (before) => before,
   });
 }
 
+/** The choices of a link to another master, with a box to search in once there are more than one page of them. */
+function useFindable(target: string, defs: Def[], disabled?: boolean) {
+  const [typed, setTyped] = useState("");
+  const [search, setSearch] = useState("");
+  useEffect(() => { const t = setTimeout(() => setSearch(typed.trim()), 250); return () => clearTimeout(t); }, [typed]);
+  const first = useOptions(target, defs);
+  const found = useOptions(target, defs, search);
+  const many = (first.data?.length ?? 0) >= OPTIONS_PAGE && !disabled;
+  const what = String(defs.find((d) => d.key === target)?.label ?? "records").toLowerCase();
+  const options = (many && search ? found.data : first.data) ?? [];
+  const box = many ? (
+    <input type="search" className="ref-find" value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={`Search ${what}`} aria-label={`Search ${what}`} />
+  ) : null;
+  return { options, box, searched: Boolean(many && search && !found.isFetching) };
+}
+
 export function RefSelect({ target, defs, value, onChange, disabled, partyRoles }: { target: string; defs: Def[]; value: string; onChange: (v: unknown) => void; disabled?: boolean; partyRoles?: string[] }) {
-  const options = useOptions(target, defs);
+  const { options, box, searched } = useFindable(target, defs, disabled);
   // A field that takes only some parties (a workshop) offers only those: the API refuses the rest.
-  const list = (options.data ?? []).filter((o) => !partyRoles || o.roles?.some((r) => partyRoles.includes(r)));
-  return (
+  const list = options.filter((o) => !partyRoles || o.roles?.some((r) => partyRoles.includes(r)));
+  const select = (
     <select disabled={disabled} value={value} onChange={(e) => onChange(e.target.value || undefined)}>
-      <option value="">—</option>
+      <option value="">{searched && !list.length ? "Nothing found" : "—"}</option>
       {value && !list.some((o) => o.id === value) && <option value={value}><RefName target={target} id={value} defs={defs} /></option>}
       {list.map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
     </select>
   );
+  return box ? <span className="ref-many">{box}{select}</span> : select;
 }
 
 function RefMulti({ target, defs, value, onChange, disabled }: { target: string; defs: Def[]; value: string[]; onChange: (v: unknown) => void; disabled?: boolean }) {
-  const options = useOptions(target, defs);
+  const { options, box, searched } = useFindable(target, defs, disabled);
   return (
     <div className="chips">
       {value.map((id) => (
-        <span key={id} className="chip"><RefName target={target} id={id} defs={defs} />{!disabled && <button aria-label="Remove" onClick={() => onChange(value.filter((v) => v !== id))}>×</button>}</span>
+        <span key={id} className="chip"><RefName target={target} id={id} defs={defs} />{!disabled && <button type="button" aria-label="Remove" onClick={() => onChange(value.filter((v) => v !== id))}>×</button>}</span>
       ))}
+      {box}
       {!disabled && (
-        <select value="" onChange={(e) => e.target.value && onChange([...value, e.target.value])}>
-          <option value="">Add…</option>
-          {(options.data ?? []).filter((o) => !value.includes(o.id)).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
+        <select value="" aria-label="Add" onChange={(e) => e.target.value && onChange([...value, e.target.value])}>
+          <option value="">{searched && !options.length ? "Nothing found" : "Add…"}</option>
+          {options.filter((o) => !value.includes(o.id)).map((o) => <option key={o.id} value={o.id}>{o.name}</option>)}
         </select>
       )}
     </div>

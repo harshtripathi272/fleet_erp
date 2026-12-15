@@ -1,14 +1,12 @@
 // #63: the Maintenance area: service plans, what is due, work orders that hold a truck, tyres and cost per truck.
-import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import mongoose from 'mongoose';
 import { settleSends } from '../src/modules/messaging/dispatcher.js';
 import { OutboundMessage } from '../src/modules/messaging/models/connection.model.js';
 import { Vehicle } from '../src/modules/fleet/models/vehicle.model.js';
 import { ServicePlan } from '../src/modules/maintenance/models/maintenance.model.js';
 import { remindDueServices, serviceStatus } from '../src/modules/maintenance/maintenance.service.js';
-import { api, bearer, find, loadSample, resetDatabase, signUp, startDatabase, stopDatabase, userWithRole, type Session } from './helpers.js';
+import { api, bearer, find, loadSample, resetDatabase, runJob, signUp, startDatabase, stopDatabase, userWithRole, type Session } from './helpers.js';
 
 let owner: Session, ops: Session, fin: Session;
 const ids: Record<string, string> = {};
@@ -129,6 +127,27 @@ describe('what is due', () => {
     assert.equal(list[0].health, 'overdue');
   });
 
+  test('a reminder that could not be sent is tried again on the next run, not lost for the cycle (#354)', async () => {
+    await setOdometer(100_000);
+    const { id } = ok(await plan(), 201);
+    await rowOf(id);
+    await setOdometer(109_500);
+    const { NotificationRule } = await import('../src/modules/messaging/models/messaging.model.js');
+    const realFind = NotificationRule.find.bind(NotificationRule);
+    (NotificationRule as unknown as { find: unknown }).find = () => ({ lean: () => Promise.reject(new Error('database unavailable')) });
+    try {
+      assert.equal(await remindDueServices(), 0, 'nothing went');
+    } finally {
+      (NotificationRule as unknown as { find: unknown }).find = realFind;
+    }
+    assert.equal(await remindDueServices(), 1, 'the next run sends it');
+    assert.equal(await remindDueServices(), 0);
+    await settleSends();
+    assert.equal((await OutboundMessage.find({ event: 'service.due' }).lean()).filter((m) => m.channel === 'email' && m.toName === 'Olivia Ops').length, 1);
+    const inbox = ok<any[]>(await as(ops).get('/messages', { thread: 'queue:work-orders' }));
+    assert.equal(inbox.filter((m) => /A service due · ALC 4821/.test(m.title)).length, 1, 'the office is told once');
+  });
+
   test('a finished service starts the next count; an open one stops the reminders', async () => {
     await setOdometer(100_000);
     const { id } = ok(await plan(), 201);
@@ -195,10 +214,7 @@ describe('what is due', () => {
 describe('the scheduled job', () => {
   beforeEach(() => setAreas('maintenance'));
 
-  const runJob = () => {
-    const { host, port, name } = mongoose.connection;
-    return spawnSync(process.execPath, ['--import', 'tsx', 'src/jobs/serviceReminders.ts'], { env: { ...process.env, MONGODB_URI: `mongodb://${host}:${port}/${name}` }, encoding: 'utf8', timeout: 60_000 });
-  };
+  const remind = () => runJob('src/jobs/serviceReminders.ts');
 
   test('its entry point fires the reminder and sends it, once; with Maintenance off it does nothing', async () => {
     await setOdometer(100_000);
@@ -207,16 +223,16 @@ describe('the scheduled job', () => {
     await setOdometer(112_000);
 
     await setAreas();
-    assert.equal(runJob().status, 0);
+    assert.equal((await remind()).status, 0);
     assert.equal(await OutboundMessage.countDocuments({ event: 'service.due' }), 0);
 
     await setAreas('maintenance');
-    const first = runJob();
-    assert.equal(first.status, 0, first.stderr || first.stdout);
+    const first = await remind();
+    assert.equal(first.status, 0, first.output);
     const sent = await OutboundMessage.find({ event: 'service.due' }).lean();
     assert.ok(sent.length > 0);
     assert.ok(sent.every((m) => m.status !== 'queued' && m.status !== 'sending'), 'the job waited for the sends before it ended');
-    assert.equal(runJob().status, 0);
+    assert.equal((await remind()).status, 0);
     assert.equal(await OutboundMessage.countDocuments({ event: 'service.due' }), sent.length, 'not twice');
   });
 });

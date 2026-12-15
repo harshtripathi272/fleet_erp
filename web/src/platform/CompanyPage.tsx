@@ -5,7 +5,9 @@ import {
   appAddress, call, download, LIMIT_WORDS, LOCK_WORDS, may, openCompany, PURPOSE, STANDING, when,
   type Banner, type Company, type Developer, type LimitKey, type LockKey, type Purpose, type Standing,
 } from "./api";
+import { CompanySettings, type Bundle } from "./CompanySettings";
 import { PlatformTable, useTabInView } from "./Table";
+import { useLeave, useUnsaved } from "./unsaved";
 
 /**
  * One company on the platform, all of it: its standing, plan and limits, which areas it may use and which parts of
@@ -13,9 +15,9 @@ import { PlatformTable, useTabInView } from "./Table";
  * records and activity, jobs, and its database. What a developer can change follows their platform role.
  */
 
-type Tab = "overview" | "access" | "settings" | "people" | "roles" | "connections" | "records" | "jobs" | "database";
+type Tab = "overview" | "onboarding" | "access" | "settings" | "people" | "roles" | "connections" | "records" | "jobs" | "database";
 const TABS: [Tab, string][] = [
-  ["overview", "Overview"], ["access", "Plan and access"], ["settings", "Settings"], ["people", "People"], ["roles", "Roles"],
+  ["overview", "Overview"], ["onboarding", "Getting started"], ["access", "Plan and access"], ["settings", "Settings"], ["people", "People"], ["roles", "Roles"],
   ["connections", "Connections"], ["records", "Records and activity"], ["jobs", "Jobs"], ["database", "Database"],
 ];
 
@@ -31,14 +33,15 @@ const standingTone = (s: Standing) => (s === "active" ? "ok" : s === "read-only"
 
 export function CompanyPage({ id, developer, onBack }: { id: string; developer: Developer; onBack: () => void }) {
   const [tab, setTab] = useState<Tab>("overview");
+  const leave = useLeave();
   const tabs = useTabInView(tab);
   const company = useQuery({ queryKey: ["tenant", id], queryFn: () => call<Company>(`/tenants/${id}`) });
   if (company.isLoading) return <p className="muted">Loading…</p>;
-  if (!company.data) return <><Button onClick={onBack}>All companies</Button><Problem error={company.error} /></>;
+  if (!company.data) return <><Button onClick={() => leave(onBack)}>All companies</Button><Problem error={company.error} /></>;
   const c = company.data;
   return (
     <>
-      <div className="platform-crumbs"><Button size="sm" tone="quiet" onClick={onBack}>All companies</Button></div>
+      <div className="platform-crumbs"><Button size="sm" tone="quiet" onClick={() => leave(onBack)}>All companies</Button></div>
       <h1>{c.name}</h1>
       <p className="platform-subline">
         <span className="mono">{c.slug}</span> · <Status tone={standingTone(c.status)}>{STANDING[c.status]}</Status> · {PURPOSE[c.settings.copyPurpose]}
@@ -46,12 +49,13 @@ export function CompanyPage({ id, developer, onBack }: { id: string; developer: 
       </p>
       <nav ref={tabs} className="platform-tabs" aria-label="Company sections">
         {TABS.map(([key, label]) => (
-          <button key={key} type="button" className={tab === key ? "is-on" : ""} aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}>{label}</button>
+          <button key={key} type="button" className={tab === key ? "is-on" : ""} aria-current={tab === key ? "page" : undefined} onClick={() => tab !== key && leave(() => setTab(key))}>{label}</button>
         ))}
       </nav>
-      {tab === "overview" && <Overview c={c} dev={developer} />}
+      {tab === "overview" && <Overview c={c} dev={developer} onTab={(t) => setTab(t)} />}
+      {tab === "onboarding" && <Onboarding c={c} dev={developer} />}
       {tab === "access" && <Access c={c} dev={developer} />}
-      {tab === "settings" && <Settings c={c} dev={developer} />}
+      {tab === "settings" && <CompanySettings c={c} dev={developer} />}
       {tab === "people" && <People c={c} dev={developer} />}
       {tab === "roles" && <Roles c={c} dev={developer} />}
       {tab === "connections" && <Connections c={c} dev={developer} />}
@@ -69,7 +73,7 @@ function useRefresh(c: Company) {
 
 /* Overview */
 
-function Overview({ c, dev }: { c: Company; dev: Developer }) {
+function Overview({ c, dev, onTab }: { c: Company; dev: Developer; onTab: (t: Tab) => void }) {
   const refresh = useRefresh(c);
   const [logins, setLogins] = useState<{ role: string; login: string; password: string }[] | null>(null);
   const [asking, setAsking] = useState(false);
@@ -84,6 +88,18 @@ function Overview({ c, dev }: { c: Company; dev: Developer }) {
       </div>
       <Problem error={open.error ?? reset.error} />
       {open.isSuccess && <Note>Opened in a new tab as the Owner. The company's log records it.</Note>}
+      {c.attention.length > 0 && (
+        <SettingsSection title="Needs attention" description="Worked out from its records each time the page opens.">
+          {c.attention.map((a) => (
+            <SettingRow key={a.key} title={a.text}>
+              {a.key === "trial-ending" || a.key === "trial-ended" || a.key === "nobody-signed-in" || a.key === "no-trips" ? <Button size="sm" onClick={() => onTab("onboarding")}>Getting started</Button>
+                : a.key === "over-limit" ? <Button size="sm" onClick={() => onTab("access")}>Plan and access</Button>
+                : a.key === "failed-messages" ? <Button size="sm" onClick={() => onTab("connections")}>Connections</Button>
+                : a.key === "did-not-start" ? <span className="signin-error">{c.lastStartError}</span> : null}
+            </SettingRow>
+          ))}
+        </SettingsSection>
+      )}
       <SettingsSection title="The company">
         <SettingRow title="Address people open">{<span className="mono">{appAddress(c.slug)}</span>}</SettingRow>
         <SettingRow title="Name in its own settings">{c.companyName ?? "—"}</SettingRow>
@@ -121,6 +137,75 @@ function Overview({ c, dev }: { c: Company; dev: Developer }) {
   );
 }
 
+/* Getting started */
+
+interface Step { key: string; label: string; why: string; required: boolean; count: number; min: number; done: boolean }
+interface OnboardingView {
+  steps: Step[]; done: number; total: number; firstTripAt: string | null; lastActivityAt: string | null;
+  month: { from: string; trips: number; activePeople: number; files: number; filesTotal: number; fileMb: number; messages: number; messagesFailed: number };
+}
+
+function Onboarding({ c, dev }: { c: Company; dev: Developer }) {
+  const refresh = useRefresh(c);
+  const qc = useQueryClient();
+  const data = useQuery({ queryKey: ["tenant-onboarding", c.id], queryFn: () => call<OnboardingView>(`/tenants/${c.id}/onboarding`) });
+  const [days, setDays] = useState(14);
+  const [asking, setAsking] = useState(false);
+  const done = () => { refresh(); void qc.invalidateQueries({ queryKey: ["tenant-onboarding", c.id] }); };
+  const extend = useMutation({ mutationFn: () => call(`/tenants/${c.id}/trial`, { method: "POST", body: { days } }), onSuccess: done });
+  const live = useMutation({ mutationFn: () => call(`/tenants/${c.id}/make-live`, { method: "POST" }), onSuccess: () => { setAsking(false); done(); } });
+  const admin = may(dev, "admin");
+  const trial = c.settings.copyPurpose === "trial";
+  if (data.isLoading) return <p className="muted">Loading…</p>;
+  const o = data.data;
+  const monthName = o ? new Date(o.month.from).toLocaleDateString("en-GB", { month: "long", year: "numeric" }) : "";
+  return (
+    <div className="platform-page">
+      <Problem error={data.error ?? extend.error ?? live.error} />
+      {extend.isSuccess && <Note>The trial now ends on {c.settings.trialEnds}.</Note>}
+      {(trial || c.settings.copyPurpose === "demo") && (
+        <SettingsSection title={trial ? "Trial" : "Demonstration"} description={`${trial ? `${c.settings.trialEnds ? `Ends on ${c.settings.trialEnds}.` : "No end date."} Extending it moves the end on from today, or from its end if that is later; a trial past its end opens again.` : "Made-up data for showing the app. Making it live keeps its records."}${admin ? "" : " Only a platform admin or owner can extend a trial or make a company live."}`}>
+          {trial && (
+            <SettingRow title="Extend the trial" htmlFor="trial-days">
+              <span className="platform-inline-control">
+                <select id="trial-days" className="input" value={days} disabled={!admin} onChange={(e) => setDays(Number(e.target.value))}>
+                  {[7, 14, 30, 60, 90].map((d) => <option key={d} value={d}>{d} days</option>)}
+                </select>
+                <Button busy={extend.isPending} disabled={!admin} onClick={() => extend.mutate()}>Extend</Button>
+              </span>
+            </SettingRow>
+          )}
+          <SettingRow title="Make it live" description="It becomes a company running on the app: no end date, no simulated driver phone. Nothing is deleted.">
+            <Button tone="primary" disabled={!admin} onClick={() => setAsking(true)}>Make it live</Button>
+          </SettingRow>
+        </SettingsSection>
+      )}
+      {o && (
+        <>
+          <SettingsSection title={`Set-up: ${o.done} of ${o.total} done`} description="Worked out from its records: what it has filled in and added so far.">
+            {o.steps.map((s) => (
+              <SettingRow key={s.key} title={s.label} description={s.why}>
+                {s.done ? <Status tone="ok">{s.count > 1 ? `Done, ${s.count}` : "Done"}</Status> : <Status tone={s.required ? "wait" : "mute"}>{s.count ? `${s.count} of ${s.min}` : s.required ? "Not yet" : "Not yet (optional)"}</Status>}
+              </SettingRow>
+            ))}
+            {o.firstTripAt && <SettingRow title="Date of the first trip">{when(o.firstTripAt)}</SettingRow>}
+            <SettingRow title="Last activity">{when(o.lastActivityAt)}</SettingRow>
+          </SettingsSection>
+          <SettingsSection title={`Use in ${monthName}`} description="From the first of the month. Also what pricing will go by later.">
+            <SettingRow title="Trips">{o.month.trips}</SettingRow>
+            <SettingRow title="People who signed in">{o.month.activePeople}</SettingRow>
+            <SettingRow title="Files uploaded" description={`${o.month.filesTotal} kept in all, ${o.month.fileMb} MB.`}>{o.month.files}</SettingRow>
+            <SettingRow title="Messages sent" description={o.month.messagesFailed ? `${o.month.messagesFailed} failed in the last seven days.` : undefined}>{o.month.messages}</SettingRow>
+          </SettingsSection>
+        </>
+      )}
+      <Modal open={asking} title={`Make ${c.name} live?`} onClose={() => setAsking(false)} footer={<><Button onClick={() => setAsking(false)}>Cancel</Button><Button tone="primary" busy={live.isPending} onClick={() => live.mutate()}>Make it live</Button></>}>
+        <p>{c.name} stops being a {trial ? "trial" : "demonstration"}: it has no end date, and the simulated driver phone is switched off. Its records and people stay as they are.</p>
+      </Modal>
+    </div>
+  );
+}
+
 /* Plan and access */
 
 interface AccessForm {
@@ -136,11 +221,10 @@ const formOf = (c: Company, areaKeys: string[]): AccessForm => ({
   bannerText: c.banner?.text ?? "", bannerTone: c.banner?.tone ?? "info",
 });
 
-interface AreaRow { key: string; name: string; state: string; always: boolean; allowed: boolean; on: boolean }
 
 function Access({ c, dev }: { c: Company; dev: Developer }) {
   const refresh = useRefresh(c);
-  const settings = useQuery({ queryKey: ["tenant-settings", c.id], queryFn: () => call<{ company: Plain | null; finance: Plain | null; areas: AreaRow[] }>(`/tenants/${c.id}/settings`) });
+  const settings = useQuery({ queryKey: ["tenant-settings", c.id], queryFn: () => call<Bundle>(`/tenants/${c.id}/settings`) });
   const areas = (settings.data?.areas ?? []).filter((a) => !a.always && a.state !== "not-built");
   const initial = useMemo(() => formOf(c, areas.map((a) => a.key)), [c, areas.length]);
   const [f, setF] = useState(initial);
@@ -148,6 +232,7 @@ function Access({ c, dev }: { c: Company; dev: Developer }) {
   const set = <K extends keyof AccessForm>(k: K, v: AccessForm[K]) => setF((x) => ({ ...x, [k]: v }));
   const readOnly = !may(dev, "admin");
   const dirty = JSON.stringify(f) !== JSON.stringify(initial);
+  useUnsaved(dirty && !readOnly, `Your changes to ${c.name}'s plan and access aren't saved.`);
   const save = useMutation({
     mutationFn: () => call(`/tenants/${c.id}`, {
       method: "PATCH",
@@ -223,123 +308,6 @@ function Access({ c, dev }: { c: Company; dev: Developer }) {
       </SettingsSection>
       <Problem error={save.error} />
       <SaveBar dirty={dirty && !readOnly} busy={save.isPending} onSave={() => save.mutate()} onDiscard={() => setF(initial)} />
-    </div>
-  );
-}
-
-/* Settings */
-
-const SECTIONS: { key: string; title: string; description: string; fields: string[] }[] = [
-  { key: "details", title: "Details", description: "Legal and trading name, registration, tax number, address and contacts.", fields: ["legalName", "tradingName", "registrationNumber", "taxId", "address", "phone", "email", "website", "allowSelfRegistration"] },
-  { key: "regional", title: "Regional", description: "Country, currency, time zone, dates, numbers and units.", fields: ["countryId", "baseCurrencyId", "timezone", "dateFormat", "fiscalYearStartMonth", "regional"] },
-  { key: "brand", title: "Brand", description: "Product name, colours, sender name, signature and the watermark on documents.", fields: ["brand", "watermark"] },
-  { key: "operations", title: "Operations", description: "Cargo kinds, write-offs, speeds, density limits, settlement period.", fields: ["operations"] },
-  { key: "maintenance", title: "Maintenance", description: "Whether a work order stops a truck, and when a service is due soon.", fields: ["maintenance"] },
-  { key: "freight", title: "Freight", description: "Consignments, revenue and profit settings.", fields: ["freight"] },
-  { key: "workspace", title: "Desks, stages and words", description: "What each desk sees, which optional stages are off, and the company's own words.", fields: ["vocabulary", "stages", "desks"] },
-  { key: "rates", title: "Exchange rate feed", description: "Where rates come from and when they are fetched.", fields: ["rateFeed"] },
-];
-const pick = (o: Plain | null, keys: string[]) => Object.fromEntries(keys.map((k) => [k, o?.[k] ?? null]));
-
-function JsonBlock({ value, disabled, busy, onSave, error }: { value: unknown; disabled: boolean; busy: boolean; onSave: (v: Plain) => void; error: unknown }) {
-  const text = JSON.stringify(value, null, 2);
-  const [draft, setDraft] = useState(text);
-  useEffect(() => setDraft(text), [text]);
-  let parsed: Plain | null = null;
-  let problem = "";
-  try { parsed = JSON.parse(draft) as Plain; } catch (e) { problem = (e as Error).message; }
-  return (
-    <div className="platform-json">
-      <textarea aria-label="Settings as JSON" className="mono" rows={Math.min(24, Math.max(6, draft.split("\n").length + 1))} value={draft} onChange={(e) => setDraft(e.target.value)} disabled={disabled} spellCheck={false} />
-      {problem && <p className="signin-error">Not valid JSON: {problem}</p>}
-      <Problem error={error} />
-      {!disabled && draft !== text && (
-        <div className="platform-actions"><Button tone="quiet" onClick={() => setDraft(text)}>Discard</Button><Button tone="primary" busy={busy} disabled={!parsed} onClick={() => parsed && onSave(parsed)}>Save</Button></div>
-      )}
-    </div>
-  );
-}
-
-function Settings({ c, dev }: { c: Company; dev: Developer }) {
-  const qc = useQueryClient();
-  const key = ["tenant-settings", c.id];
-  const settings = useQuery({ queryKey: key, queryFn: () => call<{ company: Plain | null; finance: Plain | null; areas: AreaRow[] }>(`/tenants/${c.id}/settings`) });
-  const [open, setOpen] = useState<string>("areas");
-  const sections = useTabInView(open);
-  const [saved, setSaved] = useState("");
-  const saveCompany = useMutation({ mutationFn: (body: Plain) => call(`/tenants/${c.id}/settings/company`, { method: "PUT", body: { ...body, version: settings.data?.company?.version } }), onSuccess: () => { setSaved(open); void qc.invalidateQueries({ queryKey: key }); } });
-  const saveFinance = useMutation({ mutationFn: (body: Plain) => call(`/tenants/${c.id}/settings/finance`, { method: "PUT", body }), onSuccess: () => { setSaved("finance"); void qc.invalidateQueries({ queryKey: key }); } });
-  const others = useQuery({ queryKey: ["tenants"], queryFn: () => call<Company[]>("/tenants") });
-  const [from, setFrom] = useState("");
-  const PARTS: [string, string][] = [["regional", "Regional"], ["brand", "Brand"], ["areas", "Areas"], ["workflow", "Operations, maintenance, freight, desks"], ["masters", "Lists, fields, layouts, custom masters"], ["roles", "Roles"], ["rules", "Connection rules and self sign-up"]];
-  const [parts, setParts] = useState<string[]>(PARTS.map(([k]) => k));
-  const copy = useMutation({ mutationFn: () => call<{ step: string; outcome: string; detail?: string }[]>(`/tenants/${c.id}/copy`, { method: "POST", body: { from, parts } }), onSuccess: () => void qc.invalidateQueries({ queryKey: key }) });
-  const exporting = useMutation({ mutationFn: (kind: "configuration" | "records") => download(`/tenants/${c.id}/export/${kind}`, `${c.slug}-${kind}.json`) });
-  const readOnly = !may(dev, "admin");
-  if (settings.isLoading) return <p className="muted">Loading…</p>;
-  const company = settings.data?.company ?? null;
-  const areas = settings.data?.areas ?? [];
-  const toggleArea = (key: string, on: boolean) => {
-    const current = (company?.modules as string[] | undefined) ?? areas.filter((a) => a.on && !a.always).map((a) => a.key);
-    saveCompany.mutate({ modules: on ? [...new Set([...current, key])] : current.filter((k) => k !== key) });
-  };
-  return (
-    <div className="platform-page">
-      <p className="muted platform-lead">Every setting of the company, as its own screens keep it. The platform's locks and limits don't apply here.</p>
-      <Problem error={settings.error} />
-      <div className="platform-sections">
-        <nav ref={sections} aria-label="Settings sections">
-          {[["areas", "Areas switched on"], ...SECTIONS.map((s) => [s.key, s.title]), ["finance", "Money and billing"], ["copy", "Copy from another company"], ["export", "Download"]].map(([k, label]) => (
-            <button key={k} type="button" className={open === k ? "is-on" : ""} onClick={() => { setOpen(k!); setSaved(""); }}>{label}</button>
-          ))}
-        </nav>
-        <div>
-          {saved === open && <Note>Saved.</Note>}
-          {open === "areas" && (
-            <SettingsSection title="Areas switched on" description="What the company has on now. An area the platform doesn't allow stays off.">
-              {areas.map((a) => (
-                <SettingRow key={a.key} title={a.name} description={a.always ? "Always on." : a.state === "not-built" ? "Not built yet." : !a.allowed ? "Not allowed by its plan." : undefined}>
-                  <Switch label={a.name} checked={a.on} disabled={readOnly || a.always || a.state === "not-built" || !a.allowed || saveCompany.isPending} onChange={(on) => toggleArea(a.key, on)} />
-                </SettingRow>
-              ))}
-              <Problem error={saveCompany.error} />
-            </SettingsSection>
-          )}
-          {SECTIONS.filter((s) => s.key === open).map((s) => (
-            <SettingsSection key={s.key} title={s.title} description={s.description}>
-              {!company ? <Empty title="The company hasn't saved its details yet" /> : <JsonBlock value={pick(company, s.fields)} disabled={readOnly} busy={saveCompany.isPending} error={saveCompany.error} onSave={(v) => saveCompany.mutate(v)} />}
-            </SettingsSection>
-          ))}
-          {open === "finance" && (
-            <SettingsSection title="Money and billing" description="Tax, when bills are made, payment terms, revaluation and ageing.">
-              <JsonBlock value={settings.data?.finance} disabled={readOnly} busy={saveFinance.isPending} error={saveFinance.error} onSave={(v) => saveFinance.mutate(v)} />
-            </SettingsSection>
-          )}
-          {open === "copy" && (
-            <SettingsSection title="Copy from another company" description="Sets this company up like another: a trial like a company that works the same way, or a template you keep. Its name, details, people, connections and records stay its own.">
-              <SettingRow title="Copy from" htmlFor="copy-from">
-                <select id="copy-from" value={from} onChange={(e) => setFrom(e.target.value)} disabled={readOnly}>
-                  <option value="">Choose a company</option>
-                  {(others.data ?? []).filter((o) => o.id !== c.id).map((o) => <option key={o.id} value={o.id}>{o.name} ({o.slug})</option>)}
-                </select>
-              </SettingRow>
-              {PARTS.map(([k, label]) => (
-                <SettingRow key={k} title={label}><Switch label={label} checked={parts.includes(k)} disabled={readOnly} onChange={(on) => setParts(on ? [...parts, k] : parts.filter((p) => p !== k))} /></SettingRow>
-              ))}
-              <SettingRow title=""><Button tone="primary" disabled={readOnly || !from || !parts.length} busy={copy.isPending} onClick={() => copy.mutate()}>Copy the set-up</Button></SettingRow>
-              <Problem error={copy.error} />
-              {copy.data && <Note>Copied: {copy.data.filter((r) => r.outcome !== "unchanged" && r.outcome !== "skipped").map((r) => `${r.step} ${r.outcome}`).join(", ") || "nothing was different"}.</Note>}
-            </SettingsSection>
-          )}
-          {open === "export" && (
-            <SettingsSection title="Download" description="Files to keep, or to set up another server.">
-              <SettingRow title="Set-up" description="A company file: settings, areas, desks, roles, lists, layouts and connections without their secrets."><Button disabled={readOnly} busy={exporting.isPending && exporting.variables === "configuration"} onClick={() => exporting.mutate("configuration")}>Download</Button></SettingRow>
-              <SettingRow title="Records" description="Every record of the company: masters, trips, money. Not its people, sign-ins, log or messages."><Button disabled={readOnly} busy={exporting.isPending && exporting.variables === "records"} onClick={() => exporting.mutate("records")}>Download</Button></SettingRow>
-              <Problem error={exporting.error} />
-            </SettingsSection>
-          )}
-        </div>
-      </div>
     </div>
   );
 }

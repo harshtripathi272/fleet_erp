@@ -22,8 +22,20 @@ export const round = (value: number, digits = 2) => {
  */
 const INDEXED_FROM = 64;
 const ID_INDEX = new WeakMap<object, { size: number; map: Map<string, unknown> }>();
+/**
+ * Records no longer in use (a sold truck, a driver who left), kept beside the list the pickers show. An old trip or
+ * statement still finds its truck and driver by id; nothing offers them for new work (#323).
+ */
+const RETIRED = new WeakMap<object, Map<string, unknown>>();
+export function withRetired<T extends { id: string }>(list: T[], retired: T[]): T[] {
+  if (retired.length) RETIRED.set(list, new Map(retired.map((item) => [item.id, item])));
+  return list;
+}
 export function byId<T extends { id: string }>(list: T[], id?: string): T | undefined {
   if (!id) return undefined;
+  return inUse(list, id) ?? (RETIRED.get(list)?.get(id) as T | undefined);
+}
+function inUse<T extends { id: string }>(list: T[], id: string): T | undefined {
   if (list.length < INDEXED_FROM) return list.find((item) => item.id === id);
   let index = ID_INDEX.get(list);
   if (index?.size !== list.length) {

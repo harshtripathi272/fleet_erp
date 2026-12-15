@@ -14,6 +14,7 @@ const DEFAULTS: PlatformSettingsView = {
   banner: null,
   newCompany: { trialDays: 30, copyPurpose: 'trial' },
   trialEndAction: 'read-only',
+  attention: { trialEndingDays: 7, signInWithinDays: 2, firstTripWithinDays: 7, quietDays: 14 },
 };
 
 const TTL_MS = 10_000;
@@ -29,6 +30,7 @@ export async function platformSettings(): Promise<PlatformSettingsView> {
     ...(record ?? {}),
     maintenance: { ...DEFAULTS.maintenance, ...(record?.maintenance ?? {}) },
     newCompany: { ...DEFAULTS.newCompany, ...(record?.newCompany ?? {}) },
+    attention: { ...DEFAULTS.attention, ...Object.fromEntries(Object.entries(record?.attention ?? {}).filter(([, v]) => typeof v === 'number')) },
   };
   delete (value as Partial<PlatformSettingsRecord>)._id;
   cached = { at: Date.now(), value };
@@ -45,6 +47,7 @@ export async function savePlatformSettings(changes: Partial<PlatformSettingsView
     ...changes,
     maintenance: { ...current.maintenance, ...(changes.maintenance ?? {}) },
     newCompany: changes.newCompany ? { ...current.newCompany, ...changes.newCompany } : current.newCompany,
+    attention: { ...current.attention, ...(changes.attention ?? {}) },
     updatedBy: by,
   };
   await PlatformSettings().updateOne({ _id: 'platform' }, { $set: next }, { upsert: true });

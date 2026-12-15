@@ -128,8 +128,33 @@ export const CARRIER = 'fleet_update' satisfies WaTemplateName;
 /** A message's template and the values for its body, in order: what a post to WhatsApp carries. */
 export interface WaUse { template: WaTemplateName; values: string[] }
 
-/** Template variables may not hold line breaks, tabs or long runs of spaces (Meta's rule). */
-export const asVariable = (text: string) => text.replace(/\s*\n+\s*/g, ' · ').replace(/\t/g, ' ').replace(/ {4,}/g, '   ').trim().slice(0, 1024);
+/** The most a template variable may hold. */
+export const VARIABLE_LIMIT = 1024;
+
+/** Shortens text to `limit` characters at a word boundary, ending with "…", never mid-word. */
+export function shorten(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit - 1);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > limit * 0.6 ? cut.slice(0, space) : cut).replace(/[\s·,;:]+$/, '')}…`;
+}
+
+/**
+ * Template variables may not hold line breaks, tabs or long runs of spaces (Meta's rule). Lines are joined with
+ * " · " (a list still reads as a list), and anything too long is shortened at a word with "…" (#362).
+ */
+export const asVariable = (text: string) => shorten(text.replace(/\s*\n+\s*/g, ' · ').replace(/\t/g, ' ').replace(/ {4,}/g, '   ').trim(), VARIABLE_LIMIT);
+
+/**
+ * The text that goes in the carrier template (#362): the message itself when it fits, else as much as fits with a
+ * link to read the rest in the app, so nobody gets a message that just stops.
+ */
+export function carrierText(text: string, link?: string): string {
+  const flat = text.replace(/\s*\n+\s*/g, ' · ').replace(/\t/g, ' ').replace(/ {4,}/g, '   ').trim();
+  if (flat.length <= VARIABLE_LIMIT) return flat;
+  const more = link ? ` Read it all: ${link}` : ' Open the app to read it all.';
+  return `${shorten(flat, VARIABLE_LIMIT - more.length)}${more}`;
+}
 
 /** The text with its values in, as the person will read it. */
 export function fill(text: string, values: readonly string[]) {

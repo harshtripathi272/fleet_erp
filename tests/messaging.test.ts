@@ -212,7 +212,9 @@ describe('dispatching', () => {
     const sms = out.find((m) => m.channel === 'sms' && m.toName === 'Joseph Mwansa')!;
     assert.equal(sms.status, 'sent');
     assert.equal(sms.providerRef, 't-1');
-    assert.deepEqual(smsSent[0], { to: '+260971234567', text: 'Trip T2 has left. ', secret: 'sms-key-123' });
+    // {{link}} is the company's app when the event gives no deeper link.
+    assert.match(smsSent[0]!.text, /^Trip T2 has left\. https?:\/\/\S+$/);
+    assert.deepEqual({ ...smsSent[0], text: undefined }, { to: '+260971234567', text: undefined, secret: 'sms-key-123' });
   });
 
   test('a simulated SMS provider records the message as Simulated', async () => {

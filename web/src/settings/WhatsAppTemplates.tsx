@@ -29,6 +29,12 @@ const STATUS: Record<TemplateStatus, { label: string; tone: "ok" | "wait" | "bad
   paused: { label: "Paused by Meta", tone: "bad" },
   disabled: { label: "Disabled by Meta", tone: "bad" },
 };
+/** Meta's category in words: it decides the charge and the approval rules, so it is shown as it is (#315). */
+const categoryName = (c: string) => (c ? c.charAt(0).toUpperCase() + c.slice(1).toLowerCase() : "");
+/** "en" → English, "pt_BR" → Portuguese (Brazil). */
+function languageName(code: string) {
+  try { return new Intl.DisplayNames(["en"], { type: "language" }).of(code.replace("_", "-")) ?? code; } catch { return code; }
+}
 const AUDIENCE: Record<string, string> = { driver: "To the driver", customer: "To the customer", approver: "To the approver", finance: "To Finance", anyone: "To anyone" };
 
 export default function WhatsAppTemplates({ onBack }: { onBack: () => void }) {
@@ -42,6 +48,8 @@ export default function WhatsAppTemplates({ onBack }: { onBack: () => void }) {
     onSuccess: (r) => { keep(r); const refused = r.results.filter((x) => !x.ok); toast(refused.length ? `${r.results.length - refused.length} sent to Meta; ${refused.length} not: ${refused[0]!.message}` : `${r.results.length} sent to Meta for approval`, refused.length ? "error" : "ok"); },
     onError: (e: Error) => toast(e.message, "error"),
   });
+  // A download that fails says so (#311).
+  const download = (path: string, name: string) => { downloadPdf(path, name).catch((e: Error) => toast(`The download did not work: ${e.message}`, "error")); };
   const refresh = useMutation({
     mutationFn: () => api<Listing & { refreshed: number }>("/whatsapp-templates/refresh", { method: "POST" }),
     onSuccess: (r) => { keep(r); toast(r.refreshed ? `Read ${r.refreshed} from Meta` : "Nothing to read yet"); },
@@ -61,8 +69,8 @@ export default function WhatsAppTemplates({ onBack }: { onBack: () => void }) {
         <div className="wa-actions">
           {data?.connection?.canSubmit && writable && <Button tone="primary" busy={submit.isPending} onClick={() => submit.mutate(undefined)}>Submit all to Meta</Button>}
           {data?.connection?.canSubmit && <Button busy={refresh.isPending} onClick={() => refresh.mutate()}>Check with Meta</Button>}
-          <Button onClick={() => void downloadPdf("/whatsapp-templates/export.md", "whatsapp-templates.md")}>Download as a document</Button>
-          <Button tone="quiet" onClick={() => void downloadPdf("/whatsapp-templates/export.json", "whatsapp-templates.json")}>Download as JSON</Button>
+          <Button onClick={() => download("/whatsapp-templates/export.md", "whatsapp-templates.md")}>Download as a document</Button>
+          <Button tone="quiet" onClick={() => download("/whatsapp-templates/export.json", "whatsapp-templates.json")}>Download as JSON</Button>
         </div>
       </header>
       {listing.isLoading && <p className="muted">Loading…</p>}
@@ -80,7 +88,7 @@ export default function WhatsAppTemplates({ onBack }: { onBack: () => void }) {
             <header>
               <div>
                 <code>{t.name}</code>
-                <span className="muted"> · {AUDIENCE[t.audience] ?? t.audience} · Utility · English</span>
+                <span className="muted"> · {AUDIENCE[t.audience] ?? t.audience} · {categoryName(t.category)} · {languageName(t.language)}</span>
               </div>
               <Status tone={STATUS[t.status].tone}>{STATUS[t.status].label}</Status>
             </header>
@@ -91,7 +99,7 @@ export default function WhatsAppTemplates({ onBack }: { onBack: () => void }) {
               {t.footer && <small>{t.footer}</small>}
               {t.buttons.length > 0 && <div className="wa-buttons">{t.buttons.map((b) => <span key={b}>{b}</span>)}</div>}
             </div>
-            {t.reason && <p className="connection-error">Meta's reason: {t.reason}</p>}
+            {t.reason && <p className="connection-error">{t.status === "not_submitted" ? t.reason : `Meta's reason: ${t.reason}`}</p>}
             {(t.checkedAt || (data?.connection?.canSubmit && writable && (t.status === "not_submitted" || t.status === "rejected"))) && (
               <footer>
                 {t.checkedAt && <span className="muted">Checked {stamp(t.checkedAt)}</span>}
