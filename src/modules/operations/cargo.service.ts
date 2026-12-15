@@ -23,7 +23,7 @@ import { attachable } from '../files/files.service.js';
 import { customValues, stepCustom } from './placements.js';
 import { operationsSettings } from './settings.js';
 
-const LABEL: Record<string, string> = { loading: 'loading invoice', delivery: 'delivery note', expense: 'receipt', fuel: 'fuel slip', other: 'message' };
+const LABEL: Record<string, string> = { loading: 'loading invoice', delivery: 'delivery note', pod: 'proof of delivery', weighbridge: 'weighbridge ticket', permit: 'permit', eway: 'e-way bill', expense: 'receipt', fuel: 'fuel slip', other: 'message' };
 
 export type CargoKind = 'volume' | 'weighed' | 'counted';
 
@@ -124,7 +124,7 @@ export async function sendDocument(input: DocumentInput, ctx: OpsContext) {
   });
   await save(doc);
   const id = String(doc._id);
-  const label = LABEL[input.kind]!;
+  const label = LABEL[input.kind] ?? 'paper';
   if (input.channel !== 'operations') await post(driverThread(driver._id), at, { from: 'me', text: input.note ?? '', attachment: file }, ctx);
   if (trip) await resolve(`${trip._id}-${input.kind}`, 'Sent');
   if (input.channel !== 'operations' && !input.holdReply) await acknowledgeDocument(driver._id, input.kind, reading, at, ctx);

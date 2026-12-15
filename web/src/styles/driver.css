@@ -302,6 +302,19 @@
   padding-left: 18px;
   color: var(--ink-2);
 }
+.drv-stuck {
+  border-color: var(--rust);
+  background: var(--rust-50);
+}
+.drv-stuck li {
+  margin-top: 6px;
+}
+.drv-stuck-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
 .drv-waiting {
   color: var(--brass);
   font-weight: 600;

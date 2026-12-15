@@ -47,17 +47,41 @@ export async function companyFields() {
   return resolved.map((f) => ({ id: String(f._id), entity: f.entity, placement: f.placement, askedOf: f.askedOf ?? 'office', printOn: f.printOn ?? [], key: f.key, label: f.label, type: f.type, required: Boolean(f.required), options: f.options, referenceMaster: f.referenceMaster, min: f.min, max: f.max, helpText: f.helpText, ...fileOptions(f) }));
 }
 
+/**
+ * The consignment the driver's questions are about: the first booked that is on the truck, not yet delivered, and
+ * still missing an answer to one of `keys` (#135); with none missing, the first booked on the truck. Asking and
+ * answering both use this, so an answer lands on the consignment the question was about, and once one load's
+ * answers are in, the next load is asked (#270).
+ */
+export function openConsignmentOf<T extends Plain>(consignments: T[], keys: string[] = []): T | undefined {
+  const onTruck = consignments
+    .filter((c) => ['loading', 'loaded', 'in_transit', 'delivering'].includes(String(c.status)))
+    .sort((a, b) => new Date((a.bookedAt as Date | undefined) ?? 0).getTime() - new Date((b.bookedAt as Date | undefined) ?? 0).getTime() || String(a._id).localeCompare(String(b._id)));
+  return onTruck.find((c) => keys.some((k) => ((c.custom ?? {}) as Plain)[k] === undefined)) ?? onTruck[0];
+}
+
+const driverFields = async () => FieldDefinition.find({ askedOf: 'driver', status: 'active', entity: { $in: ['trips', 'consignments'] } }).sort({ order: 1, key: 1 }).lean() as Promise<Plain[]>;
+
+/** The consignment the driver's answers go on, when the phone didn't name one (#270). */
+export async function answeredConsignment<T extends Plain>(consignments: T[], values: Plain) {
+  const about = new Set((await driverFields()).filter((d) => d.entity === 'consignments').map((d) => String(d.key)));
+  return openConsignmentOf(consignments, Object.keys(values).filter((k) => about.has(k)));
+}
+
 /** What the driver still has to answer on their trip and load. */
 export async function driverQuestions(trip: Plain, consignments: Plain[]) {
-  const defs = await FieldDefinition.find({ askedOf: 'driver', status: 'active', entity: { $in: ['trips', 'consignments'] } }).sort({ order: 1, key: 1 }).lean() as Plain[];
+  const defs = await driverFields();
   const resolved = await resolveOptions(defs) as Array<DynamicField & Plain>;
-  // The first consignment on the truck and not yet delivered (#135).
-  const open = consignments.find((c) => ['loading', 'loaded', 'in_transit', 'delivering'].includes(String(c.status)));
+  const open = openConsignmentOf(consignments, defs.filter((d) => d.entity === 'consignments').map((d) => String(d.key)));
   // A field about the load can be answered only once something is on the truck.
   return resolved.filter((f) => {
     const on = f.entity === 'trips' ? trip : open;
     return on && ((on.custom ?? {}) as Plain)[f.key] === undefined;
-  }).map((f) => ({ entity: f.entity, key: f.key, label: f.label, type: f.type, required: Boolean(f.required), options: f.options, min: f.min, max: f.max, helpText: f.helpText, ...fileOptions(f) }));
+  }).map((f) => ({
+    entity: f.entity, key: f.key, label: f.label, type: f.type, required: Boolean(f.required), options: f.options, min: f.min, max: f.max, helpText: f.helpText, ...fileOptions(f),
+    // Which consignment it is about, so the driver knows on a truck carrying several (#270).
+    ...(f.entity === 'consignments' && open ? { consignmentId: String(open._id), consignmentNumber: String(open.number ?? '') } : {}),
+  }));
 }
 
 /** The driver answers on their own trip or load; only what is asked of the driver. */

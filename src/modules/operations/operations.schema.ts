@@ -342,7 +342,11 @@ export type InboundInput = z.infer<typeof inboundSchema>;
 
 /** What a driver sends from the driver app: an uploaded file, a message, or both. */
 /** What a driver answers about their trip and load (#67). */
-export const driverFieldsSchema = z.strictObject({ values: z.record(z.string().regex(customKey), z.unknown()) });
+export const driverFieldsSchema = z.strictObject({
+  values: z.record(z.string().regex(customKey), z.unknown()),
+  /** The consignment the questions were about, as the phone showed them; else the trip's open consignment (#270). */
+  consignmentId: objectId.optional(),
+});
 export type DriverFieldsInput = z.infer<typeof driverFieldsSchema>;
 export const driverSendSchema = z.strictObject({
   kind: z.enum(DOC_KINDS),
