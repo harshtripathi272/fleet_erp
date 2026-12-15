@@ -37,6 +37,8 @@ export interface Access { create: boolean; update: boolean; sensitive: boolean }
 export interface PlanOptions {
   access: (master: string) => Access;
   baseCurrencyId?: string;
+  /** The company's own country, for a tax or identity number with none beside it. */
+  countryId?: string;
   separator?: string;
   /** Masters whose records come later (another file): a name not found among them is not a problem. */
   waits?: Set<string>;
@@ -274,7 +276,8 @@ export class RecordReader {
 interface Draft {
   sheet: PlanSheet;
   line: number;
-  texts: Map<string, { text: string; cell?: SheetValue; at?: string }>;
+  /** `soft`: worked out, for a field the record has nothing in yet. */
+  texts: Map<string, { text: string; cell?: SheetValue; at?: string; soft?: boolean }>;
   row: PlannedRow;
   /** For a record spread over several rows: which of its entries this row is. */
   lineAt?: number;
@@ -340,7 +343,8 @@ class Planner {
     for (const p of this.plans) { await this.work(p); await this.unique(p); await this.limit(p); }
     return {
       rows: this.plans.flatMap((p) => p.drafts.map((d) => d.row)),
-      records: [...[...this.names.added.values()].flatMap((m) => [...m.values()]), ...this.plans.flatMap((p) => p.records)],
+      // A make before its models, whichever a row named first.
+      records: [...inLoadOrder([...this.names.added.keys()]).flatMap((m) => [...this.names.added.get(m)!.values()]), ...this.plans.flatMap((p) => p.records)],
       names: [...this.names.added].map(([master, m]) => ({ master, label: getMaster(master)!.label, names: [...m.values()].map((r) => r.title) })),
     };
   }
@@ -362,11 +366,14 @@ class Planner {
         if (cell?.t === 's' && kind === 'date') (dates.get(path) ?? dates.set(path, []).get(path)!).push(text);
       }
       for (const [path, text] of Object.entries(input.fixed ?? {})) if (text.trim() && !texts.has(path)) texts.set(path, { text: text.trim() });
+      const more = p.shape?.complete?.((path) => texts.get(path)?.text, this.options);
+      for (const [path, text] of Object.entries(more?.hard ?? {})) if (text && !texts.has(path)) texts.set(path, { text });
+      for (const [path, text] of Object.entries(more?.soft ?? {})) if (text && !texts.has(path)) texts.set(path, { text, soft: true });
       const row: PlannedRow = { sheet: input.sheet, master: input.master, row: r.row, title: '', status: 'new', problems: [], changes: [], record: undefined as unknown as PlannedRecord };
       const draft: Draft = { sheet: input, line: r.row, texts, row };
       // A contract written once and left empty (or merged) on the rows under it: those rows are the same contract's.
       if (p.shape?.lines && above && !texts.get('code')) {
-        const header = [...texts.keys()].some((k) => !p.byPath.get(k)?.line && !(k in (input.fixed ?? {})));
+        const header = [...texts].some(([k, v]) => !v.soft && !p.byPath.get(k)?.line && !(k in (input.fixed ?? {})));
         if (!header) { const code = above.texts.get('code'); if (code) texts.set('code', code); else row.record = above.row.record; }
       }
       p.drafts.push(draft);
@@ -436,7 +443,8 @@ class Planner {
       const marks = [code && hasCode ? `code:${fold(code)}` : '', ...keys.map((k) => { const v = keyText(d, k); return v ? `${k.field}:${fold(v)}` : ''; }), existing ? `id:${idText(existing._id)}` : ''].filter(Boolean);
       const twin = marks.map((m) => taken.get(m)).find(Boolean);
       const nameTwin = !twin && !code && byTitle && title ? titles.get(fold(title)) : undefined;
-      if (twin && p.shape?.lines) { d.row.record = twin.row.record; twin.row.record.rows.push(d.row); continue; }
+      const group = p.shape?.lines ? twin ?? nameTwin : undefined;
+      if (group) { d.row.record = group.row.record; group.row.record.rows.push(d.row); continue; }
       if (twin || nameTwin) {
         const first = (twin ?? nameTwin)!;
         const by = code && first.texts.get('code') && fold(first.texts.get('code')!.text) === fold(code) ? ['code', `Code ${code}`] : keys.map((k) => (keyText(d, k) && fold(keyText(d, k)) === fold(keyText(first, k)) ? [k.path, `${p.byPath.get(k.path)!.label} ${textOf(d, k.path)}`] : null)).find(Boolean) ?? [titlePath, `"${title}"`];
@@ -616,6 +624,7 @@ class Planner {
       const values: RowData[] = [];
       for (const d of own) {
         const row: RowData = {};
+        for (const [path, t] of d.texts) if (t.soft && get(record.existing, path) !== undefined) d.texts.delete(path);
         for (const c of refsFirst) { const v = await this.value(p, d, c, row); if (v !== undefined) row[c.path] = v; }
         values.push(row);
       }
@@ -647,10 +656,18 @@ class Planner {
     const existing = record.existing;
     const row: RowData = Object.assign({}, ...[...values].reverse());
     const input: Plain = {};
+    // "baa-1002" found the truck BAA 1002: writing its plate another way isn't a change to it.
+    const found = (path: string, v: CellData | null) => {
+      const was = existing && get(existing, path);
+      if (typeof was !== 'string' || typeof v !== 'string') return false;
+      const key = shape?.keys?.find((k) => k.path === path)?.key;
+      if (key) return key(was) === key(v);
+      return (path === 'code' || (path === def.titleField && !row.code)) && fold(was) === fold(v);
+    };
     for (const c of p.columns) {
       if (c.path.startsWith('$') || c.line) continue;
       const v = row[c.path];
-      if (v === undefined || (v === null && !existing)) continue;
+      if (v === undefined || (v === null && !existing) || found(c.path, v)) continue;
       const parts = c.path.split('.');
       // A part of a detail (the licence's expiry) keeps the record's other parts.
       if (parts.length > 1 && parts[0] !== 'custom' && !(parts[0]! in input) && existing?.[parts[0]!]) input[parts[0]!] = comparable(existing[parts[0]!]);
@@ -659,7 +676,7 @@ class Planner {
     if (shape?.build && p.columns.some((c) => c.path.startsWith('$') && row[c.path] !== undefined)) {
       const before = existing ? await shape.read!(existing, this.tools(p, first)) : {};
       const given = Object.fromEntries(p.columns.filter((c) => c.path.startsWith('$')).map((c) => [c.path, row[c.path] === undefined ? before[c.path] : row[c.path]]));
-      Object.assign(input, await shape.build(given, existing, this.tools(p, first)));
+      Object.assign(input, await shape.build({ ...row, ...given }, existing, this.tools(p, first)));
     }
     if (shape?.lines) {
       const at = shape.lines.field;
@@ -745,13 +762,20 @@ class Planner {
     this.problem(p, own[0]!, exact?.path ?? blamed ?? under?.path ?? (at || undefined), bare);
   }
 
+  private series = new Map<string, boolean>();
+  /** Whether a numbering series gives this master its codes. */
+  private async numbered(master: string) {
+    if (!this.series.has(master)) this.series.set(master, Boolean(await getMaster('numbering-series')?.model.exists({ entity: master, status: 'active' })));
+    return this.series.get(master)!;
+  }
+
   private taken = new Map<string, Set<string>>();
   /** An empty code: the numbering series gives one when there is a series; else it is made from the name. */
   private async codeFor(p: SheetPlan, record: PlannedRecord, input: Plain): Promise<string | undefined> {
     const column = p.byPath.get('code');
     if (input.code) return undefined;
     if (!column?.made && !p.def.autoCode) return undefined;
-    if (p.def.autoCode && await getMaster('numbering-series')?.model.exists({ entity: p.def.key, status: 'active' })) return undefined;
+    if (p.def.autoCode && await this.numbered(p.def.key)) return undefined;
     return this.makeCode(p.def, record.title || String(input[p.def.titleField ?? 'name'] ?? p.def.singular), p.drafts.map((d) => d.texts.get('code')?.text));
   }
 
@@ -770,7 +794,7 @@ class Planner {
     for (const c of p.columns) {
       if (c.line || !provided.has(c.path) || same(was[c.path], now[c.path])) continue;
       own[0]!.row.changes.push({ column: c.label, from: this.reader.show(c, was[c.path]), to: this.reader.show(c, now[c.path]) });
-      if (c.path.startsWith('$')) for (const [field, path] of Object.entries(shape?.blame ?? {})) { if (path === c.path || Object.keys(shape!.blame!).length === 1) changed.add(field); } else changed.add(c.path.split('.')[0]!);
+      changed.add(c.path.startsWith('$') ? shape?.makes?.[c.path] ?? c.path : c.path.split('.')[0]!);
     }
     if (shape?.lines) {
       const old = (comparable(before[shape.lines.field]) ?? []) as Plain[];
@@ -926,17 +950,18 @@ export interface Outcome { record: PlannedRecord; done: 'added' | 'changed' | 'l
  */
 export async function carryOut(plan: Plan, options: { update: boolean; ctx: (master: string) => MasterService.ServiceContext; onDone?: (o: Outcome) => Promise<void> | void }): Promise<Outcome[]> {
   const ids = new Map<string, string>();
-  const failed = new Map<string, PlannedRecord>();
+  const failed = new Map<string, string>();
   const out: Outcome[] = [];
   const codes = new Map<string, Set<string>>();
   const swap = (v: unknown): unknown => (typeof v === 'string' ? ids.get(v) ?? v : Array.isArray(v) ? v.map(swap) : v && typeof v === 'object' && !(v instanceof Date) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swap(x)])) : v);
-  const needs = (v: unknown): PlannedRecord | undefined => { if (typeof v === 'string') return failed.get(v); if (v && typeof v === 'object') for (const x of Object.values(v)) { const f = needs(x); if (f) return f; } return undefined; };
+  const needs = (v: unknown): string | undefined => { if (typeof v === 'string') return failed.get(v); if (v && typeof v === 'object') for (const x of Object.values(v)) { const f = needs(x); if (f) return f; } return undefined; };
   const save = async (record: PlannedRecord) => {
     const def = getMaster(record.master)!;
     const finish = async (o: Outcome) => { out.push(o); await options.onDone?.(o); };
     if (record.existing && !options.update) return finish({ record, done: 'left' });
     const parent = needs(record.input);
-    if (parent) { failed.set(record.id, record); return finish({ record, done: 'failed', message: `${parent.title}, which this row needs, couldn't be added` }); }
+    const fail = (message: string) => { failed.set(record.id, record.rows.length ? `${record.title}, which this row needs, couldn't be added. See row ${record.rows[0]!.row} of ${record.rows[0]!.sheet}` : `${record.title}, which this row needs, couldn't be added: ${message}`); return finish({ record, done: 'failed', message }); };
+    if (parent) return fail(parent);
     try {
       const input = swap(record.input) as Plain;
       if (record.existing) {
@@ -952,10 +977,9 @@ export async function carryOut(plan: Plan, options: { update: boolean; ctx: (mas
       ids.set(record.id, record.savedId);
       return await finish({ record, done: 'added' });
     } catch (err) {
-      failed.set(record.id, record);
       const columns = await companyColumns(def);
       const list = problemsOf(err).map((x) => { const at = x.path.join('.'); const c = columns.find((y) => y.path === at) ?? columns.find((y) => at.startsWith(`${y.path}.`)); return `${c ? `${c.label}: ` : ''}${x.message.replace(/:?\s*\b[0-9a-f]{24}\b/g, '')}`; });
-      return finish({ record, done: 'failed', message: list.join('. ') });
+      return fail(list.join('. '));
     }
   };
   const ready = plan.records.filter((r) => r.input && !r.rows.some((x) => x.problems.length) && (!r.rows.length || r.rows.some((x) => x.status === 'new' || x.status === 'change')));

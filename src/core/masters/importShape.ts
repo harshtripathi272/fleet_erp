@@ -26,15 +26,26 @@ export interface ImportShape {
   columns?: ImportColumn[];
   /** Flat columns these stand in for. */
   hide?: string[];
+  /** Plainer names for columns whose own come out clumsy ("Address address line 2"); the own name still matches. */
+  names?: Record<string, string>;
+  /** Columns the app fills in when they are empty (see `complete`), so they aren't marked as required. */
+  made?: string[];
+  /** The record's field each "$" column is part of: { $to: 'stops' }. */
+  makes?: Record<string, string>;
   /** Which column to name when the app refuses a field the sheet doesn't have: { stops: '$to' }. */
   blame?: Record<string, string>;
+  /**
+   * Cells worked out from the row's others, before it is matched to a record. `soft` ones are only for a field that has
+   * no value yet (the company's own country for a tax number); the others count as written by the person.
+   */
+  complete?: (text: (path: string) => string | undefined, company: { countryId?: string; baseCurrencyId?: string }) => { soft?: Record<string, string | undefined>; hard?: Record<string, string | undefined> };
   /** Besides its code: what tells a record apart, so a row finds it again. `field` is where the app keeps it in that form. */
   keys?: { path: string; field: string; key?: (text: string) => string }[];
   /** Amounts with no currency written are in this column's currency, not the company's. */
   currencyFrom?: string;
   /** The "$" columns' values in a record, so it can be compared and written out. */
   read?: (record: Plain, tools: ShapeTools) => Promise<RowData> | RowData;
-  /** The fields the "$" columns make. `row` has every "$" column, with the record's own value where the cell was empty. */
+  /** The fields the "$" columns make. `row` has the whole row, and for an empty "$" cell the record's own value. */
   build?: (row: RowData, existing: Plain | undefined, tools: ShapeTools) => Promise<Plain>;
   /** Several rows with one code make one record; each row is one entry of this list field. */
   lines?: { field: string; /** What tells entries apart. */ key: (line: Plain) => string };

@@ -38,6 +38,8 @@ export interface ImportColumn {
   line?: boolean;
   /** The system can fill it in: an empty code is made from the name. */
   made?: boolean;
+  /** Other names the column has had; a sheet that uses one still loads. */
+  aliases?: string[];
 }
 
 /** Fields a spreadsheet can't sensibly hold, or that the system fills in. */
@@ -101,7 +103,11 @@ export function importColumns(def: MasterDefinition): ImportColumn[] {
   }
   const shape = shapeOf(def.key);
   const hidden = new Set(shape?.hide ?? []);
-  return [...out.filter((c) => !hidden.has(c.path)), ...(shape?.columns ?? [])];
+  return [...out.filter((c) => !hidden.has(c.path)), ...(shape?.columns ?? [])].map((c) => {
+    const named = shape?.names?.[c.path];
+    const own = shape?.columns?.includes(c);
+    return { ...c, ...(own && def.hints?.[c.path] ? { hint: def.hints[c.path] } : {}), ...(own && def.choiceLabels?.[c.path] ? { choiceNames: def.choiceLabels[c.path] } : {}), ...(named ? { label: named, aliases: [c.label] } : {}), ...(shape?.made?.includes(c.path) ? { required: false, made: true } : {}) };
+  });
 }
 
 /** Whether a code may be made from a name: any text will do for most, not for a country's or a currency's. */
@@ -154,7 +160,7 @@ export async function companyColumns(def: MasterDefinition): Promise<(ImportColu
         required: c.required || (Boolean(l?.required) && !c.made),
         ...(l?.hint ? { hint: l.hint } : {}),
         ...(retired.size && c.choices ? { choices: c.choices.filter((v) => !retired.has(v)) } : {}),
-        aliases: l?.label && l.label !== c.label ? [c.label] : [],
+        aliases: [...(c.aliases ?? []), ...(l?.label && l.label !== c.label ? [c.label] : [])],
         ...(named?.length ? { choiceNames: { ...(c.choiceNames ?? {}), ...Object.fromEntries(named.map((v) => [v.value, v.label!])) } } : {}),
       };
     });

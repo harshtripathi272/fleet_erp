@@ -10,6 +10,7 @@ import { AREA_KEYS } from '../company/areaList.js';
 import { Role } from '../roles/role.model.js';
 import { companyName, resetDemo } from '../setup/setup.service.js';
 import { User } from '../users/user.model.js';
+import companyData from './companyData.router.js';
 import * as Controls from './controls.service.js';
 import { COPY_PART_KEYS, copyConfiguration } from './copy.service.js';
 import * as Developers from './developers.service.js';
@@ -241,6 +242,9 @@ router.get('/tenants/:id/export/:kind', can('admin'), validate({ params: z.stric
   res.setHeader('Content-Disposition', `attachment; filename="${tenant.slug}-${req.params.kind}-${new Date().toISOString().slice(0, 10)}.json"`);
   res.json(body);
 });
+
+/** The company's spreadsheets: its workbook, uploads, loads and their history. */
+router.use('/tenants/:id/company-data', companyData);
 
 /* Jobs */
 
