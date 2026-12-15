@@ -34,6 +34,15 @@
 @media (max-width: 560px) {
   .outbox-filters { flex-direction: column; }
 }
+/* Each channel and what it sends through: a row that wraps instead of clipping on a phone. */
+.channel-list { list-style: none; margin: 0; padding: 0; }
+.channel-list li { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 4px 16px; padding: 10px 0; }
+.channel-list li + li { border-top: 1px solid var(--line); }
+.channel-name { font-weight: 500; }
+.channel-via { min-width: 0; overflow-wrap: anywhere; }
+/* A long connection name wraps inside its chip rather than running past the card. */
+.channel-via .status { white-space: normal; max-width: 100%; }
+@media (max-width: 560px) { .channel-list li { grid-template-columns: minmax(0, 1fr); } }
 .channel-why { display: block; margin-top: 4px; color: var(--ink-3); font-size: 13px; overflow-wrap: anywhere; }
 
 /* Masters → Connections (#59): one card per kind, its connections inside. */

@@ -129,6 +129,27 @@ describe('what is due', () => {
     assert.equal(list[0].health, 'overdue');
   });
 
+  test('a reminder that could not be sent is tried again on the next run, not lost for the cycle (#354)', async () => {
+    await setOdometer(100_000);
+    const { id } = ok(await plan(), 201);
+    await rowOf(id);
+    await setOdometer(109_500);
+    const { NotificationRule } = await import('../src/modules/messaging/models/messaging.model.js');
+    const realFind = NotificationRule.find.bind(NotificationRule);
+    (NotificationRule as unknown as { find: unknown }).find = () => ({ lean: () => Promise.reject(new Error('database unavailable')) });
+    try {
+      assert.equal(await remindDueServices(), 0, 'nothing went');
+    } finally {
+      (NotificationRule as unknown as { find: unknown }).find = realFind;
+    }
+    assert.equal(await remindDueServices(), 1, 'the next run sends it');
+    assert.equal(await remindDueServices(), 0);
+    await settleSends();
+    assert.equal((await OutboundMessage.find({ event: 'service.due' }).lean()).filter((m) => m.channel === 'email' && m.toName === 'Olivia Ops').length, 1);
+    const inbox = ok<any[]>(await as(ops).get('/messages', { thread: 'queue:work-orders' }));
+    assert.equal(inbox.filter((m) => /A service due · ALC 4821/.test(m.title)).length, 1, 'the office is told once');
+  });
+
   test('a finished service starts the next count; an open one stops the reminders', async () => {
     await setOdometer(100_000);
     const { id } = ok(await plan(), 201);

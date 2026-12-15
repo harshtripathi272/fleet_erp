@@ -78,23 +78,21 @@ export default function MessagingSettings({ onOpenConnections }: { onOpenConnect
       <section className="card">
         <div className="card-head"><h3>Channels</h3></div>
         <div className="card-body">
+          {channels.isError && <p className="connection-error">The channels could not be loaded: {(channels.error as Error).message}</p>}
           {channels.isLoading ? <p className="muted">Loading…</p> : (
-            <table className="table">
-              <thead><tr><th>Channel</th><th>Sends through</th></tr></thead>
-              <tbody>
-                {(channels.data ?? []).map((c) => (
-                  <tr key={c.channel}>
-                    <td>{c.label}</td>
-                    <td>
-                      {c.via === "connection" && <Status tone="ok">{c.connectionName}</Status>}
-                      {c.via === "connection" && c.provider && <span className="channel-why">{c.provider}</span>}
-                      {c.via === "server-settings" && <Status tone="ok">The server's e-mail settings</Status>}
-                      {c.via === "simulated" && <><Status tone="info">Simulated</Status> <span className="channel-why">{c.simulated}</span></>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+            <ul className="channel-list">
+              {(channels.data ?? []).map((c) => (
+                <li key={c.channel}>
+                  <span className="channel-name">{c.label}</span>
+                  <span className="channel-via">
+                    {c.via === "connection" && <Status tone="ok">{c.connectionName}</Status>}
+                    {c.via === "connection" && c.provider && <span className="channel-why">{c.provider}</span>}
+                    {c.via === "server-settings" && <Status tone="ok">The server's e-mail settings</Status>}
+                    {c.via === "simulated" && <><Status tone="info">Simulated</Status> <span className="channel-why">{c.simulated}</span></>}
+                  </span>
+                </li>
+              ))}
+            </ul>
           )}
         </div>
       </section>

@@ -357,7 +357,7 @@ async function deliver(id: Types.ObjectId, { override, sender, once }: DeliverOp
       $unset: { leaseUntil: 1, nextAttemptAt: 1, ...(result.simulated || sentAs ? {} : { note: 1 }) },
     });
   }
-  const error = scrub(failure instanceof Error ? failure.message : String(failure), via?.connection);
+  const error = plainError(scrub(failure instanceof Error ? failure.message : String(failure), via?.connection));
   // A one-time link is not kept, so the worker could not send it again: it fails at once and the note says what to do (#237).
   // Every other message, approvals and money notices included, is retried with back-off.
   const giveUp = once || attempts >= RETRY_MINUTES.length || Boolean(message.sensitive);
@@ -367,6 +367,19 @@ async function deliver(id: Types.ObjectId, { override, sender, once }: DeliverOp
   return record(id, giveUp
     ? { $set: { status: 'failed', attempts, note, connectionId }, $unset: { leaseUntil: 1, nextAttemptAt: 1 } }
     : { $set: { status: 'queued', attempts, note, connectionId, nextAttemptAt: new Date(Date.now() + RETRY_MINUTES[attempts - 1]! * 60000) }, $unset: { leaseUntil: 1 } });
+}
+
+/** Network errors in words the office can act on, the technical detail kept after them. */
+const NETWORK: Array<[RegExp, string]> = [
+  [/ECONNREFUSED/, 'The server refused the connection: check its address and port'],
+  [/ETIMEDOUT|ESOCKETTIMEDOUT|timed? ?out/i, 'The server did not answer in time'],
+  [/ENOTFOUND|EAI_AGAIN/, 'The server\'s address could not be found: check it'],
+  [/ECONNRESET|EPIPE/, 'The connection was cut off'],
+  [/EAUTH|535|Invalid login/i, 'The server refused the user name or password'],
+];
+function plainError(message: string): string {
+  const known = NETWORK.find(([re]) => re.test(message));
+  return known ? `${known[1]} (${message})` : message;
 }
 
 /**
