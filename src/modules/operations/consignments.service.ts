@@ -317,8 +317,14 @@ export async function attach(trip: Doc, consignment: Doc, ctx: OpsContext, other
   return { added, removed: unused.size };
 }
 
-/** Makes a consignment on a trip. The trip is saved with any stop its legs needed. */
-export async function createOnTrip(trip: Doc, input: S.InlineConsignmentInput, ctx: OpsContext, prepared?: Prepared) {
+/** What telling people about a new consignment, or taking it back, takes. For a caller that may still undo it. */
+interface Held { tell?: () => Promise<void>; undo?: () => Promise<void> }
+
+/**
+ * Makes a consignment on a trip. The trip is saved with any stop its legs needed. With `held`, nobody is told yet:
+ * the caller tells them once it is sure the consignment stays, or undoes it.
+ */
+export async function createOnTrip(trip: Doc, input: S.InlineConsignmentInput, ctx: OpsContext, prepared?: Prepared, held?: Held) {
   need(ctx, 'consignments', 'create');
   const at = new Date();
   if (!trip.get('active')) throw conflict('This trip is closed.');
@@ -333,15 +339,26 @@ export async function createOnTrip(trip: Doc, input: S.InlineConsignmentInput, c
     movements: [{ tripId: trip._id, from: at, reason: 'assigned', by: ctx.actorId }], createdBy: ctx.actorId, updatedBy: ctx.actorId,
   });
   const placed = await attach(trip, consignment, ctx, others as Plain[]);
+  const moved = Boolean(placed.added || placed.removed);
   consignment.set('status', deriveStatus(consignment.toObject() as never, plain as never));
   await save(consignment);
-  if (placed.added || placed.removed) {
+  if (moved) {
     trip.set('updatedBy', ctx.actorId);
     await save(trip);
-    if (trip.get('dispatchedAt')) await tellDriverStops(trip, ctx, `${consignment.get('number')} was added`);
   }
   await reprice(String(consignment._id), ctx);
-  await log(ctx, at, `${consignment.get('number')} added: ${await describe(consignment.toObject() as Plain)}`, { tripId: trip._id, entity: 'consignments', entityId: consignment._id });
+  const tell = async () => {
+    if (moved && trip.get('dispatchedAt')) await tellDriverStops(trip, ctx, `${consignment.get('number')} was added`);
+    await log(ctx, at, `${consignment.get('number')} added: ${await describe(consignment.toObject() as Plain)}`, { tripId: trip._id, entity: 'consignments', entityId: consignment._id });
+  };
+  if (held) {
+    held.tell = tell;
+    held.undo = async () => {
+      const gone = await Consignment.deleteOne({ _id: consignment._id, 'legs.status': { $ne: 'done' } });
+      // The stops it added go too, unless someone changed the trip meanwhile.
+      if (gone.deletedCount && moved) await Trip.updateOne({ _id: trip._id, version: trip.get('version') }, { $set: { stops: plain.stops }, $inc: { version: 1 } });
+    };
+  } else await tell();
   return (await Consignment.findById(consignment._id).lean()) as Plain;
 }
 
@@ -1045,13 +1062,14 @@ export async function recordLoading(input: S.LoadingInput, ctx: OpsContext) {
   assertStageAllows(trip.toObject(), 'loaded');
   let consignment = match?.c;
   let leg = match?.leg;
+  const held: Held = {};
   if (!consignment) {
     const blank = (v?: string) => (v && v.trim() && v.trim() !== '—' ? v.trim() : undefined);
     consignment = await createOnTrip(trip, {
       lines: [{ productId: input.productId, plannedQty: trip.get('plannedQty') ?? undefined }],
       ...(blank(input.consignor) ? { consignor: { name: blank(input.consignor)! } } : {}),
       ...(blank(input.consignee) ? { consignee: { name: blank(input.consignee)! } } : {}),
-    }, { ...ctx, can: (r, a) => (r === 'consignments' && a === 'create') || ctx.can(r, a) });
+    }, { ...ctx, can: (r, a) => (r === 'consignments' && a === 'create') || ctx.can(r, a) }, undefined, held);
     leg = (consignment.legs as Plain[]).find((l) => l.kind === 'pickup');
   } else if (input.consignor && !consignment.consignor && !consignment.consignorPartyId) {
     await Consignment.updateOne({ _id: consignment._id }, { $set: { consignor: { name: input.consignor } }, $inc: { version: 1 } });
@@ -1059,13 +1077,17 @@ export async function recordLoading(input: S.LoadingInput, ctx: OpsContext) {
   const line = (consignment.lines as Plain[]).find((l) => id(l.productId) === input.productId) ?? (consignment.lines as Plain[])[0]!;
   const { tripId: _t, productId: _p, invoiceNo, consignor: _c, consignee: _e, docId, custom, ...m } = input;
   if (!match) {
-    // Made for this load: if the load is refused, the consignment goes too, as if nothing was sent.
+    // Made for this load: if the load is refused, the consignment goes too, as if nothing was sent. The trip's
+    // activity names it only once it is loaded: a refused load used to stay there as "added".
+    let recorded;
     try {
-      return await recordLeg(String(consignment._id), String(leg!._id), { measures: [{ lineId: String(line._id), ...m }], docId, custom }, { ...ctx, can: (r, a) => (r === 'consignments' && a === 'update') || ctx.can(r, a) }, [{ code: 'LOADING_INVOICE', number: invoiceNo, driverDocId: docId }]);
+      recorded = await recordLeg(String(consignment._id), String(leg!._id), { measures: [{ lineId: String(line._id), ...m }], docId, custom }, { ...ctx, can: (r, a) => (r === 'consignments' && a === 'update') || ctx.can(r, a) }, [{ code: 'LOADING_INVOICE', number: invoiceNo, driverDocId: docId }]);
     } catch (err) {
-      await Consignment.deleteOne({ _id: consignment._id, 'legs.status': { $ne: 'done' } });
+      await held.undo?.();
       throw err;
     }
+    await held.tell?.();
+    return recorded;
   }
   return recordLeg(String(consignment._id), String(leg!._id), { measures: [{ lineId: String(line._id), ...m }], docId, custom }, { ...ctx, can: (r, a) => (r === 'consignments' && a === 'update') || ctx.can(r, a) }, [{ code: 'LOADING_INVOICE', number: invoiceNo, driverDocId: docId }]);
 }

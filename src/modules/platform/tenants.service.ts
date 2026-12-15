@@ -13,6 +13,7 @@ import { AREA_KEYS } from '../company/areaList.js';
 import { Company } from '../company/company.model.js';
 import { refreshRegional } from '../company/regional.js';
 import { migrateToConnections } from '../connections/migrate.js';
+import { rewordRefusedLoads } from '../operations/tidy.js';
 import { ensureBillingMessages, ensureDefaultMessages } from '../messaging/defaults.js';
 import { ensureSystemRoles } from '../roles/roles.service.js';
 import { Role } from '../roles/role.model.js';
@@ -133,6 +134,7 @@ export async function startTenant(tenant: Tenant) {
   await runAsTenant(tenant, async () => {
     await ensureSystemRoles();
     await migrateToConnections();
+    await rewordRefusedLoads();
     if (tenant.isDefault && env.COMPANY_CONFIG) await applyCompanyFile(env.COMPANY_CONFIG);
     await refreshRegional();
     if (tenant.isDefault) {

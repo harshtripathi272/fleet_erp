@@ -1300,6 +1300,40 @@
 
 /* ---------- Owner ---------- */
 
+.fleet-count {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.fleet-groups {
+  display: grid;
+  gap: 18px;
+}
+.fleet-groups h4 {
+  font-size: 14px;
+  font-weight: 620;
+}
+.fleet-groups ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.fleet-groups li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 14px;
+  padding: 9px 0;
+  border-bottom: 1px solid var(--line);
+}
+.fleet-groups li:last-child {
+  border-bottom: 0;
+}
+.fleet-groups li > span {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+}
 .overview-grid {
   display: grid;
   grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
@@ -1439,8 +1473,8 @@
     display: grid;
     justify-items: center;
     gap: 3px;
-    flex: 1;
-    padding: 7px 0 5px;
+    flex: 1 1 auto;
+    padding: 7px 3px 5px;
     border: 0;
     border-radius: 10px;
     background: none;

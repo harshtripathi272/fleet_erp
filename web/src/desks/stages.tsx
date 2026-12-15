@@ -7,7 +7,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, Check, CircleDollarSign, Clock, Droplets, FileText, Fuel, MapPin, Pause, Play, Plus, RotateCcw, Send, Trash2, Undo2, Upload } from "lucide-react";
 import { useApp } from "../store";
 import { can, useMay } from "../api/session";
-import { byId, carriedIn, round, cumulativeKm, driverBalance, fuelEstimate, fuelNow, funding, leg, legLoaded, measureFuel, shortageFor, toBase, tripFuelUsed, tripHours, tripKm, validateStops, volume20 } from "../domain/calc";
+import { byId, carriedIn, round, settledCash, cumulativeKm, driverBalance, fuelEstimate, fuelNow, funding, leg, legLoaded, measureFuel, shortageFor, toBase, tripFuelUsed, tripHours, tripKm, validateStops, volume20 } from "../domain/calc";
 import { activeTrip, placeName } from "../domain/helpers";
 import type { NextStep, StageId } from "../domain/turn";
 import type { Expense,
@@ -28,7 +28,7 @@ import { ACCEPT, uploadFile } from "../api/files";
 import { useSim } from "../tracking/sim";
 import { MiniRoute } from "../tracking/MiniRoute";
 import { StopsTimeline } from "./Trips";
-import { wl } from "../domain/words";
+import { w, wl } from "../domain/words";
 import { AddNew } from "./firstTrip";
 
 export function StagePanel({ trip, stage, step }: { trip: Trip; stage: StageId; step: NextStep }) {
@@ -424,6 +424,10 @@ function FundingPanel({ trip, step }: { trip: Trip; step: NextStep }) {
   const { data, run } = useApp();
   const may = useMay();
   const f = funding(data, trip);
+  // Settled: the statement's own figures, so cash handed back never reads as money owed.
+  const settled = settledCash(data, trip);
+  // Nothing more to ask for once the trip is over.
+  const over = activeTrip(trip) ? "" : trip.cancelledAt ? "Cancelled" : "Ended";
   const requests = data.requests.filter((r) => r.tripId === trip.id).slice().reverse();
   const canRequest = may("request.create") && activeTrip(trip) && Boolean(trip.driverId) && trip.stops.length > 0;
   const driver = byId(data.drivers, trip.driverId);
@@ -466,8 +470,8 @@ function FundingPanel({ trip, step }: { trip: Trip; step: NextStep }) {
             { value: f.fuel.issued, tone: "issued", label: "Issued" },
             { value: f.fuel.open, tone: "open", label: "Waiting" },
           ]}
-          suggested={f.fuel.suggested}
-          suggestionText={f.fuel.suggested ? `Top up ${L(f.fuel.suggested)}` : f.fuel.budget > 0 ? "Covered" : "No budget worked out: the truck has no fuel use figures. Ask for what it needs."}
+          suggested={over ? 0 : f.fuel.suggested}
+          suggestionText={over ? over : f.fuel.suggested ? `Top up ${L(f.fuel.suggested)}` : f.fuel.budget > 0 ? "Covered" : "No budget worked out: the truck has no fuel use figures. Ask for what it needs."}
           canRequest={canRequest}
           kind="fuel"
           trip={trip}
@@ -478,7 +482,13 @@ function FundingPanel({ trip, step }: { trip: Trip; step: NextStep }) {
           title="Driver cash"
           unit={data.baseCurrency?.code ?? ""}
           budget={f.cash.budget}
-          rows={[
+          rows={settled ? [
+            ["Budget", inBase(f.cash.budget)],
+            [settled.opening >= 0 ? "Brought forward" : "Brought forward, owed to the driver", inBase(Math.abs(settled.opening))],
+            [`Paid on this ${wl(data, "trip")}`, inBase(settled.paid)],
+            [settled.returned >= 0 ? `Returned in ${settled.no}` : `Paid to the driver in ${settled.no}`, inBase(Math.abs(settled.returned))],
+            [settled.closing >= 0 ? `Carried forward after ${settled.no}` : "Carried forward, owed to the driver", inBase(Math.abs(settled.closing))],
+          ] : [
             ["Budget", inBase(f.cash.budget)],
             [f.cash.holds >= 0 ? `${driver?.name.split(" ")[0] ?? "Driver"} already holds` : "Company owes the driver", inBase(Math.abs(f.cash.holds))],
             [`Paid on this ${wl(data, "trip")}`, inBase(f.cash.issued)],
@@ -489,8 +499,8 @@ function FundingPanel({ trip, step }: { trip: Trip; step: NextStep }) {
             { value: f.cash.issued, tone: "issued", label: "Paid" },
             { value: f.cash.open, tone: "open", label: "Waiting" },
           ]}
-          suggested={f.cash.suggested}
-          suggestionText={f.cash.suggested ? `Advance ${inBase(f.cash.suggested)}` : f.cash.budget > 0 ? "Covered" : "No budget worked out for this route. Ask for what the driver needs."}
+          suggested={over ? 0 : f.cash.suggested}
+          suggestionText={settled ? `Settled in ${settled.no}` : over ? over : f.cash.suggested ? `Advance ${inBase(f.cash.suggested)}` : f.cash.budget > 0 ? "Covered" : "No budget worked out for this route. Ask for what the driver needs."}
           canRequest={canRequest}
           kind="cash"
           trip={trip}
@@ -1574,6 +1584,9 @@ function ClosePanel({ trip }: { trip: Trip }) {
 
 /* ================= Settlement ================= */
 
+/** A line that adds to or takes from what the driver holds. */
+const signed = (value: number) => (value < 0 ? `− ${inBase(-value)}` : value > 0 ? `+ ${inBase(value)}` : inBase(0));
+
 function SettlePanel({ trip }: { trip: Trip }) {
   const { data, run, nav } = useApp();
   const may = useMay();
@@ -1587,6 +1600,8 @@ function SettlePanel({ trip }: { trip: Trip }) {
   const exp = expenses.filter((e) => e.status === "approved").reduce((s, e) => s + e.amountBase, 0);
   const sh = shortage.reduce((s, c) => s + c.shortage!.amountBase, 0);
   const finance = may("settlement.post");
+  const statement = settledCash(data, trip);
+  const first = driver?.name.split(" ")[0] ?? w(data, "driver");
   return (
     <div className="stack">
       <Card title="This trip's cash" aside={settlement ? <Status tone="ok">Settled in {settlement.no}</Status> : trip.endedAt ? <Status tone="wait">Next statement</Status> : undefined}>
@@ -1606,16 +1621,57 @@ function SettlePanel({ trip }: { trip: Trip }) {
                 <td className="num">+ {inBase(sh)}</td>
               </tr>
             )}
-            <tr className="total">
-              <td>Left with {driver?.name.split(" ")[0]} from this {wl(data, "trip")}</td>
-              <td className="num">{inBase(adv - exp + sh)}</td>
-            </tr>
+            {statement ? (
+              <>
+                {statement.charged !== sh && (
+                  <tr>
+                    <td>Other charges to {first}</td>
+                    <td className="num">+ {inBase(statement.charged - sh)}</td>
+                  </tr>
+                )}
+                <tr className="sub">
+                  <td>To settle from this {wl(data, "trip")}</td>
+                  <td className="num">{inBase(statement.thisTrip)}</td>
+                </tr>
+                {statement.opening !== 0 && (
+                  <tr>
+                    <td>Brought forward{statement.opening < 0 ? `, owed to ${first}` : ""}</td>
+                    <td className="num">{signed(statement.opening)}</td>
+                  </tr>
+                )}
+                {statement.otherTrips !== 0 && (
+                  <tr>
+                    <td>Other {wl(data, "trip", true)} in {statement.no}</td>
+                    <td className="num">{signed(statement.otherTrips)}</td>
+                  </tr>
+                )}
+                {statement.typed !== 0 && (
+                  <tr>
+                    <td>Allowances and deductions in {statement.no}</td>
+                    <td className="num">{signed(statement.typed)}</td>
+                  </tr>
+                )}
+                <tr>
+                  <td>{statement.returned >= 0 ? `Returned by ${first}` : `Paid to ${first}`}</td>
+                  <td className="num">{signed(-statement.returned)}</td>
+                </tr>
+                <tr className="total">
+                  <td>{statement.closing > 0 ? `${first} still holds` : statement.closing < 0 ? `Company owes ${first}` : "Carried forward"}</td>
+                  <td className="num">{inBase(Math.abs(statement.closing))}</td>
+                </tr>
+              </>
+            ) : (
+              <tr className="total">
+                <td>{adv - exp + sh >= 0 ? `Left with ${first}` : `Company owes ${first}`} from this {wl(data, "trip")}</td>
+                <td className="num">{inBase(Math.abs(adv - exp + sh))}</td>
+              </tr>
+            )}
           </tbody>
         </table>
         {driver && (
           <div className="settle-foot">
             <span className="muted">
-              {driver.name}'s whole account: <b className="num">{inBase(driverBalance(data, driver.id))}</b>
+              {driver.name}'s whole account now: <b className="num">{inBase(driverBalance(data, driver.id))}</b>
             </span>
             {finance && trip.endedAt && !settlement && (
               <Button tone="primary" onClick={() => nav({ view: "settle", driverId: driver.id })}>

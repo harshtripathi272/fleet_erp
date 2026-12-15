@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { Button, Drawer, Empty, Field, Modal, SaveBar, Segmented, SettingRow, SettingsSection, Status, Switch, SwitchField } from "../ui/kit";
 import { appAddress, call, LIMIT_WORDS, may, PURPOSE, ROLE_WORDS, session, setSession, STANDING, when, whenExpired, type Banner, type Company, type Developer, type DeveloperRole, type LimitKey, type LogEntry, type Purpose, type Session } from "./api";
 import { CompanyPage } from "./CompanyPage";
+import { PlatformTable, useTabInView } from "./Table";
 
 /**
  * The platform dashboard (multi-tenant), at /platform: for the developers who run this server, not for any
@@ -122,9 +123,10 @@ type Section = "companies" | "settings" | "developers" | "log" | "system";
 function Dashboard({ developer, onSignOut }: { developer: Developer; onSignOut: () => void }) {
   const [tab, setTab] = useState<Section>("companies");
   const [company, setCompany] = useState<string | null>(null);
+  const tabs = useTabInView(tab);
   return (
     <Shell developer={developer} onSignOut={onSignOut}>
-      <nav className="platform-tabs platform-top" aria-label="Platform sections">
+      <nav ref={tabs} className="platform-tabs platform-top" aria-label="Platform sections">
         {(["companies", "settings", "developers", "log", "system"] as const).map((t) => (
           <button key={t} type="button" className={tab === t ? "is-on" : ""} aria-current={tab === t ? "page" : undefined} onClick={() => { setTab(t); setCompany(null); }}>
             {{ companies: "Companies", settings: "Platform settings", developers: "Developers", log: "Log", system: "Server" }[t]}
@@ -172,8 +174,7 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
         <div><dt>Trips under way</dt><dd>{totals.trips}</dd></div>
       </dl>
       {list.isLoading ? <p className="muted">Loading…</p> : !companies.length ? <Empty title="No companies yet" /> : (
-        <div className="card platform-table">
-          <table className="table">
+        <PlatformTable>
             <thead>
               <tr>
                 <th>Company</th><th>Code</th><th>Kind</th><th>Plan</th><th>Standing</th>
@@ -197,8 +198,7 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
                 </tr>
               ))}
             </tbody>
-          </table>
-        </div>
+        </PlatformTable>
       )}
       {adding && <NewCompany onClose={() => setAdding(false)} />}
     </>
@@ -312,8 +312,7 @@ function Developers({ me }: { me: Developer }) {
     <>
       <h1>Developers</h1>
       <p className="muted platform-lead">The people who run this server. {Object.entries(ROLE_HELP).map(([r, t]) => `${ROLE_WORDS[r as DeveloperRole]}: ${t}`).join(" ")}</p>
-      <div className="card platform-table">
-        <table className="table">
+      <PlatformTable>
           <thead><tr><th>Name</th><th>E-mail</th><th>Role</th><th>Standing</th><th>Last sign-in</th><th /></tr></thead>
           <tbody>
             {(list.data ?? []).map((d) => (
@@ -336,8 +335,7 @@ function Developers({ me }: { me: Developer }) {
               </tr>
             ))}
           </tbody>
-        </table>
-      </div>
+      </PlatformTable>
       {[status.error, changeRole.error, reset.error].filter(Boolean).map((e, i) => <p key={i} className="signin-error" role="alert">{(e as Error).message}</p>)}
       {made && <p className="platform-note" role="status">{made.email} can sign in{made.password ? <> with <span className="mono">{made.password}</span> (shown only now)</> : ""}, and chooses their own password first.</p>}
       {owner && (
@@ -466,15 +464,13 @@ function Log() {
 
 function LogTable({ entries }: { entries: LogEntry[] }) {
   return (
-    <div className="card platform-table">
-      <table className="table">
+    <PlatformTable>
         <thead><tr><th>When</th><th>Who</th><th>Company</th><th>What</th></tr></thead>
         <tbody>
           {entries.map((l) => (
             <tr key={l._id}><td>{when(l.at)}</td><td className="mono">{l.developerEmail ?? "the server"}</td><td className="mono">{l.tenantSlug ?? "—"}</td><td>{l.summary}</td></tr>
           ))}
         </tbody>
-      </table>
-    </div>
+    </PlatformTable>
   );
 }

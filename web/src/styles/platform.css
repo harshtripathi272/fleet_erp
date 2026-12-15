@@ -248,11 +248,13 @@
   justify-content: flex-end;
   margin-top: 8px;
 }
-.platform-row-actions {
-  white-space: nowrap;
+/* A row's buttons go onto a second line before the table grows past its frame. */
+.platform-table .table td.platform-row-actions {
+  min-width: 250px;
+  white-space: normal;
 }
-.platform-row-actions .btn + .btn {
-  margin-left: 4px;
+.platform-row-actions .btn {
+  margin: 2px 0 2px 4px;
 }
 .platform-cut {
   max-width: 280px;
@@ -276,5 +278,59 @@
     position: static;
     grid-auto-flow: column;
     overflow-x: auto;
+  }
+}
+/* On a phone each row of a list stacks: the column's name on the left, its value on the right. */
+@media (max-width: 900px) {
+  .platform-stack .table,
+  .platform-stack .table tbody,
+  .platform-stack .table tr {
+    display: block;
+  }
+  .platform-stack .table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .platform-stack .table tr {
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--line);
+  }
+  .platform-stack .table tr:last-child {
+    border-bottom: 0;
+  }
+  .platform-stack .table td {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: flex-end;
+    gap: 2px 6px;
+    max-width: none;
+    padding: 5px 0;
+    border: 0;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: left;
+  }
+  .platform-stack .table td::before {
+    content: attr(data-label);
+    flex: none;
+    margin-right: auto;
+    padding-right: 10px;
+    color: var(--ink-3);
+    font: 400 13px/1.5 var(--ui);
+  }
+  .platform-stack .table td[data-label=""]::before {
+    content: none;
+  }
+  .platform-stack .table td.platform-row-actions {
+    justify-content: flex-start;
+    gap: 8px;
+    padding-top: 10px;
+  }
+  .platform-stack .platform-row-actions .btn {
+    margin: 0;
   }
 }

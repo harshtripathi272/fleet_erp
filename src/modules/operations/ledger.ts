@@ -96,7 +96,17 @@ export async function driverBalance(driverId: unknown) {
   return sumOf(await driverLedger(driverId));
 }
 
-/** What the driver carries into a trip: everything on the account not produced by this trip. */
+/**
+ * What the driver carried into a trip: everything on the account not produced by this trip. On a settled trip that is
+ * what its statement brought forward: cash handed back for this trip must not read as the company owing the driver.
+ * On one that has ended, money from after it isn't counted.
+ */
 export async function carriedIn(driverId: unknown, tripId: unknown) {
-  return sumOf((await driverLedger(driverId)).filter((e) => e.tripId !== String(tripId)));
+  const trip = await Trip.findById(tripId).select('settlementId endedAt').lean<Plain>();
+  if (trip?.settlementId) {
+    const settlement = await Settlement.findById(trip.settlementId).select('openingMinor').lean<Plain>();
+    if (settlement) return Number(settlement.openingMinor ?? 0);
+  }
+  const until = trip?.endedAt ? (trip.endedAt as Date).toISOString() : undefined;
+  return sumOf((await driverLedger(driverId)).filter((e) => e.tripId !== String(tripId) && (!until || e.at <= until)));
 }
