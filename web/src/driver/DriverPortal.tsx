@@ -2,7 +2,7 @@ import { FieldInput } from "../desks/usePlacement";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Camera, CloudOff, Download, LogOut, MapPin, MessageCircle, Phone, Send } from "lucide-react";
+import { Camera, CloudOff, Download, LogOut, MapPin, MessageCircle, Paperclip, Phone, Send } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import { ACCEPT, downloadPdf } from "../api/files";
 import { clearNotices, connectionLost, connectionWorks, discard, enqueue, sendAsPhoto, startOutbox, tryAgain, useOutbox } from "./outbox";
@@ -42,7 +42,7 @@ interface Home {
   /** The company's words (#73); an older server sends none. */
   words?: Record<string, { singular: string; plural: string }>;
 }
-interface Msg { id: string; at: string; from: string; title?: string; text?: string; rows?: [string, string][]; upload?: Kind }
+interface Msg { id: string; at: string; from: string; title?: string; text?: string; rows?: [string, string][]; upload?: Kind; attachment?: { name?: string } }
 
 /**
  * The trip and messages, kept on the phone as well: with no signal the driver still sees the last ones,
@@ -344,6 +344,8 @@ function Conversation({ messages, waiting, onPick, onSend }: { messages: Msg[]; 
           <div key={m.id} className={`drv-msg ${m.from === "me" ? "mine" : ""}`}>
             {m.title && <strong>{m.title}</strong>}
             {m.text && <p>{m.text}</p>}
+            {/* A photo sent without a note said nothing in the thread: an empty bubble. */}
+            {m.attachment && <p className="drv-msg-file"><Paperclip size={14} aria-hidden /> {m.from === "me" ? "You sent a photo or document" : "A photo or document"}</p>}
             {m.rows && m.rows.length > 0 && <dl>{m.rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
             {m.upload && <Button size="sm" onClick={() => onPick(m.upload!)}><Camera /> Send the {KIND_LABEL[m.upload]?.toLowerCase() ?? "document"}</Button>}
             <small>{stamp(m.at)}</small>
