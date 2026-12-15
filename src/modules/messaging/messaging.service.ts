@@ -125,7 +125,7 @@ export const printLayoutDefinition = defineMaster({
       const other = await PrintLayout.findOne({ document: data.document, isDefault: true, status: 'active', ...(ctx?.id ? { _id: { $ne: ctx.id } } : {}) }).select('name').lean();
       if (other) {
         const why = `"${String(other.name)}" is already the default ${PRINT_DOCUMENT_NAMES[data.document as (typeof PRINT_DOCUMENTS)[number]] ?? 'layout'} layout. Turn Is default off there first, or leave it off here.`;
-        throw new ConflictError(why, { isDefault: [why] });
+        throw new ConflictError(why, { fields: ['isDefault'], isDefault: [why] });
       }
     }
     if (new Set(sections.map((s) => s.key)).size !== sections.length) push(errors, 'sections', 'Section keys must be unique');
