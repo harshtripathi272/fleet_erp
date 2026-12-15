@@ -4,6 +4,7 @@ import type {
   Nomination, Pairing, Place, Product, RouteTemplate, Settings, Settlement, Trailer, Trip, Truck, Unit,
 } from "../domain/types";
 import { setBaseCurrencyCode, setRegional, type Regional } from "../ui/format";
+import { withRetired } from "../domain/calc";
 import { DEFAULT_DESKS, DEFAULT_STAGES, DEFAULT_WORDS } from "../domain/words";
 import { cnFrom, type Cn } from "../consignments/model";
 
@@ -65,6 +66,8 @@ export interface Operations {
   history?: { from: string; older: boolean; carried: Record<string, number> };
 }
 
+/** The records in use as the list, the rest kept beside it so old trips and statements still find them (#323). */
+const split = <T extends { id: string }>(rows: Rec[], as: (r: Rec) => T) => withRetired(rows.filter((r) => r.status === "active").map(as), rows.filter((r) => r.status !== "active").map(as));
 const index = (rows: Rec[]) => new Map(rows.map((r) => [String(r.id), r]));
 
 /** The same rule as the API: the waiting level or any later one in the policy, or the fallback permission without a policy. */
@@ -138,7 +141,7 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
   const parties: Customer[] = ref.parties.filter((p) => p.status !== "inactive" && p.status !== "archived").map(asCustomer);
 
   const accounts = new Map(ops.driverAccounts.map((a) => [String(a.driverId), a]));
-  const drivers: Driver[] = ref.drivers.filter((d) => d.status === "active").map((d) => {
+  const asDriver = (d: Rec): Driver => {
     const account = accounts.get(d.id);
     return {
       id: d.id, name: d.name, phone: d.whatsapp ?? d.phone ?? "", licence: d.licence?.number ?? "",
@@ -146,12 +149,13 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
       carriedBase: baseMajor(ops.history?.carried?.[d.id]),
       settleRequestedAt: account?.settleRequestedAt, settleRequestedBy: account?.settleRequestedByDesk,
     };
-  });
+  };
+  const drivers = split(ref.drivers, asDriver);
 
   const models = index(ref.vehicleModels);
   const states = new Map(ops.vehicleStates.map((s) => [String(s.vehicleId), s]));
   const branches = index(ref.branches);
-  const trucks: Truck[] = ref.vehicles.filter((v) => v.status === "active").map((v) => {
+  const asTruck = (v: Rec): Truck => {
     const model = models.get(String(v.modelId));
     const norm = ref.fuelNorms.find((n) => n.status === "active" && v.modelId && n.vehicleModelId === v.modelId) ?? ref.fuelNorms.find((n) => n.status === "active" && n.vehicleTypeId === v.vehicleTypeId);
     const state = states.get(v.id);
@@ -166,17 +170,19 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
       driverId: ref.drivers.find((d) => d.status === "active" && d.assignedVehicleId === v.id)?.id,
       trailerId: v.currentTrailerId,
     };
-  });
+  };
+  const trucks = split(ref.vehicles, asTruck);
 
   const trailerTypes = index(ref.trailerTypes);
-  const trailers: Trailer[] = ref.trailers.filter((t) => t.status === "active").map((t) => ({
+  const asTrailer = (t: Rec): Trailer => ({
     id: t.id, plate: t.registrationNumber, type: trailerTypes.get(String(t.trailerTypeId))?.name ?? "Trailer",
     capacity: positive(t.capacityL) ?? (positive(t.capacityKg) ?? 0) / 1000, unit: positive(t.capacityL) ? "L" : "t",
     capacityKg: positive(t.capacityKg), capacityL: positive(t.capacityL),
-  }));
+  });
+  const trailers = split(ref.trailers, asTrailer);
   const pairings: Pairing[] = ref.pairings.map((p) => ({ id: p.id, truckId: p.vehicleId, trailerId: p.trailerId, from: p.from, to: p.to }));
 
-  const routes: RouteTemplate[] = ref.routes.filter((r) => r.status === "active").map((r) => {
+  const asRouteTemplate = (r: Rec): RouteTemplate => {
     const budget = ref.tripBudgets.find((b) => b.routeId === r.id && b.status === "active");
     return {
       id: r.id, name: r.name,
@@ -185,10 +191,11 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
       cashBudgetBase: r.cashBudget ? inBase(r.cashBudget) : budget?.totalCashMinor ? inBase({ amountMinor: budget.totalCashMinor, currencyId: budget.currencyId }) : 0,
       fuelBudgetL: r.fuelBudgetL ?? budget?.fuelL,
     };
-  });
+  };
+  const routes = split(ref.routes, asRouteTemplate);
 
   const units = index(ref.units);
-  const products: Product[] = ref.products.filter((p) => p.status === "active").map((p) => {
+  const asProduct = (p: Rec): Product => {
     const symbol = String(units.get(String(p.unitId))?.symbol ?? units.get(String(p.unitId))?.code ?? "t");
     const price = p.shortagePricePerUnit as Rec | undefined;
     return {
@@ -199,8 +206,10 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
       shortagePct: p.shortageAllowancePercent,
       shortagePricePerL: price ? inBase(price) : undefined,
     };
-  });
-  const categories: ExpenseCategory[] = ref.categories.filter((c) => c.status === "active").map((c) => ({ id: c.id, name: c.name }));
+  };
+  const products = split(ref.products, asProduct);
+  const asExpenseCategory = (c: Rec): ExpenseCategory => ({ id: c.id, name: c.name });
+  const categories = split(ref.categories, asExpenseCategory);
 
   /* ---------- Trip-side records ---------- */
 
