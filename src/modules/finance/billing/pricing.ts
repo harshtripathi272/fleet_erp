@@ -77,7 +77,7 @@ export async function rateFor(trip: Plain): Promise<Plain> {
   }).lean() as Plain[];
   const score = (r: Plain) => (r.routeId ? 2 : 0) + (r.productId ? 1 : 0);
   const best = candidates.sort((a, b) => score(b) - score(a) || +new Date((b.validFrom ?? 0) as string) - +new Date((a.validFrom ?? 0) as string))[0];
-  if (!best) throw refuse(`No customer rate covers ${trip.number} on ${Fmt.date(day)}. Add one under Customer rates.`);
+  if (!best) throw refuse(`No customer rate covers ${trip.number} on ${Fmt.date(day)}. Add its lane to the customer's rate contract, or price its consignment by hand.`);
   return best;
 }
 
