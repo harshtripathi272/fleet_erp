@@ -387,7 +387,7 @@ export function driverLedger(data: AppData, driverId: string): LedgerEntry[] {
       amountBase: -expense.amountBase,
     });
   }
-  for (const item of onTrips(data.consignments)) {
+  for (const item of onTrips(data.shortages ?? data.consignments)) {
     const trip = trips.get(item.tripId);
     if (!trip || item.shortage?.status !== "charged") continue;
     entries.push({

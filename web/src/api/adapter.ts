@@ -252,7 +252,7 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
   const partyPhone = (id: unknown) => (id ? ((partyById.get(String(id))?.phone ?? partyById.get(String(id))?.contacts?.[0]?.phone) as string | undefined) : undefined);
   const cns: Cn[] = ops.consignments.map((c) => cnFrom(c, partyName, partyPhone));
   const contactName = (v: unknown, partyId: unknown) => (typeof v === "string" ? v : (v as Rec | null)?.name ?? partyName(partyId));
-  const consignments: Consignment[] = ops.consignments.filter((c) => c.load).map((c) => ({
+  const asLoad = (c: Rec): Consignment => ({
     id: c.id, no: c.number, tripId: c.tripId, productId: c.productId, invoiceNo: c.invoiceNo ?? "",
     consignor: contactName(c.consignor, c.consignorPartyId ?? c.customerId) ?? "—", consignee: contactName(c.consignee, c.consigneePartyId) ?? "",
     custom: c.custom,
@@ -270,7 +270,11 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
       status: c.writeOff.status, carrier: c.writeOff.carrier, amountBase: baseMajor(c.writeOff.baseAmountMinor), reason: c.writeOff.reason,
       requestedByName: c.writeOff.requestedByName, decidedAt: c.writeOff.decidedAt, note: c.writeOff.note,
     } : undefined,
-  })).sort((a, b) => String(a.loadedAt ?? "").localeCompare(String(b.loadedAt ?? "")));
+  });
+  const byLoading = (a: Consignment, b: Consignment) => String(a.loadedAt ?? "").localeCompare(String(b.loadedAt ?? ""));
+  const consignments: Consignment[] = ops.consignments.filter((c) => c.load).map(asLoad).sort(byLoading);
+  // Every consignment with a shortage, one-load or with lines and legs (#283, #285): what Finance decides and the driver is charged.
+  const shortages: Consignment[] = ops.consignments.filter((c) => c.shortage).map((c) => asLoad({ ...c, load: c.load ?? { qty: c.shortage.loaded20L ?? 0, unit: c.shortage.unit ?? "L" } })).sort(byLoading);
 
   const expenses: Expense[] = ops.expenses.map((e) => ({
     custom: e.custom,
@@ -287,7 +291,8 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
     id: s.id, no: s.number, driverId: s.driverId, tripIds: s.tripIds, from: s.from, to: s.to,
     openingBase: baseMajor(s.openingMinor), advancesBase: baseMajor(s.advancesMinor), expensesBase: baseMajor(s.expensesMinor),
     custom: s.custom, shortagesBase: baseMajor(s.shortagesMinor), writeOffsBase: baseMajor(s.writeOffsMinor ?? 0), cashBase: baseMajor(s.cashMinor), closingBase: baseMajor(s.closingMinor), note: s.note, postedAt: s.postedAt,
-    lines: (s.lines ?? []).map((l: Rec) => ({ id: l.id ?? l._id, kind: l.kind, label: l.label, amountBase: baseMajor(l.amountMinor), toDriver: Boolean(l.toDriver), reason: l.reason })),
+    lines: (s.lines ?? []).map((l: Rec) => ({ id: l.id ?? l._id, kind: l.kind, label: l.label, amountBase: baseMajor(l.amountMinor), toDriver: Boolean(l.toDriver), reason: l.reason, recoveryKind: l.recoveryKind })),
+    early: Boolean(s.early),
     paidVia: s.paidVia ?? undefined, reversedAt: s.reversedAt ?? undefined, reverseReason: s.reverseReason ?? undefined,
   })).sort((a, b) => a.postedAt.localeCompare(b.postedAt));
 
@@ -324,6 +329,7 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
       roadDistanceFactor: Number(ref.company?.operations?.roadDistanceFactor ?? 1.28),
       averageSpeedKmh: Number(ref.company?.operations?.averageSpeedKmh ?? 62),
       stopBeforeLoading: ref.company?.operations?.stopBeforeLoading !== false,
+      settlementPeriod: ref.company?.operations?.settlementPeriod ?? "any",
       cargoKinds: ref.company?.operations?.cargoKinds ?? ["volume", "weighed", "counted"],
       loadedTripOutcomes: ref.company?.operations?.loadedTripOutcomes ?? ["return", "transfer", "write_off"],
       writeOffCarriers: ref.company?.operations?.writeOffCarriers ?? ["driver", "company", "insurance"],
@@ -339,7 +345,7 @@ export function toAppData(ref: Reference, ops: Operations): AppData {
       people: { owner: named("owner", "Owner"), operations: named("operations", "Operations"), finance: named("finance", "Finance") },
     },
     places, customers, parties, drivers, trucks, trailers, pairings, routes, products, categories,
-    nominations, trips, requests, docs, consignments, cns, expenses, settlements, messages, events,
+    nominations, trips, requests, docs, consignments, shortages, cns, expenses, settlements, messages, events,
     reads: Object.fromEntries(ops.reads.map((r) => [r.thread, r.at])),
     paymentMethods: ref.paymentMethods.filter((m) => m.status === "active").map((m) => ({ id: m.id, name: m.name, kind: m.kind, forFuel: Boolean(m.forFuel), forCash: m.forCash !== false, referenceRequired: m.referenceRequired !== false })),
     orderSources: ref.orderSources.filter((o) => o.status === "active").map((o) => ({ id: o.id, name: o.name, referenceRequired: Boolean(o.referenceRequired) })),
