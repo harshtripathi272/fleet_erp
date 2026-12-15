@@ -30,6 +30,8 @@ export interface OutboundRecord {
   /** The record the message is about, e.g. { kind: 'trips', id }. */
   ref?: { kind: string; id: string };
   sensitive?: boolean;
+  /** Not sent on purpose (a gap in the text, an attachment that could not be made); resending would repeat the problem. */
+  heldBack?: boolean;
   resentFromId?: Types.ObjectId;
   createdBy?: Types.ObjectId;
   at: Date;
@@ -58,6 +60,7 @@ const outboundSchema = new Schema<OutboundRecord>({
   templateId: { type: Schema.Types.ObjectId, ref: 'MessageTemplate' },
   ref: { type: new Schema({ kind: String, id: String }, { _id: false }), default: undefined },
   sensitive: Boolean,
+  heldBack: Boolean,
   resentFromId: { type: Schema.Types.ObjectId, ref: 'OutboundMessage' },
   createdBy: { type: Schema.Types.ObjectId, ref: 'User' },
   at: { type: Date, required: true },

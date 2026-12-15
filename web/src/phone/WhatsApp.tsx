@@ -116,14 +116,24 @@ export function WhatsApp({
   );
 }
 
+/** The calendar day in the company's time zone, as days since 1970: the phone's clock and the bubbles' times use it. */
+function dayNumber(at: string | number) {
+  let zone = regionalSettings().timeZone;
+  try { new Intl.DateTimeFormat("en-US", { timeZone: zone }); } catch { zone = "UTC"; }
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date(at)).map((x) => [x.type, x.value]));
+  return Math.round(Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day)) / 864e5);
+}
+
+/**
+ * "Today", "Yesterday", a weekday or a date, counted in the company's time zone (#191): counted in the browser's
+ * own zone, a message from 23:45 last night could read as today's under a clock showing 10:12.
+ */
 function dayLabel(iso: string, now: number) {
-  const d = new Date(iso);
-  const today = new Date(now);
-  const diff = Math.round((new Date(today.toDateString()).getTime() - new Date(d.toDateString()).getTime()) / 864e5);
+  const diff = dayNumber(now) - dayNumber(iso);
   if (diff === 0) return "Today";
   if (diff === 1) return "Yesterday";
-  if (diff < 7) return d.toLocaleDateString("en", { weekday: "long", timeZone: regionalSettings().timeZone });
-  return fullDate(d);
+  if (diff > 1 && diff < 7) return new Date(iso).toLocaleDateString("en", { weekday: "long", timeZone: regionalSettings().timeZone });
+  return fullDate(iso);
 }
 
 type Prompt = { action: Action; label: string; chips: string[] };
@@ -195,11 +205,20 @@ function Chat({ thread, onBack, driverId, tripId }: { thread: ThreadInfo; onBack
     if (need) return setPrompt(need);
     run(button.action, button.action.type === "request.decide" && button.action.approve ? "Approved from WhatsApp." : undefined);
   };
+  // One send at a time (#295): a second Enter, or a held one, while the first is on its way does nothing.
+  const sending = useRef(false);
   const send = async () => {
-    if (!draft.trim()) return;
-    if (await run({ type: "chat.send", thread: thread.key, text: draft })) {
-      setDraft("");
-      if (!thread.key.startsWith("customer:")) expectReply();
+    const text = draft;
+    if (!text.trim() || sending.current) return;
+    sending.current = true;
+    try {
+      if (await run({ type: "chat.send", thread: thread.key, text })) {
+        // Anything typed while it was sending stays.
+        setDraft((now) => (now === text ? "" : now));
+        if (!thread.key.startsWith("customer:")) expectReply();
+      }
+    } finally {
+      sending.current = false;
     }
   };
 
@@ -275,7 +294,12 @@ function Chat({ thread, onBack, driverId, tripId }: { thread: ThreadInfo; onBack
           <input
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && send()}
+            onKeyDown={(e) => {
+              // The Enter that confirms a word in an input method (Hindi, Chinese…) only confirms it (#295).
+              if (e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229 || e.repeat) return;
+              e.preventDefault();
+              void send();
+            }}
             placeholder="Message"
             aria-label="Message"
           />

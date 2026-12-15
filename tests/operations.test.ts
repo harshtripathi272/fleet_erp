@@ -363,7 +363,8 @@ describe('desks, sync and WhatsApp', () => {
       assert.deepEqual(toFinance.buttons, ['Approve', 'Reject'], 'the policy level sends approvals on WhatsApp');
       const approve = toFinance.tokens![0]!;
       const inbound = (body: object) => api().post('/api/v1/whatsapp/inbound').set('X-Webhook-Secret', secret).send(body);
-      await inbound({ from: '+260971234567', buttonToken: approve }).expect(422);
+      // A driver's phone too: the button isn't theirs (a driver who is also the approver may use it, #279).
+      await inbound({ from: '+260971234567', buttonToken: approve }).expect(403);
       await inbound({ from: '+260955000000', buttonToken: approve }).expect(403);
       await inbound({ from: '+260966000111', buttonToken: 'x'.repeat(32) }).expect(403);
       const answered = ok(await inbound({ from: '+260966000111', buttonToken: approve }));

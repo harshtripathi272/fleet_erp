@@ -42,8 +42,13 @@ export interface TestResult { ok: boolean; message: string }
  */
 export interface WhatsAppDelivery {
   buttons?: string[];
-  template?: { name: string; language: string; header: string[]; body: string[]; buttons: number };
+  /** Ids for the reply buttons, in order: they come back with a tap, so it is matched to this message (#276). */
+  buttonIds?: string[];
+  /** For a template's quick replies: the payload each button carries back. */
+  template?: { name: string; language: string; header: string[]; body: string[]; buttons: number; payloads?: string[] };
   needed?: string;
+  /** How it went out when not as written (a template, shortened), for the outbox (#362). */
+  note?: string;
 }
 export interface OutgoingMessage { to: string; subject?: string; text: string; attachments?: Array<{ filename: string; content: Buffer; contentType?: string }>; whatsapp?: WhatsAppDelivery }
 
@@ -105,6 +110,10 @@ export interface SecretSpec { key: string; label: string; required: boolean; hin
 /** A message someone sent us through a service (a WhatsApp reply): from whom, and what. */
 export interface InboundMessage {
   from: string; text?: string; at: Date; providerRef?: string; kind?: 'text' | 'button' | 'photo' | 'other';
+  /** A tapped button's own id or payload, as the app sent it (#276). */
+  buttonRef?: string;
+  /** The service's reference of the message this one answers (Meta's context.id, Twilio's OriginalRepliedMessageSid). */
+  replyTo?: string;
   /** A photo or file in the message: the service's reference for `media()`, its caption and file type. */
   media?: { ref: string; mime?: string; caption?: string; filename?: string };
 }
