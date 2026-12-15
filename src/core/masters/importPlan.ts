@@ -973,7 +973,8 @@ export async function carryOut(plan: Plan, options: { update: boolean; ctx: (mas
   const ids = new Map<string, string>();
   const failed = new Map<string, string>();
   const out: Outcome[] = [];
-  const codes = new Map<string, Set<string>>();
+  // The codes in use, read once: kept as the promise, since a few records are saved at the same time.
+  const codes = new Map<string, Promise<Set<string>>>();
   const swap = (v: unknown): unknown => (typeof v === 'string' ? ids.get(v) ?? v : Array.isArray(v) ? v.map(swap) : v && typeof v === 'object' && !(v instanceof Date) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swap(x)])) : v);
   const needs = (v: unknown): string | undefined => { if (typeof v === 'string') return failed.get(v); if (v && typeof v === 'object') for (const x of Object.values(v)) { const f = needs(x); if (f) return f; } return undefined; };
   const save = async (record: PlannedRecord) => {
@@ -990,8 +991,8 @@ export async function carryOut(plan: Plan, options: { update: boolean; ctx: (mas
         return await finish({ record, done: 'changed' });
       }
       if (!input.code && !record.rows.length) {
-        if (!codes.has(def.key)) codes.set(def.key, new Set((await def.model.find().select('code').lean<Plain[]>()).map((x) => String(x.code ?? '').toUpperCase())));
-        input.code = freeCode(String(input.name), def, codes.get(def.key)!);
+        if (!codes.has(def.key)) codes.set(def.key, def.model.find().select('code').lean<Plain[]>().then((all) => new Set(all.map((x) => String(x.code ?? '').toUpperCase()))));
+        input.code = freeCode(String(input.name), def, await codes.get(def.key)!);
       }
       const made = await MasterService.create(def, def.createSchema.parse(input) as Plain, options.ctx(def.key));
       record.savedId = String(made.id);
