@@ -6,7 +6,7 @@ import { can } from "../api/session";
 import { byId } from "../domain/calc";
 import { useApp } from "../store";
 import { cash, dayYear, km, localDate, num } from "../ui/format";
-import { Button, Empty, Segmented, Status } from "../ui/kit";
+import { Button, Empty, Field, Modal, Segmented, Status } from "../ui/kit";
 import { Card } from "./stages";
 
 /**
@@ -53,6 +53,8 @@ function ServicesDue() {
   });
   const rows = (services.data ?? []).filter((r) => which === "all" || r.health !== "ok");
   const mayOpen = can(me, "work-orders", "create");
+  const mayCorrect = can(me, "vehicles", "update");
+  const [correcting, setCorrecting] = useState<ServiceRow | null>(null);
   return (
     <Card title="Services" aside={<Segmented choice label="Which services" value={which} options={[{ value: "due", label: "Due" }, { value: "all", label: "All" }]} onChange={setWhich} />}>
       {services.isLoading && <p className="muted">Loading…</p>}
@@ -73,7 +75,10 @@ function ServicesDue() {
                   <td className="mono">{r.plate}</td>
                   <td>{r.plan}</td>
                   <td><Status tone={HEALTH[r.health][1]}>{HEALTH[r.health][0]}</Status> <span className="muted">{r.reason}</span></td>
-                  <td>{r.odometerKm === undefined ? "No reading" : km(r.odometerKm)}</td>
+                  <td>
+                    {r.odometerKm === undefined ? "No reading" : km(r.odometerKm)}
+                    {mayCorrect && <> <button className="link-btn" onClick={() => setCorrecting(r)}>Put right</button></>}
+                  </td>
                   <td>{[r.nextKm !== undefined ? km(r.nextKm) : "", r.nextDate ? dayYear(r.nextDate) : "", r.nextHours !== undefined ? `${num(r.nextHours)} engine hours` : ""].filter(Boolean).join(" or ") || "—"}</td>
                   <td>{r.lastServiceAt ? dayYear(r.lastServiceAt) : "Not yet"}</td>
                   <td>
@@ -87,7 +92,46 @@ function ServicesDue() {
           </table>
         </div>
       )}
+      {correcting && <CorrectReading row={correcting} onClose={() => setCorrecting(null)} />}
     </Card>
+  );
+}
+
+/**
+ * Puts a wrong reading right, down as well as up (#235): a reading typed with an extra zero makes every service look
+ * overdue, and a work order only ever moves it on. The reason goes in the truck's history.
+ */
+function CorrectReading({ row, onClose }: { row: ServiceRow; onClose: () => void }) {
+  const { toast } = useApp();
+  const client = useQueryClient();
+  const [odometer, setOdometer] = useState(row.odometerKm === undefined ? "" : String(row.odometerKm));
+  const [reason, setReason] = useState("");
+  const save = useMutation({
+    mutationFn: () => api(`/maintenance/vehicles/${row.vehicleId}/reading`, { method: "POST", body: { odometerKm: Number(odometer), reason: reason.trim() } }),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ["maintenance-services"] });
+      toast(`The reading of ${row.plate} is put right.`, "ok");
+      onClose();
+    },
+    onError: (error) => toast(error instanceof Error ? error.message : "The reading could not be saved.", "error"),
+  });
+  const valid = odometer.trim() !== "" && Number.isInteger(Number(odometer)) && Number(odometer) >= 0 && reason.trim().length > 0;
+  return (
+    <Modal
+      open
+      title={`Put the reading of ${row.plate} right`}
+      onClose={onClose}
+      footer={<><Button tone="quiet" onClick={onClose}>Cancel</Button><Button tone="primary" disabled={!valid} busy={save.isPending} onClick={() => save.mutate()}>Save</Button></>}
+    >
+      <div className="stack">
+        <Field label="Odometer now (km)" hint="As the truck's dashboard shows it today, including the trip it is on." wide>
+          <input className="input" inputMode="numeric" value={odometer} onChange={(e) => setOdometer(e.target.value.replace(/[^0-9]/g, ""))} />
+        </Field>
+        <Field label="Why" hint="Kept in the truck's history." wide>
+          <input className="input" value={reason} maxLength={300} onChange={(e) => setReason(e.target.value)} placeholder="Typed with an extra zero on the last work order" />
+        </Field>
+      </div>
+    </Modal>
   );
 }
 
