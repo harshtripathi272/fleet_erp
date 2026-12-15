@@ -5,7 +5,10 @@ import { baseCurrency, conflict, log, refuse, type OpsContext } from '../../oper
 import { applyRate } from '../finance.service.js';
 import { companyDay } from '../rateFeed.service.js';
 import { billingSettings } from '../settings.service.js';
-import { CustomerPayment, ExchangeDifference, Invoice, RevaluationRun } from './billing.model.js';
+import { Message } from '../../operations/models/message.model.js';
+import { post, queue } from '../../operations/support.js';
+import { ExchangeDifference, Invoice, RevaluationRun } from './billing.model.js';
+import { openOn } from './balances.js';
 import { currencyUnits, rateOrRefuse } from './pricing.js';
 
 /**
@@ -49,24 +52,6 @@ export async function revaluationDue() {
   return { due: true, reason: 'Due', periodEnd } as const;
 }
 
-/** What an invoice owed at the end of `day`: today's open amount plus what was paid or credited after it. */
-async function openOn(invoice: Plain, day: Date) {
-  const after = new Date(day.getTime() + DAY);
-  let open = Number(invoice.openMinor);
-  let baseOpen = Number(invoice.baseOpenMinor);
-  const payments = await CustomerPayment.find({ 'allocations.invoiceId': invoice._id, date: { $gte: after } }).select('allocations').lean() as Plain[];
-  for (const p of payments) {
-    for (const a of (p.allocations ?? []) as Plain[]) {
-      if (String(a.invoiceId) !== String(invoice._id)) continue;
-      open += Number(a.settledMinor);
-      baseOpen += Number(a.bookedBaseMinor);
-    }
-  }
-  const credits = await Invoice.find({ kind: 'credit_note', invoiceId: invoice._id, status: 'approved', date: { $gte: after } }).select('totalMinor baseTotalMinor').lean() as Plain[];
-  for (const c of credits) { open += Number(c.totalMinor); baseOpen += Number(c.baseTotalMinor); }
-  return { open, baseOpen };
-}
-
 /**
  * Revalues every open foreign-currency invoice at `periodEnd` (by default the last month's or quarter's end),
  * after reversing the run before it. One run per period end.
@@ -78,6 +63,27 @@ export async function revalue(options: { periodEnd?: Date; trigger: 'schedule' |
   if (await RevaluationRun.exists({ periodEnd })) throw conflict(`${Fmt.calendarDate(periodEnd)} is revalued already.`);
   if (await RevaluationRun.exists({ periodEnd: { $gt: periodEnd } })) throw conflict('A later period end is revalued already.');
   const base = await baseCurrency();
+  // Every currency still owed needs its rate on the day before anything is reversed (#343): a run that reversed the last
+  // valuation and booked nothing new for a currency would leave the accounts without one, and still look successful.
+  const invoices = await Invoice.find({ kind: 'invoice', status: 'approved', currencyId: { $ne: base.id }, date: { $lte: periodEnd } }).lean() as Plain[];
+  const owed = await openOn(invoices, periodEnd);
+  const rates = new Map<string, number>();
+  const missing = new Set<string>();
+  for (const inv of invoices) {
+    const id = String(inv.currencyId);
+    if (rates.has(id) || owed.get(String(inv._id))!.open <= 0) continue;
+    const currency = await currencyUnits(id);
+    try { rates.set(id, await rateOrRefuse(currency.id, base.id, periodEnd)); } catch { missing.add(currency.code); }
+  }
+  if (missing.size) {
+    const codes = [...missing].sort().join(', ');
+    const message = `Open invoices were not revalued at ${Fmt.calendarDate(periodEnd)}: there is no ${codes} rate for that day. Add it under Exchange rates, then revalue again.`;
+    const refId = `revalue-${periodEnd.toISOString().slice(0, 10)}`;
+    if (!(await Message.exists({ refId, resolved: { $exists: false } }))) {
+      await post(queue('invoices'), new Date(), { title: 'Revaluation is waiting for a rate', text: message, buttons: [{ label: 'Open exchange rates', nav: { view: 'masters', masterEntity: 'exchange-rates' } }], refId }, ctx);
+    }
+    throw refuse(message, { missing: [...missing] });
+  }
   const run = await RevaluationRun.create({ periodEnd, at: new Date(), trigger: options.trigger, createdBy: ctx.actorId });
   try {
     // Reverse the last run, the day after its period end.
@@ -95,15 +101,12 @@ export async function revalue(options: { periodEnd?: Date; trigger: 'schedule' |
       reversedMinor = -entries.reduce((s, e) => s + Number(e.amountMinor), 0);
     }
 
-    const invoices = await Invoice.find({ kind: 'invoice', status: 'approved', currencyId: { $ne: base.id }, date: { $lte: periodEnd } }).lean() as Plain[];
-    const missing = new Set<string>();
     const entries: Plain[] = [];
     for (const inv of invoices) {
-      const { open, baseOpen } = await openOn(inv, periodEnd);
+      const { open, baseOpen } = owed.get(String(inv._id))!;
       if (open <= 0) continue;
       const currency = await currencyUnits(inv.currencyId);
-      let rate: number;
-      try { rate = await rateOrRefuse(currency.id, base.id, periodEnd); } catch { missing.add(currency.code); continue; }
+      const rate = rates.get(currency.id)!;
       const amountMinor = applyRate(open, rate, currency.minorUnits, base.minorUnits) - baseOpen;
       if (!amountMinor) continue;
       entries.push({
@@ -113,7 +116,8 @@ export async function revalue(options: { periodEnd?: Date; trigger: 'schedule' |
     }
     if (entries.length) await ExchangeDifference.insertMany(entries);
     const netMinor = entries.reduce((s, e) => s + Number(e.amountMinor), 0);
-    await RevaluationRun.updateOne({ _id: run._id }, { $set: { invoices: entries.length, netMinor, reversedMinor, reversedRunId: previous?._id, missing: [...missing] } });
+    await RevaluationRun.updateOne({ _id: run._id }, { $set: { invoices: entries.length, netMinor, reversedMinor, reversedRunId: previous?._id, missing: [] } });
+    await Message.updateMany({ refId: `revalue-${periodEnd.toISOString().slice(0, 10)}`, resolved: { $exists: false } }, { $set: { resolved: 'Revalued' } });
     await log(ctx, new Date(), `Open invoices revalued at ${Fmt.calendarDate(periodEnd)}: ${entries.length} invoice${entries.length === 1 ? '' : 's'}`, { entity: 'revaluations', entityId: run._id });
   } catch (err) {
     // A run that fails leaves nothing behind, so it can simply be run again.

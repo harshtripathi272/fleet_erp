@@ -29,6 +29,11 @@ export interface PricedLine {
   unit?: string;
   unitPriceMinor: number;
   taxPercent: number;
+  /**
+   * The line's amount as agreed, when it isn't qty × unit price rounded (#347): a consignment's accepted revenue is
+   * invoiced at exactly that amount; its quantity and unit price are shown for information.
+   */
+  amountMinor?: number;
 }
 
 export interface Line extends PricedLine { amountMinor: number; taxMinor: number; netMinor: number }
@@ -82,8 +87,13 @@ async function quantity(basis: string, measure: Plain | undefined, productId: un
   const unit = String(measure.unit ?? '').toLowerCase();
   const litres = (measure.std20L ?? (/^(l|ltr|litres?)$/.test(unit) ? measure.qty : undefined)) as number | undefined;
   if (basis === 'per_litre_20') {
-    if (litres === undefined) throw refuse(`${label} is measured in ${measure.unit}; a rate per litre at 20 °C needs litres.`);
-    return round3(litres);
+    // Litres as measured are not litres at 20 °C: fuel expands with heat, so the line would charge a volume it doesn't name (#265).
+    if (measure.std20L === undefined || measure.std20L === null) {
+      throw refuse(/^(l|ltr|litres?)$/.test(unit) || measure.ambientL !== undefined
+        ? `${label} needs litres at 20 °C: add its temperature and density, or the certificate's litres at 20 °C.`
+        : `${label} is measured in ${measure.unit}; a rate per litre at 20 °C needs litres at 20 °C.`);
+    }
+    return round3(Number(measure.std20L));
   }
   // per tonne
   if (/^(t|mt|tonnes?|tons?)$/.test(unit)) return round3(Number(measure.qty));
@@ -114,7 +124,7 @@ export function taxPercentFor(settings: BillingSettings, rate: Plain | null): nu
 
 /** A line's amount, net and tax, with prices including or excluding tax. */
 export function totalLine(line: PricedLine, pricesIncludeTax: boolean): Line {
-  const amountMinor = Math.round(line.qty * line.unitPriceMinor);
+  const amountMinor = line.amountMinor !== undefined ? Math.round(line.amountMinor) : Math.round(line.qty * line.unitPriceMinor);
   const p = line.taxPercent;
   const taxMinor = !p ? 0 : pricesIncludeTax ? Math.round((amountMinor * p) / (100 + p)) : Math.round((amountMinor * p) / 100);
   return { ...line, amountMinor, taxMinor, netMinor: pricesIncludeTax ? amountMinor - taxMinor : amountMinor };
@@ -146,10 +156,13 @@ export async function pricedByConsignments(tripId: unknown) {
   return Boolean(await Consignment.exists({ tripId, ...LIVE, 'revenue.status': { $in: ['estimated', 'priced', 'frozen', 'invoiced'] } }));
 }
 
-/** The customers a trip bills: each consignment's customer, else the trip's own. */
+/**
+ * The customers a trip bills: each consignment's customer, else the trip's own. A trip carrying several customers'
+ * loads with no price of their own bills each customer for its own loads at its own rate (#266).
+ */
 export async function tripCustomers(trip: Plain): Promise<string[]> {
-  if (!(await pricedByConsignments(trip._id))) return [String(trip.customerId)];
-  return [...new Set((await tripConsignments(trip._id)).map((c) => String(c.customerId)))];
+  const customers = [...new Set((await tripConsignments(trip._id)).map((c) => String(c.customerId ?? '')).filter(Boolean))];
+  return customers.length ? customers : [String(trip.customerId)];
 }
 
 /** Why the customer's consignments on the trip can't be invoiced yet, or nothing. */
@@ -187,11 +200,13 @@ export async function consignmentLines(trip: Plain, customerId: string, currency
       const byUnit = Number.isFinite(qty) && qty !== 0 && Number.isFinite(Number(l.unitPriceMinor));
       const taxPercent = settings.taxMode === 'none' || notTaxed.has(String(l.chargeTypeId)) ? 0
         : settings.taxMode === 'single' ? settings.taxRatePercent : Number(l.taxPercent ?? settings.taxRatePercent);
+      // The accepted amount is the line's amount, to the minor unit (#347); quantity and unit price are for reading.
+      const amountMinor = Math.round(amount * factor);
       lines.push({
         kind: LINE_KIND[String(l.kind)] ?? 'other', tripId: trip._id, consignmentId: c._id,
         description: `${trip.number} · ${c.number} · ${l.description}`,
         qty: byUnit ? round3(qty) : 1, unit: byUnit ? (l.unit as string | undefined) : undefined,
-        unitPriceMinor: (byUnit ? amount / round3(qty) : amount) * factor, taxPercent,
+        unitPriceMinor: byUnit ? (amount * factor) / qty : amountMinor, amountMinor, taxPercent,
       });
     }
   }
@@ -199,9 +214,9 @@ export async function consignmentLines(trip: Plain, customerId: string, currency
   return lines;
 }
 
-/** The lines for one closed trip, in `currencyId` on `date`. */
-export async function priceTrip(trip: Plain, currencyId: string, date: Date, settings: BillingSettings): Promise<PricedLine[]> {
-  const rate = await rateFor(trip);
+/** The lines for one customer's part of a closed trip (the trip's customer by default), in `currencyId` on `date`. */
+export async function priceTrip(trip: Plain, currencyId: string, date: Date, settings: BillingSettings, customerId: unknown = trip.customerId): Promise<PricedLine[]> {
+  const rate = await rateFor({ ...trip, customerId });
   const price = rate.price as { amountMinor: number; currencyId: unknown };
   const from = await currencyUnits(price.currencyId);
   const to = await currencyUnits(currencyId);
@@ -213,7 +228,9 @@ export async function priceTrip(trip: Plain, currencyId: string, date: Date, set
   const taxPercent = taxPercentFor(settings, rate);
   const lines: PricedLine[] = [];
   // Each consignment's loaded and delivered totals, in the shape this pricing reads (#135).
-  const consignments = (await Consignment.find({ tripId: trip._id, status: { $nin: ['cancelled', 'draft'] } }).sort({ loadedAt: 1 }).lean() as Plain[]).map((c) => presentConsignment(c, null));
+  // Only this customer's loads: another customer's are billed to that customer (#266). A load with no customer is the trip's.
+  const consignments = (await Consignment.find({ tripId: trip._id, status: { $nin: ['cancelled', 'draft'] } }).sort({ loadedAt: 1 }).lean() as Plain[])
+    .filter((c) => String(c.customerId ?? trip.customerId) === String(customerId)).map((c) => presentConsignment(c, null));
   const basis = String(rate.basis);
   // The unit price is converted with more precision than a minor unit allows, so 37,850 L × 0.0123 USD stays right.
   const unitPrice = Number(price.amountMinor) * (from.id === to.id ? 1 : await rateOrRefuse(from.id, to.id, date)) * 10 ** (to.minorUnits - from.minorUnits);

@@ -11,6 +11,7 @@ import { partyName } from '../../operations/trips.service.js';
 import { billingSettings } from '../settings.service.js';
 import { CustomerPayment, Invoice } from './billing.model.js';
 import { currencyUnits } from './pricing.js';
+import { openOn } from './balances.js';
 
 /**
  * Ageing and customer statements (#62). Ageing puts what each customer owes into columns by days past the
@@ -34,12 +35,25 @@ export function bucketsFrom(ends: number[]): Bucket[] {
 }
 const bucketOf = (buckets: Bucket[], daysLate: number) => buckets.find((b) => daysLate >= b.from && (b.to === undefined || daysLate <= b.to))!;
 
-/** What each customer owes, by currency, in the ageing columns, as of `asOf` (today by default). */
+/**
+ * What each customer owes, by currency, in the ageing columns, as of `asOf` (today by default). For a past day it is
+ * what was owed that day (#267): invoices raised by then, less what was paid or credited by then.
+ */
 export async function ageing(query: { asOf?: Date; customerId?: string }) {
   const asOf = utcDay(query.asOf ?? new Date());
   const buckets = bucketsFrom((await billingSettings()).ageingBucketsDays);
-  const invoices = await Invoice.find({ kind: 'invoice', status: 'approved', openMinor: { $gt: 0 }, ...(query.customerId ? { customerId: query.customerId } : {}) })
-    .select('number customerId currencyId date dueDate openMinor').sort({ dueDate: 1 }).lean() as Plain[];
+  const past = asOf < utcDay(new Date());
+  const who = query.customerId ? { customerId: query.customerId } : {};
+  let invoices: Plain[];
+  if (past) {
+    const raised = await Invoice.find({ kind: 'invoice', status: 'approved', date: { $lt: new Date(asOf.getTime() + DAY) }, ...who })
+      .select('number customerId currencyId date dueDate totalMinor baseTotalMinor').sort({ dueDate: 1 }).lean() as Plain[];
+    const owed = await openOn(raised, asOf);
+    invoices = raised.map((i) => ({ ...i, openMinor: owed.get(String(i._id))!.open })).filter((i) => Number(i.openMinor) > 0);
+  } else {
+    invoices = await Invoice.find({ kind: 'invoice', status: 'approved', openMinor: { $gt: 0 }, ...who })
+      .select('number customerId currencyId date dueDate openMinor').sort({ dueDate: 1 }).lean() as Plain[];
+  }
   const rows = new Map<string, Plain & { buckets: Record<string, number>; totalMinor: number; invoices: Plain[] }>();
   const totals = new Map<string, Plain & { buckets: Record<string, number>; totalMinor: number }>();
   for (const inv of invoices) {
@@ -79,17 +93,27 @@ export async function statement(customerId: string, query: { from?: Date; to?: D
   const currency = await currencyUnits(currencyId);
   const documents = await Invoice.find({ customerId, currencyId, status: 'approved', date: { $lt: end } }).sort({ date: 1, approvedAt: 1 }).lean() as Plain[];
   const ids = new Set(documents.filter((d) => d.kind === 'invoice').map((d) => String(d._id)));
-  const payments = await CustomerPayment.find({ customerId, date: { $lt: end } }).sort({ date: 1 }).lean() as Plain[];
+  const payments = await CustomerPayment.find({ customerId, date: { $lt: end }, applying: { $ne: true } }).sort({ date: 1 }).lean() as Plain[];
   const all: Entry[] = documents.map((d) => ({
     date: new Date(d.date as string), kind: d.kind as Entry['kind'], number: String(d.number),
     description: d.kind === 'credit_note' ? `Credit note${d.reason ? `: ${d.reason}` : ''}` : `Invoice${d.dueDate ? `, due ${Fmt.calendarDate(d.dueDate as string)}` : ''}`,
     debitMinor: d.kind === 'invoice' ? Number(d.totalMinor) : 0, creditMinor: d.kind === 'credit_note' ? Number(d.totalMinor) : 0,
   }));
+  const money = (minor: number) => formatMoney(minor, currency);
+  let onAccountMinor = 0;
   for (const p of payments) {
     const parts = ((p.allocations ?? []) as Plain[]).filter((a) => ids.has(String(a.invoiceId)));
     const settled = parts.reduce((s, a) => s + Number(a.settledMinor), 0);
-    if (!settled) continue;
-    all.push({ date: new Date(p.date as string), kind: 'payment', number: String(p.number), description: `Payment against ${parts.map((a) => a.invoiceNumber).join(', ')}${p.reference ? ` (${p.reference})` : ''}`, debitMinor: 0, creditMinor: settled });
+    // Received and not yet set against an invoice is still the customer's money (#268), when it is in this currency.
+    const onAccount = String((p.amount as Plain).currencyId) === currency.id ? Number(p.unallocatedMinor ?? 0) : 0;
+    const credit = settled + onAccount;
+    if (!credit) continue;
+    const what = [parts.length ? `against ${parts.map((a) => a.invoiceNumber).join(', ')}` : '', onAccount ? `${money(onAccount)} on account` : ''].filter(Boolean).join(', ');
+    all.push({ date: new Date(p.date as string), kind: 'payment', number: String(p.number), description: `Payment ${what}${p.reference ? ` (${p.reference})` : ''}`, debitMinor: 0, creditMinor: credit });
+    // A payment reversed later stays on the statement, with its reversal on the day it was reversed (#342).
+    if (p.reversedAt && new Date(p.reversedAt as string) < end) {
+      all.push({ date: new Date(p.reversedAt as string), kind: 'payment', number: String(p.number), description: `Payment reversed${p.reverseReason ? `: ${p.reverseReason}` : ''}`, debitMinor: credit, creditMinor: 0 });
+    } else onAccountMinor += onAccount;
   }
   all.sort((a, b) => +a.date - +b.date);
   const before = all.filter((e) => e.date < from);
@@ -100,7 +124,7 @@ export async function statement(customerId: string, query: { from?: Date; to?: D
   const row = aged.customers.find((c) => c.currencyId === currency.id);
   return {
     customerId, customer: party.name, currency: currency.code, currencyId: currency.id, minorUnits: currency.minorUnits, from, to,
-    openingMinor, entries, closingMinor: balance, ageing: { buckets: aged.buckets, amounts: row?.buckets ?? Object.fromEntries(aged.buckets.map((b) => [b.key, 0])) },
+    openingMinor, entries, closingMinor: balance, onAccountMinor, ageing: { buckets: aged.buckets, amounts: row?.buckets ?? Object.fromEntries(aged.buckets.map((b) => [b.key, 0])) },
   };
 }
 
@@ -118,7 +142,7 @@ export async function statementPdf(customerId: string, query: { from?: Date; to?
       columns: [{ label: 'Date', width: 1.4 }, { label: 'Document', width: 1.6 }, { label: 'Details', width: 3.4 }, { label: 'Charged', width: 1.5, align: 'right' }, { label: 'Paid or credited', width: 1.5, align: 'right' }, { label: 'Balance', width: 1.6, align: 'right' }],
       rows: s.entries.map((e) => [day(e.date), e.number, e.description, e.debitMinor ? money(e.debitMinor) : '', e.creditMinor ? money(e.creditMinor) : '', money(e.balanceMinor)]),
     },
-    { kind: 'facts', rows: [['Balance owed', money(s.closingMinor)]] },
+    { kind: 'facts', rows: [[s.closingMinor < 0 ? 'In your favour' : 'Balance owed', money(Math.abs(s.closingMinor))], ...(s.onAccountMinor ? [['Paid on account, not yet set against an invoice', money(s.onAccountMinor)] as [string, string]] : [])] },
     { kind: 'heading', text: 'Owed by days past due' },
     { kind: 'table', columns: s.ageing.buckets.map((b) => ({ label: b.label, width: 1, align: 'right' as const })), rows: [s.ageing.buckets.map((b) => money(Number(s.ageing.amounts[b.key] ?? 0)))] },
   ];

@@ -10,14 +10,15 @@ import {
 import { partyName } from '../../operations/trips.service.js';
 import { applyRate } from '../finance.service.js';
 import { billingSettings } from '../settings.service.js';
-import { Invoice } from './billing.model.js';
+import { BILLING, Invoice, InvoiceClaim } from './billing.model.js';
 import type * as S from './billing.schema.js';
 import {
   consignmentCurrency, consignmentLines, consignmentProblem, currencyUnits, invoiceCurrencyOf, priceTrip, pricedByConsignments, rateFor, rateOrRefuse,
   termsOf, totalLine, totals, tripConsignments, tripCustomers, type Line, type PricedLine,
 } from './pricing.js';
 import { Consignment } from '../../operations/models/cargo.model.js';
-import { markInvoiced } from '../../freight/pricing.js';
+import { markInvoiced, unmarkInvoiced } from '../../freight/pricing.js';
+import { post, queue, resolve } from '../../operations/support.js';
 
 /**
  * Invoices and credit notes (#61). Drafts are priced from closed trips and can be edited; approving one numbers
@@ -27,15 +28,62 @@ import { markInvoiced } from '../../freight/pricing.js';
 
 const day = (d = new Date()) => new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate()));
 const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86_400_000);
-const NOT_CANCELLED = { status: { $ne: 'cancelled' } };
-
-/** Each trip and customer already on an invoice that isn't cancelled, as `trip:customer`. */
+/** Each trip and customer already on an invoice that still bills it (not cancelled, not wholly credited, #263), as `trip:customer`. */
 async function billedPairs(tripIds?: unknown[]) {
-  const invoices = await Invoice.find({ kind: 'invoice', ...NOT_CANCELLED, ...(tripIds ? { tripIds: { $in: tripIds } } : {}) }).select('tripIds customerId').lean() as Plain[];
+  const invoices = await Invoice.find({ kind: 'invoice', ...BILLING, ...(tripIds ? { tripIds: { $in: tripIds } } : {}) }).select('tripIds customerId').lean() as Plain[];
   return new Set(invoices.flatMap((i) => (i.tripIds as unknown[]).map((t) => `${t}:${i.customerId}`)));
 }
 
 const CLOSED = { endedAt: { $exists: true }, cancelledAt: { $exists: false } };
+
+/**
+ * Closed trips that may still have a customer to bill (#348): every trip not on a billing invoice, and those on one
+ * that carry several customers' consignments (one customer may be billed and another not). Without this, "draft
+ * every closed trip" read the same oldest, already-billed trips again and again once there were enough of them.
+ */
+async function billableFilter(filter: Plain): Promise<Plain> {
+  const onInvoices = await Invoice.distinct('tripIds', { kind: 'invoice', ...BILLING });
+  if (!onInvoices.length) return filter;
+  const shared = (await Consignment.aggregate<{ _id: unknown }>([
+    { $match: { tripId: { $in: onInvoices }, status: { $nin: ['cancelled', 'draft'] } } },
+    { $group: { _id: '$tripId', customers: { $addToSet: '$customerId' } } },
+    { $match: { 'customers.1': { $exists: true } } },
+  ])).map((r) => r._id);
+  return { $and: [filter, { $or: [{ _id: { $nin: onInvoices } }, { _id: { $in: shared } }] }] };
+}
+
+/* ---------- Claims (#349) ---------- */
+
+const claimKey = (tripId: unknown, customerId: unknown) => `${tripId}:${customerId}`;
+/** A claim with no invoice this old was left by a draft that never finished. */
+const STALE_CLAIM_MS = 5 * 60_000;
+
+/** Takes one trip and customer for a new draft; false when another live invoice (or a draft being made) has it. */
+async function takeClaim(key: string): Promise<boolean> {
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      await InvoiceClaim.create({ key, at: new Date() });
+      return true;
+    } catch (err) {
+      if ((err as { code?: number }).code !== 11000) throw err;
+    }
+    const held = await InvoiceClaim.findOne({ key }).lean() as Plain | null;
+    if (!held) continue;
+    const live = held.invoiceId
+      ? await Invoice.exists({ _id: held.invoiceId, kind: 'invoice', ...BILLING })
+      : Date.now() - new Date(held.at as string).getTime() < STALE_CLAIM_MS;
+    if (live) return false;
+    // Its invoice was cancelled or credited, or its draft never finished: take it over, unless someone else just did.
+    const taken = await InvoiceClaim.updateOne({ _id: held._id, at: held.at }, { $set: { at: new Date() }, $unset: { invoiceId: 1 } });
+    return taken.modifiedCount === 1;
+  }
+  return false;
+}
+
+/** Frees the trips of an invoice that no longer bills them, so they can be invoiced again. */
+async function releaseClaims(invoiceId: unknown) {
+  await InvoiceClaim.deleteMany({ invoiceId });
+}
 
 /** One trip billed to one customer: with consignments, a trip may bill several customers (#135). */
 interface Entry { trip: Plain; customerId: string }
@@ -56,14 +104,14 @@ async function entriesOf(trips: Plain[], billed: Set<string>, customerId?: strin
 /** Why one customer's part of a trip can't be drafted, or nothing. */
 async function problemOf(e: Entry) {
   if (await pricedByConsignments(e.trip._id)) return consignmentProblem(await tripConsignments(e.trip._id, e.customerId));
-  return rateFor(e.trip).then(() => undefined, (err: Error) => err.message);
+  return rateFor({ ...e.trip, customerId: e.customerId }).then(() => undefined, (err: Error) => err.message);
 }
 
 /** Closed trips with no invoice yet (one row per trip and customer), oldest first, each with why it can't be drafted when it can't. */
 export async function unbilledTrips(query: S.UnbilledQuery) {
   const customerFilter = query.customerId ? { $or: [{ customerId: query.customerId }, { _id: { $in: await Consignment.distinct('tripId', { customerId: query.customerId }) } }] } : {};
-  const trips = await Trip.find({ ...CLOSED, ...customerFilter }).sort({ endedAt: 1 }).lean() as Plain[];
-  const { open } = await entriesOf(trips, await billedPairs(), query.customerId);
+  const trips = await Trip.find(await billableFilter({ ...CLOSED, ...customerFilter })).sort({ endedAt: 1, _id: 1 }).lean() as Plain[];
+  const { open } = await entriesOf(trips, await billedPairs(trips.map((t) => t._id)), query.customerId);
   const page = open.slice((query.page - 1) * query.limit, query.page * query.limit);
   const data = [];
   for (const e of page) {
@@ -99,8 +147,11 @@ export async function draftInvoices(input: S.DraftInvoicesInput, ctx: OpsContext
   need(ctx, 'invoices', 'create');
   const settings = await billingSettings();
   const date = input.date ?? day();
-  const filter: Plain = input.tripIds ? { _id: { $in: input.tripIds } } : { ...CLOSED, ...(input.customerId ? { $or: [{ customerId: input.customerId }, { _id: { $in: await Consignment.distinct('tripId', { customerId: input.customerId }) } }] } : {}) };
-  const trips = await Trip.find(filter).sort({ endedAt: 1 }).limit(500).lean() as Plain[];
+  const filter: Plain = input.tripIds ? { _id: { $in: input.tripIds } } : await billableFilter({ ...CLOSED, ...(input.customerId ? { $or: [{ customerId: input.customerId }, { _id: { $in: await Consignment.distinct('tripId', { customerId: input.customerId }) } }] } : {}) });
+  // Bulk drafting takes the oldest trips first, a batch at a time; `more` says another run will find the rest.
+  const trips = await Trip.find(filter).sort({ endedAt: 1, _id: 1 }).limit(input.tripIds ? 0 : DRAFT_BATCH + 1).lean() as Plain[];
+  const more = !input.tripIds && trips.length > DRAFT_BATCH;
+  if (more) trips.length = DRAFT_BATCH;
   if (input.tripIds && trips.length !== new Set(input.tripIds).size) throw new NotFoundError('Trip not found');
   const skipped: Array<{ tripId: string; number: unknown; reason: string }> = [];
   const closed: Plain[] = [];
@@ -126,20 +177,48 @@ export async function draftInvoices(input: S.DraftInvoicesInput, ctx: OpsContext
       for (const t of group.trips) skipped.push({ tripId: String(t._id), number: t.number, reason: err.message });
     }
   }
-  return { drafted: await Promise.all(drafted.map(presentInvoice)), skipped };
+  for (const d of drafted) for (const t of d.tripIds as unknown[]) await resolve(`${t}-invoice`, `Invoice drafted`);
+  return { drafted: await Promise.all(drafted.map(presentInvoice)), skipped, more };
 }
+
+const DRAFT_BATCH = 500;
 
 async function draftFor(group: Group, date: Date, settings: Awaited<ReturnType<typeof billingSettings>>, ctx: OpsContext) {
   await customerParty(group.customerId);
+  // Claim each trip for this customer first, then check again: two drafts at once can't both bill a trip (#349).
+  const keys: string[] = [];
+  const release = () => InvoiceClaim.deleteMany({ key: { $in: keys }, invoiceId: { $exists: false } });
+  for (const t of group.trips) {
+    const key = claimKey(t._id, group.customerId);
+    if (!(await takeClaim(key))) {
+      await release();
+      throw refuse(`${t.number} is already invoiced.`);
+    }
+    keys.push(key);
+  }
+  try {
+    const billed = await billedPairs(group.trips.map((t) => t._id));
+    const already = group.trips.find((t) => billed.has(claimKey(t._id, group.customerId)));
+    if (already) throw refuse(`${already.number} is already invoiced.`);
+    const invoice = await priceAndCreate(group, date, settings, ctx);
+    await InvoiceClaim.updateMany({ key: { $in: keys } }, { $set: { invoiceId: invoice._id } });
+    return invoice;
+  } catch (err) {
+    await release();
+    throw err;
+  }
+}
+
+async function priceAndCreate(group: Group, date: Date, settings: Awaited<ReturnType<typeof billingSettings>>, ctx: OpsContext) {
   const terms = await termsOf(group.customerId);
   const first = group.trips[0]!;
   const byConsignments = await pricedByConsignments(first._id);
   const currencyId = terms?.currencyId ? String(terms.currencyId)
     : byConsignments ? consignmentCurrency(await tripConsignments(first._id, group.customerId)) ?? String((await baseCurrency()).id)
-      : invoiceCurrencyOf(terms, await rateFor(first));
+      : invoiceCurrencyOf(terms, await rateFor({ ...first, customerId: group.customerId }));
   const lines: PricedLine[] = [];
   for (const trip of group.trips) {
-    lines.push(...(await pricedByConsignments(trip._id) ? await consignmentLines(trip, group.customerId, currencyId, date, settings) : await priceTrip(trip, currencyId, date, settings)));
+    lines.push(...(await pricedByConsignments(trip._id) ? await consignmentLines(trip, group.customerId, currencyId, date, settings) : await priceTrip(trip, currencyId, date, settings, group.customerId)));
   }
   const priced = lines.map((l) => totalLine(l, settings.pricesIncludeTax));
   const sums = totals(priced, settings.pricesIncludeTax);
@@ -183,13 +262,13 @@ export async function getInvoice(id: string) {
   const { CustomerPayment } = await import('./billing.model.js');
   const [credits, payments] = await Promise.all([
     Invoice.find({ invoiceId: doc._id, kind: 'credit_note' }).sort({ date: 1 }).lean(),
-    CustomerPayment.find({ 'allocations.invoiceId': doc._id }).sort({ date: 1 }).lean(),
+    CustomerPayment.find({ 'allocations.invoiceId': doc._id, applying: { $ne: true } }).sort({ date: 1 }).lean(),
   ]);
   return {
     ...(await presentInvoice(doc)),
     creditNotes: await Promise.all((credits as Plain[]).map(presentInvoice)),
     payments: (payments as Plain[]).map((p) => ({
-      id: String(p._id), number: p.number, date: p.date,
+      id: String(p._id), number: p.number, date: p.date, reversedAt: p.reversedAt, reverseReason: p.reverseReason,
       ...present(((p.allocations ?? []) as Plain[]).find((a) => String(a.invoiceId) === String(doc._id)) ?? {}),
     })),
   };
@@ -216,8 +295,11 @@ export async function updateDraft(id: string, input: S.UpdateDraftInput, ctx: Op
     const lines: Line[] = input.lines.map((l) => {
       const before = l.id ? existing.get(l.id) : undefined;
       if (l.id && !before) throw refuse('One of the lines is not on this invoice.');
+      // A priced line left as it was keeps its exact amount (#347).
+      const same = before && Number(before.qty) === l.qty && Number(before.unitPriceMinor) === l.unitPriceMinor;
       return totalLine({
         ...(before ? { tripId: before.tripId, consignmentId: before.consignmentId, rateId: before.rateId } : {}),
+        ...(same ? { amountMinor: Number(before.amountMinor) } : {}),
         kind: l.kind, description: l.description, qty: l.qty, unit: l.unit, unitPriceMinor: l.unitPriceMinor, taxPercent: l.taxPercent ?? 0,
       }, includeTax);
     });
@@ -236,9 +318,10 @@ export async function cancelInvoice(id: string, input: { version: number; reason
   const doc = await invoiceDoc(id);
   assertVersion(doc, input.version);
   if (doc.get('status') !== 'draft') throw conflict('Only a draft can be cancelled. Correct an approved invoice with a credit note.');
-  doc.set({ status: 'cancelled', cancelledAt: new Date(), reason: input.reason, updatedBy: ctx.actorId });
+  doc.set({ status: 'cancelled', cancelledAt: new Date(), reason: input.reason.trim(), updatedBy: ctx.actorId });
   await save(doc);
-  await log(ctx, new Date(), `Draft cancelled: ${input.reason}`, { entity: 'invoices', entityId: doc._id });
+  await releaseClaims(doc._id);
+  await log(ctx, new Date(), `Draft cancelled: ${input.reason.trim()}`, { entity: 'invoices', entityId: doc._id });
   return presentInvoice(doc.toObject() as Plain);
 }
 
@@ -277,31 +360,53 @@ export async function approveInvoice(id: string, version: number, ctx: OpsContex
   const settings = await billingSettings();
   const days = Number(terms?.paymentTermsDays ?? settings.paymentTermsDays);
   const at = new Date();
-  doc.set({
-    number: isCredit ? await nextNumber('credit-notes', 'CRN', date) : await nextNumber('invoices', 'INV', date),
-    status: 'approved', approvedAt: at, approvedBy: ctx.actorId, rateToBase, baseTotalMinor: baseTotal,
-    ...(isCredit ? { openMinor: 0, baseOpenMinor: 0 } : { openMinor: total, baseOpenMinor: baseTotal, paymentState: 'unpaid', dueDate: doc.get('dueDate') ?? addDays(date, days) }),
-    updatedBy: ctx.actorId,
-  });
-  await save(doc, 'This number is already taken. Try again.');
-  // Its consignments' prices are now fixed: they can't be repriced, and the trip's profit can become final (#135).
-  if (!isCredit) await markInvoiced([...new Set(((doc.get('lines') ?? []) as Plain[]).map((l) => l.consignmentId).filter(Boolean).map(String))], doc._id);
+  const consignmentIds = [...new Set(((doc.get('lines') ?? []) as Plain[]).map((l) => l.consignmentId).filter(Boolean).map(String))];
+  // No multi-document transactions (#262): each step is undone if a later one fails, and the number is taken last.
   if (original) {
     // What the credit takes off, in the invoice's currency and at its rate; the invoice cannot go below zero.
     const updated = await Invoice.findOneAndUpdate(
-      { _id: original._id, openMinor: { $gte: total } },
+      { _id: original._id, status: 'approved', openMinor: { $gte: total } },
       { $inc: { openMinor: -total, baseOpenMinor: -baseTotal, creditedMinor: total }, $set: { updatedBy: ctx.actorId } },
       { returnDocument: 'after' },
     );
-    if (!updated) {
-      doc.set({ status: 'draft', number: undefined, approvedAt: undefined, approvedBy: undefined });
-      await doc.save();
-      throw conflict('The invoice was paid or credited meanwhile. Reload and try again.');
-    }
-    await setPaymentState(updated._id);
+    if (!updated) throw conflict('The invoice was paid or credited meanwhile. Reload and try again.');
+  } else {
+    // Its consignments' prices are now fixed: they can't be repriced, and the trip's profit can become final (#135).
+    await markInvoiced(consignmentIds, doc._id);
+  }
+  try {
+    doc.set({
+      number: isCredit ? await nextNumber('credit-notes', 'CRN', date) : await nextNumber('invoices', 'INV', date),
+      status: 'approved', approvedAt: at, approvedBy: ctx.actorId, rateToBase, baseTotalMinor: baseTotal,
+      ...(isCredit ? { openMinor: 0, baseOpenMinor: 0 } : { openMinor: total, baseOpenMinor: baseTotal, paymentState: 'unpaid', dueDate: doc.get('dueDate') ?? addDays(date, days) }),
+      updatedBy: ctx.actorId,
+    });
+    await save(doc, 'This number is already taken. Try again.');
+  } catch (err) {
+    // A second press of Approve fails here; the first one's changes stand.
+    const approvedMeanwhile = await Invoice.exists({ _id: doc._id, status: 'approved' });
+    if (original) await Invoice.updateOne({ _id: original._id }, { $inc: { openMinor: total, baseOpenMinor: baseTotal, creditedMinor: -total } });
+    else if (!approvedMeanwhile) await unmarkInvoiced(consignmentIds, doc._id);
+    throw err;
+  }
+  if (original) {
+    await setPaymentState(original._id);
+    await afterCredit(original._id, ctx);
   }
   await log(ctx, at, `${isCredit ? 'Credit note' : 'Invoice'} ${doc.get('number')} approved · ${formatMoney(total, currency)}`, { entity: 'invoices', entityId: doc._id });
   return presentInvoice(doc.toObject() as Plain);
+}
+
+/**
+ * Once credit notes take the whole invoice off (#263), it no longer bills its trips: they show as unbilled again and
+ * can be invoiced afresh, and its consignments' prices can be corrected.
+ */
+async function afterCredit(invoiceId: unknown, ctx: OpsContext) {
+  const inv = await Invoice.findById(invoiceId).select('number totalMinor creditedMinor lines').lean() as Plain | null;
+  if (!inv || Number(inv.creditedMinor ?? 0) < Number(inv.totalMinor)) return;
+  await releaseClaims(inv._id);
+  await unmarkInvoiced([...new Set(((inv.lines ?? []) as Plain[]).map((l) => l.consignmentId).filter(Boolean).map(String))], inv._id);
+  await log(ctx, new Date(), `${inv.number} is wholly credited: its trips can be invoiced again`, { entity: 'invoices', entityId: inv._id });
 }
 
 /** unpaid, part paid or paid, from what is still owed. */
@@ -381,5 +486,14 @@ export async function onTripClosed(tripId: string, actorId?: string) {
   const ctx: OpsContext = { actorId, name: 'Billing', desk: 'finance', can: () => true, roles: [] };
   const result = await draftInvoices({ tripIds }, ctx);
   const reasons = result.skipped.filter((s) => !/already invoiced|still open/.test(s.reason));
-  if (reasons.length) logger.warn({ tripId, skipped: reasons }, 'A closed trip could not be invoiced');
+  if (!reasons.length) return;
+  logger.warn({ tripId, skipped: reasons }, 'A closed trip could not be invoiced');
+  // Finance is told in its work queue (#350), so an unpriced trip isn't left unbilled until someone looks.
+  const at = new Date();
+  for (const r of reasons) {
+    await post(queue('invoices'), at, {
+      title: `${r.number} was not invoiced`, text: `${r.reason} Once that is put right, draft it from Billing.`,
+      buttons: [{ label: 'Open trip', nav: { tripId: r.tripId } }], refId: `${r.tripId}-invoice`,
+    }, ctx);
+  }
 }

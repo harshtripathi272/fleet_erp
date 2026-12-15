@@ -85,7 +85,8 @@ const lineInput = z.strictObject({
   description: text(200),
   qty: z.number().min(-1e9).max(1e9),
   unit: text(20).optional(),
-  unitPriceMinor: z.number().int().min(-1e13).max(1e13),
+  // A priced line's unit price may hold a fraction of a minor unit (37,850 L at 0.0123); the amount is rounded.
+  unitPriceMinor: z.number().finite().min(-1e13).max(1e13),
   taxPercent: percent.optional(),
 });
 
@@ -124,6 +125,9 @@ export const receivePaymentSchema = z.strictObject({
   reference: text(80).optional(),
   note: text(1000, 0).optional(),
   /** Of the payment, in the payment's currency. Without allocations, the oldest open invoices first. */
-  allocations: z.array(z.strictObject({ invoiceId: objectId, amountMinor: z.number().int().min(1).max(1e13) })).max(100).optional(),
+  allocations: z.array(z.strictObject({ invoiceId: objectId, amountMinor: z.number().int().min(1).max(1e13) })).max(100)
+    .refine((a) => new Set(a.map((x) => x.invoiceId)).size === a.length, 'Each invoice once: put the whole amount for an invoice on one line').optional(),
 });
 export type ReceivePaymentInput = z.infer<typeof receivePaymentSchema>;
+
+export const reversePaymentSchema = z.strictObject({ reason: text(300).refine((v) => v.trim().length > 0, 'Say why it is reversed') });
