@@ -116,6 +116,7 @@ const nominationSchema = new Schema<any>({
   trucks: { type: [{ _id: false, vehicleId: { type: ObjectId, ref: 'Vehicle', required: true }, driverId: { type: ObjectId, ref: 'Driver' } }], default: [] },
   status: { type: String, enum: ['draft', 'sent', 'accepted', 'converted', 'cancelled'], default: 'draft' },
   note: String,
+  cancelReason: String,
   sentAt: Date,
   acceptedAt: Date,
   tripIds: { type: [{ type: ObjectId, ref: 'Trip' }], default: [] },

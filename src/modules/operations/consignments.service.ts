@@ -68,6 +68,8 @@ export function presentConsignment(doc: Plain, can: OpsContext['can'] | null): P
   const allDropped = drops(doc as unknown as ConsignmentP).length > 0 && drops(doc as unknown as ConsignmentP).every((l) => l.status === 'done');
   const lastDrop = legs.filter((l) => l.kind === 'drop' && l.status === 'done').at(-1);
   const delivered = allDropped ? summedMeasure(of('drop')) : undefined;
+  // One delivered figure everywhere: what the consignee took. Fuel keeps its litres as measured, with `accepted` beside them.
+  if (delivered?.accepted != null && delivered.ambientL == null) delivered.qty = delivered.accepted;
   const invoice = ((doc.documents ?? []) as Plain[]).find((d) => d.number && legs.some((l) => l.kind === 'pickup' && id(l._id) === id(d.legId)));
   out.legs = ((out.legs ?? []) as Plain[]).map(({ _id, ...leg }) => ({ id: _id, ...leg }));
   out.lines = ((out.lines ?? []) as Plain[]).map(({ _id, ...line }) => ({ id: _id, ...line }));
@@ -108,8 +110,23 @@ const TABS: Record<string, Plain> = {
   rate_approval: { 'priceFrom.approval': 'pending', status: { $nin: ['cancelled', 'draft'] } },
 };
 
-/** The consignments list, paged on the server, for the Consignments screen and the trip's tab (design 3.11.6). */
-export async function listConsignments(query: S.ConsignmentsQuery, ctx?: OpsContext) {
+/** When a calendar date (midnight UTC) starts in the company's time zone, so "5 December" means its own day there. */
+function dayStart(date: Date) {
+  const wall = new Date(`${Fmt.date(date, { ...Fmt.regional(), dateFormat: 'YYYY-MM-DD' })}T${Fmt.time(date, { ...Fmt.regional(), timeFormat: '24h' })}:00.000Z`);
+  return new Date(date.getTime() - (wall.getTime() - date.getTime()));
+}
+const DAY_MS = 86_400_000;
+/** From and until, both days included. A moment with its own time is used as it is. */
+function between(from?: Date, to?: Date) {
+  const isDay = (d: Date) => d.getTime() % DAY_MS === 0;
+  return {
+    ...(from ? { $gte: isDay(from) ? dayStart(from) : from } : {}),
+    ...(to ? (isDay(to) ? { $lt: dayStart(new Date(to.getTime() + DAY_MS)) } : { $lte: to }) : {}),
+  };
+}
+
+/** What a consignments query asks for, as a database filter: the list and the report share it. */
+export async function consignmentsFilter(query: Omit<S.ConsignmentsQuery, 'page' | 'limit'>): Promise<Plain> {
   const filter: Plain = { ...(TABS[query.tab ?? 'all'] ?? {}) };
   for (const key of ['tripId', 'customerId', 'consignorPartyId', 'consigneePartyId'] as const) if (query[key]) filter[key] = new Types.ObjectId(query[key]);
   if (query.productId) filter['lines.productId'] = new Types.ObjectId(query.productId);
@@ -119,7 +136,7 @@ export async function listConsignments(query: S.ConsignmentsQuery, ctx?: OpsCont
   if (query.podMissing) filter.legs = { $elemMatch: { kind: 'drop', status: 'done', 'pod.number': { $exists: false }, 'pod.docIds.0': { $exists: false } } };
   if (query.from || query.to) {
     const field = DATE_FIELD[query.dateField ?? 'booked'];
-    filter[field] = { ...(query.from ? { $gte: query.from } : {}), ...(query.to ? { $lte: query.to } : {}) };
+    filter[field] = between(query.from, query.to);
   }
   if (query.q) {
     const rx = { $regex: query.q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
@@ -134,9 +151,15 @@ export async function listConsignments(query: S.ConsignmentsQuery, ctx?: OpsCont
       { 'documents.number': rx },
     ] }];
   }
-  const sort = query.tripId ? { bookedAt: 1, _id: 1 } : { loadedAt: -1, bookedAt: -1, _id: -1 };
+  return filter;
+}
+export const consignmentsSort = (query: { tripId?: string }) => (query.tripId ? { bookedAt: 1, _id: 1 } : { loadedAt: -1, bookedAt: -1, _id: -1 }) as never;
+
+/** The consignments list, paged on the server, for the Consignments screen and the trip's tab (design 3.11.6). */
+export async function listConsignments(query: S.ConsignmentsQuery, ctx?: OpsContext) {
+  const filter = await consignmentsFilter(query);
   const [rows, total] = await Promise.all([
-    Consignment.find(filter).sort(sort as never).skip((query.page - 1) * query.limit).limit(query.limit).lean(),
+    Consignment.find(filter).sort(consignmentsSort(query)).skip((query.page - 1) * query.limit).limit(query.limit).lean(),
     Consignment.countDocuments(filter),
   ]);
   return { data: rows.map((r) => presentConsignment(r as Plain, ctx?.can ?? null)), total, page: query.page, limit: query.limit };
@@ -335,12 +358,12 @@ export async function createOnTrip(trip: Doc, input: S.InlineConsignmentInput, c
   const ready = prepared ?? (await prepareConsignment(input, plain, ctx));
   const legs = plannedLegs(input.legs, plain, ready.data.lines as Plain[], ready.type, settings.lateSplit);
   const consignment = new Consignment({
-    ...ready.data, number: await nextNumber('consignments', 'CN', at), tripId: trip._id, legs, bookedAt: at, status: 'assigned',
+    ...ready.data, number: '—', tripId: trip._id, legs, bookedAt: at, status: 'assigned',
     movements: [{ tripId: trip._id, from: at, reason: 'assigned', by: ctx.actorId }], createdBy: ctx.actorId, updatedBy: ctx.actorId,
   });
   const placed = await attach(trip, consignment, ctx, others as Plain[]);
   const moved = Boolean(placed.added || placed.removed);
-  consignment.set('status', deriveStatus(consignment.toObject() as never, plain as never));
+  consignment.set({ number: await nextNumber('consignments', 'CN', at), status: deriveStatus(consignment.toObject() as never, plain as never) });
   await save(consignment);
   if (moved) {
     trip.set('updatedBy', ctx.actorId);
@@ -481,7 +504,7 @@ export async function putLegs(cid: string, input: S.PutLegsInput, ctx: OpsContex
     const f = await productFacts(line.productId);
     const loaded = lineTotals({ legs: done } as never, line._id, f.volumeCorrected).loaded || Number(line.plannedQty ?? 0);
     const dropLegs = merged.filter((l) => l.kind === 'drop');
-    const planned = dropLegs.reduce((s, l) => s + (l.status === 'done' ? lineTotals({ legs: [l] } as never, line._id, f.volumeCorrected).delivered : Number(((l.planned ?? []) as Plain[]).find((p) => id(p.lineId) === id(line._id))?.qty ?? (dropLegs.length === 1 ? loaded : 0))), 0);
+    const planned = dropLegs.reduce((s, l) => s + (l.status === 'done' ? lineTotals({ legs: [l] } as never, line._id, f.volumeCorrected).arrived : Number(((l.planned ?? []) as Plain[]).find((p) => id(p.lineId) === id(line._id))?.qty ?? (dropLegs.length === 1 ? loaded : 0))), 0);
     const left = round(loaded - planned, 3);
     if (Math.abs(left) > 0.001 && !input.leaveRest && dropLegs.length > 1 && loaded) {
       throw refuse(left > 0 ? `${amountOf(left, String(line.unit))} is not placed on a drop yet. Put it on a drop, or leave the rest to be confirmed.` : `The drops add up to ${amountOf(-left, String(line.unit))} more than is on board.`);
@@ -630,6 +653,15 @@ async function checkCapacity(trip: Doc, extra: Array<{ productId: unknown; m: Pl
   return { notes, warnings: over, overridden: input.override.reason };
 }
 
+type Given = S.LegRecordInput['measures'][number] | Omit<S.LegRecordInput['measures'][number], 'lineId'>;
+/** A measure the way its product is measured, once the figures can be believed. */
+async function measured(f: Awaited<ReturnType<typeof productFacts>>, given: Given, pickup: boolean, cargoKinds: string[]): Promise<Measure> {
+  if (pickup && !cargoKinds.includes(f.kind)) throw refuse(`This company doesn't carry ${CARGO_KIND_NAME[f.kind]}. An owner can change that in Company → Trips.`);
+  if (f.volumeCorrected) await fuelChecks(given, pickup ? '' : ' at offloading');
+  const quantity = quantityOf(f.kind, given, f.decimals);
+  return measure({ volumeCorrected: f.volumeCorrected, unit: f.unit }, { qty: quantity, ambientL: given.ambientL ?? (f.volumeCorrected ? quantity : undefined), tempC: given.tempC, density: given.density, certStd20L: given.certStd20L, gross: given.gross, tare: given.tare, ticketNo: given.ticketNo });
+}
+
 /** The papers given at a pickup or drop, as consignment documents. A type left out is the usual one for the step. */
 async function documentsFor(input: S.LegRecordInput, leg: Plain, ctx: OpsContext, extra: Array<{ code: string; number?: string; driverDocId?: string }> = []) {
   const out: Plain[] = [];
@@ -647,14 +679,16 @@ async function driverShortage(c: Plain) {
   const results: Plain[] = [];
   for (const line of c.lines as Plain[]) {
     const f = await productFacts(line.productId);
-    const { loaded, delivered } = lineTotals(c as never, line._id, f.volumeCorrected);
+    // What came off the truck, refused goods included: those wait for a decision of their own (#102), and charging them
+    // as a shortage as well would charge the driver twice.
+    const { loaded, arrived } = lineTotals(c as never, line._id, f.volumeCorrected);
     if (!loaded) continue;
     const product = f.product;
     const policy = (await ShortagePolicy.findOne({ status: 'active', $or: [{ productId: product._id }, { productGroupId: product.groupId }] }).sort({ productId: -1 }).lean()) as Plain | null;
     const percent = policy
       ? policy.allowanceKind === 'absolute' ? round((Number(policy.allowanceValue) / loaded) * 100, 4) : Number(policy.allowanceValue)
       : Number(product.shortageAllowancePercent ?? (await operationsSettings()).defaultShortageAllowancePercent);
-    const figures = shortageLitres(loaded, delivered, percent, f.volumeCorrected ? 0 : f.decimals);
+    const figures = shortageLitres(loaded, arrived, percent, f.volumeCorrected ? 0 : f.decimals);
     const price = (policy?.pricePerUnit ?? product.shortagePricePerUnit) as { amountMinor: number; currencyId: unknown } | undefined;
     const share = policy?.bearer === 'company' ? 0 : policy?.bearer === 'shared' ? Number(policy.driverSharePercent ?? 50) / 100 : 1;
     const amountMinor = price ? Math.round(figures.netShortL * price.amountMinor * share) : 0;
@@ -702,30 +736,31 @@ export async function recordLeg(cid: string, legId: string, input: S.LegRecordIn
   const order = input.times ? [input.times.arrivedAt, input.times.startedAt, input.times.finishedAt, input.times.leftAt].filter(Boolean).map((v) => new Date(v as unknown as string).getTime()) : [];
   if (order.some((v, i) => i > 0 && v < order[i - 1]!)) throw refuse('The times go in order: in at the gate, started, finished, out of the gate.');
   const lines = consignment.get('lines') as Plain[];
-  const cargoKinds: string[] = (await operationsSettings()).cargoKinds;
+  const { cargoKinds, deliveredOverLoadedPercent } = await operationsSettings();
   const measures: Plain[] = [];
   const extra: Array<{ productId: unknown; m: Plain }> = [];
   for (const given of input.measures) {
     const line = lines.find((l) => id(l._id) === given.lineId);
     if (!line) throw refuse('A measure names a goods line that is not on this consignment.');
     const f = await productFacts(line.productId);
-    if (pickup && !cargoKinds.includes(f.kind)) throw refuse(`This company doesn't carry ${CARGO_KIND_NAME[f.kind]}. An owner can change that in Company → Trips.`);
-    if (f.volumeCorrected) await fuelChecks(given, pickup ? '' : ' at offloading');
-    const quantity = quantityOf(f.kind, given, f.decimals);
-    const m = measure({ volumeCorrected: f.volumeCorrected, unit: f.unit }, { qty: quantity, ambientL: given.ambientL ?? (f.volumeCorrected ? quantity : undefined), tempC: given.tempC, density: given.density, certStd20L: given.certStd20L, gross: given.gross, tare: given.tare, ticketNo: given.ticketNo });
+    const m = await measured(f, given, pickup, cargoKinds);
     const row: Plain = { lineId: line._id, ...m, pieces: given.pieces, accepted: given.accepted, damaged: given.damaged, shortDelivered: given.shortDelivered, docIds: input.docId ? [new Types.ObjectId(input.docId)] : undefined };
     if (!pickup) {
-      // Fuel compares at 20 °C, other cargo in its unit: the running delivered total against what was loaded.
-      const { deliveredOverLoadedPercent } = await operationsSettings();
+      // What the consignee took, or found damaged, is part of what came off the truck (#208).
+      const unit = String(m.unit);
+      for (const [key, what] of [['accepted', 'Accepted'], ['damaged', 'Damaged']] as const) {
+        if (given[key] != null && given[key]! > m.qty + 0.0005) throw refuse(`${what} (${amountOf(given[key]!, unit)}) can't be more than what came off the truck (${amountOf(m.qty, unit)}). Check the figures.`);
+      }
+      // Fuel compares at 20 °C, other cargo in its unit: everything that came off so far against what was loaded.
       const totals = lineTotals(consignment.toObject() as never, line._id, f.volumeCorrected);
       const loadedQty = f.volumeCorrected && volume20(m) == null
         ? summedMeasure((consignment.get('legs') as Plain[]).filter((l) => l.kind === 'pickup' && l.status === 'done').flatMap((l) => (l.actual ?? []) as Plain[]).filter((x) => id(x.lineId) === id(line._id)))?.ambientL as number ?? totals.loaded
         : totals.loaded;
-      const deliveredQty = totals.delivered + (f.volumeCorrected && volume20(m) == null ? Number(m.ambientL ?? m.qty) : comparable(m, f.volumeCorrected));
+      const deliveredQty = totals.arrived + (f.volumeCorrected && volume20(m) == null ? Number(m.ambientL ?? m.qty) : comparable(m, f.volumeCorrected));
       const limit = Number(loadedQty) * (1 + deliveredOverLoadedPercent / 100);
       if (deliveredQty > limit) {
         const at20 = f.volumeCorrected && volume20(m) != null;
-        throw refuse(`Delivered ${Fmt.number(Math.round(deliveredQty))}${at20 ? ' L at 20 °C' : ''} is more than loaded (${Fmt.number(Math.round(Number(loadedQty)))}) by over ${deliveredOverLoadedPercent}%. Check the figures.`);
+        throw refuse(`Delivered ${amountOf(round(deliveredQty, f.decimals), unit)}${at20 ? ' at 20 °C' : ''} is more than loaded (${amountOf(round(Number(loadedQty), f.decimals), unit)}) by over ${deliveredOverLoadedPercent}%. Check the figures.`);
       }
     }
     measures.push(row);
@@ -739,7 +774,8 @@ export async function recordLeg(cid: string, legId: string, input: S.LegRecordIn
   const dispatched = trip.get('dispatchedAt') as Date | undefined;
   const real = (v?: unknown) => { const d = v ? new Date(v as string) : undefined; return d && d <= at && (!dispatched || d >= dispatched) ? d : undefined; };
   const gateIn = real(input.times?.arrivedAt);
-  if (index >= 0) await arriveAt(trip, index, gateIn ?? at, ctx, 'office');
+  // The record is in, so nobody is asked for the photo it was typed from (#210).
+  if (index >= 0) await arriveAt(trip, index, gateIn ?? at, ctx, 'office', 'recorded');
   const gateOut = real(input.times?.leftAt);
   if (index >= 0 && gateOut && !stops[index]!.leftAt && (!stops[index]!.arrivedAt || gateOut >= (stops[index]!.arrivedAt as Date))) stops[index]!.leftAt = gateOut;
   const step = pickup ? 'loading' : 'delivery';
@@ -776,18 +812,15 @@ export async function recordLeg(cid: string, legId: string, input: S.LegRecordIn
   }
   consignment.set({ status: deriveStatus(consignment.toObject() as never, trip.toObject() as never), leadKm: leadKm(trip.toObject().stops as never, consignment.toObject() as never), updatedBy: ctx.actorId });
   await save(consignment, pickup ? 'This pickup is already recorded.' : 'Already delivered.');
+  let reached = index;
   // The trip's last drop: the stops that follow at the same place (the end, at the depot) are reached too.
   const tripConsignments = (await Consignment.find({ tripId: trip._id }).lean()) as unknown as ConsignmentP[];
   if (!pickup && index >= 0 && working(tripConsignments, trip._id).every((c) => drops(c).every((l) => l.status === 'done') || isFinished(c))) {
     const cum = cumulativeKm(stops as never);
-    for (let i = index + 1; i < stops.length; i += 1) if (cum[i]! <= cum[index]! + 0.01) await arriveAt(trip, i, at, ctx, 'office');
+    for (let i = index + 1; i < stops.length; i += 1) if (cum[i]! <= cum[index]! + 0.01) { await arriveAt(trip, i, at, ctx, 'office'); reached = i; }
   }
-  const tracking = trip.get('tracking');
-  if (tracking && index >= 0) trip.set('tracking.km', Math.max(Number(tracking.km ?? 0), cumulativeKm(stops as never)[index]!));
   for (const warning of capacity.warnings ?? []) await log(ctx, at, `Over capacity${capacity.overridden ? `, recorded by ${ctx.name}: ${capacity.overridden}` : ''}: ${warning}`, { tripId: trip._id });
-  trip.markModified('stops');
-  trip.set('updatedBy', ctx.actorId);
-  await save(trip);
+  await saveArrival(trip, reached, ctx);
   const events = await afterLegs(trip._id, at, ctx);
   if (input.docId) {
     await markRecorded(input.docId, trip._id, String(consignment.get('number')), `${pickup ? 'Loading' : 'Delivery'} confirmed · ${consignment.get('number')}`);
@@ -802,6 +835,38 @@ export async function recordLeg(cid: string, legId: string, input: S.LegRecordIn
   const papers = [...(pickup ? beyondBooked(fresh, leg, measures) : []), ...await repeatedPapers(cid, [...(input.documents ?? []).map((d) => d.number), input.pod?.number])];
   for (const warning of papers) await log(ctx, at, warning, { tripId: trip._id });
   return { ...out, checks: { capacity: { notes: capacity.notes, warnings: capacity.warnings ?? [] }, papers: { warnings: papers } } };
+}
+
+/**
+ * Saves the trip after a pickup or drop was recorded at one of its stops. The record is already in, so a position
+ * report saved in between must not lose the arrival (or the messages after it): the stops' times go onto the fresh trip.
+ */
+async function saveArrival(trip: Doc, reached: number, ctx: OpsContext) {
+  const times = new Map(((trip.toObject() as Plain).stops as StopP[]).map((s) => [id(s._id), s as StopP & { arrivedVia?: string }]));
+  const events = (trip.get('events') ?? []) as string[];
+  let doc = trip;
+  for (let attempt = 0; ; attempt += 1) {
+    const stops = doc.get('stops') as Array<StopP & { arrivedVia?: string }>;
+    if (doc !== trip) {
+      for (const s of stops) {
+        const was = times.get(id(s._id));
+        if (was?.arrivedAt && !s.arrivedAt) Object.assign(s, { arrivedAt: was.arrivedAt, arrivedVia: was.arrivedVia });
+        if (was?.leftAt && !s.leftAt) s.leftAt = was.leftAt;
+      }
+      if (events.includes('arrived_offloading')) recordEvent(doc, 'arrived_offloading', new Date(), ctx.actorId);
+    }
+    const tracking = doc.get('tracking');
+    if (tracking && reached >= 0) doc.set('tracking.km', Math.max(Number(tracking.km ?? 0), cumulativeKm(stops as never)[reached]!));
+    doc.markModified('stops');
+    doc.set('updatedBy', ctx.actorId);
+    try {
+      await doc.save();
+      return;
+    } catch (err) {
+      if ((err as { name?: string }).name !== 'VersionError' || attempt >= 4) throw err;
+      doc = await tripOf(trip._id);
+    }
+  }
 }
 
 /**
@@ -908,7 +973,8 @@ async function afterPickup(trip: Plain, c: Plain, leg: Plain, measures: Plain[],
       wa: { template: 'loading_confirmed', values: [String(trip.number), qty, to] },
     }, ctx);
   }
-  await log(ctx, at, `Loaded ${qty} · ${c.number}`, { tripId: trip._id });
+  // Logged as it happens, after the arrival it made (#210).
+  await log(ctx, new Date(), `Loaded ${qty} · ${c.number}`, { tripId: trip._id });
   const variables = { 'place.name': await placeName(leg.placeId), 'document.number': invoice ?? '', 'consignment.number': String(c.number), ...customValues('consignment', c.custom) };
   if (events.includes('loaded')) await announce('trip.loaded', trip, ctx, { variables, ref: { kind: 'consignments', id: c._id } });
   await announce('consignment.loaded', trip, ctx, { variables, ref: { kind: 'consignments', id: c._id } });
@@ -956,7 +1022,7 @@ async function afterDrop(trip: Plain, c: Plain, leg: Plain, measures: Plain[], i
       refId: `${cid}-shortage`,
     }, ctx);
   }
-  await log(ctx, at, `Delivered · ${pod || c.number}${shortage ? ` · ${amountOf(Number(shortage.lossL), String(shortage.unit))} transit loss` : ''}`, { tripId: trip._id });
+  await log(ctx, new Date(), `Delivered · ${[c.number, pod].filter(Boolean).join(' · ')}${shortage ? ` · ${amountOf(Number(shortage.lossL), String(shortage.unit))} transit loss` : ''}`, { tripId: trip._id });
   const variables = { 'place.name': await placeName(leg.placeId), 'document.number': pod, 'consignment.number': String(c.number), ...customValues('consignment', c.custom) };
   if (events.includes('delivered')) await announce('trip.delivered', trip, ctx, { variables, ref: { kind: 'consignments', id: c._id } });
   await announce('consignment.delivered', trip, ctx, { variables, ref: { kind: 'consignments', id: c._id } });
@@ -981,7 +1047,10 @@ export async function recordAtStop(tripId: string, stopId: string, input: S.Stop
       results.push({ consignmentId, legId, number: c.number, ok: false, error: (err as Error).message });
     }
   }
-  return { recorded: results.filter((r) => r.ok).length, results };
+  const recorded = results.filter((r) => r.ok).length;
+  // Nothing went in: that is a refusal, not a save with nothing in it (#152).
+  if (!recorded && results.length) throw refuse([...new Set(results.map((r) => String(r.error)))].join(' '), results);
+  return { recorded, results };
 }
 
 /* ---------- Papers ---------- */
@@ -1064,6 +1133,9 @@ export async function recordLoading(input: S.LoadingInput, ctx: OpsContext) {
   let leg = match?.leg;
   const held: Held = {};
   if (!consignment) {
+    // What refuses the load is checked before its consignment is made, so a refused one takes no number and no
+    // screen ever sees a consignment that is about to go again (#204, #222).
+    await loadingRefusal(trip, input, ctx);
     const blank = (v?: string) => (v && v.trim() && v.trim() !== '—' ? v.trim() : undefined);
     consignment = await createOnTrip(trip, {
       lines: [{ productId: input.productId, plannedQty: trip.get('plannedQty') ?? undefined }],
@@ -1090,6 +1162,19 @@ export async function recordLoading(input: S.LoadingInput, ctx: OpsContext) {
     return recorded;
   }
   return recordLeg(String(consignment._id), String(leg!._id), { measures: [{ lineId: String(line._id), ...m }], docId, custom }, { ...ctx, can: (r, a) => (r === 'consignments' && a === 'update') || ctx.can(r, a) }, [{ code: 'LOADING_INVOICE', number: invoiceNo, driverDocId: docId }]);
+}
+
+/** Refuses a load whose figures, capacity, photo or company fields would be refused anyway, before anything is saved. */
+async function loadingRefusal(trip: Doc, input: S.LoadingInput, ctx: OpsContext) {
+  const f = await productFacts(input.productId);
+  const m = await measured(f, input, true, (await operationsSettings()).cargoKinds);
+  await checkCapacity(trip, [{ productId: input.productId, m: m as unknown as Plain }], { measures: [] } as never, ctx);
+  await stepCustom('consignments', 'loading', input.custom);
+  if (input.docId) {
+    const doc = await DriverDocument.findById(input.docId).select('tripId status').lean<Plain>();
+    if (!doc || id(doc.tripId) !== id(trip._id)) throw refuse('That document belongs to another trip.');
+    if (doc.status !== 'new') throw conflict('That document was already handled.');
+  }
 }
 
 /** Today's delivery body: records the consignment's next drop (its only one, for a one-load trip). */

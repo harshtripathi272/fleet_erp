@@ -6,7 +6,8 @@ import { Currency } from '../finance/models/currency.model.js';
 import { Vehicle } from '../fleet/models/vehicle.model.js';
 import { Place } from '../geography/models/place.model.js';
 import { Party } from '../parties/models/party.model.js';
-import { listConsignments, seesRevenue } from './consignments.service.js';
+import { consignmentsFilter, consignmentsSort, presentConsignment, seesRevenue } from './consignments.service.js';
+import { Consignment } from './models/cargo.model.js';
 import { Trip } from './models/trip.model.js';
 import type * as S from './operations.schema.js';
 import type { OpsContext } from './support.js';
@@ -22,9 +23,11 @@ type Row = { c: Plain; trip?: Plain; plate?: string; product?: Plain; names: (id
 interface Column { key: string; label: string; money?: boolean; value: (r: Row) => string | number | undefined }
 
 const legs = (c: Plain, kind: 'pickup' | 'drop') => ((c.legs ?? []) as Plain[]).filter((l) => l.kind === kind && l.status !== 'skipped');
+const unitOf = (c: Plain) => String((c.lines as Plain[] | undefined)?.[0]?.unit ?? '');
+/** Loaded, or delivered as the consignee took it, in the first goods line's unit: goods in another unit aren't added in. */
 const doneQty = (c: Plain, kind: 'pickup' | 'drop') => {
   const done = legs(c, kind).filter((l) => l.status === 'done');
-  return done.length ? done.flatMap((l) => (l.actual ?? []) as Plain[]).reduce((s, m) => s + Number(kind === 'drop' ? m.accepted ?? m.qty : m.qty), 0) : undefined;
+  return done.length ? done.flatMap((l) => (l.actual ?? []) as Plain[]).filter((m) => !m.unit || m.unit === unitOf(c)).reduce((s, m) => s + Number(kind === 'drop' ? m.accepted ?? m.qty : m.qty), 0) : undefined;
 };
 const firstAt = (c: Plain, kind: 'pickup' | 'drop', last = false) => {
   const done = legs(c, kind).filter((l) => l.recordedAt).sort((a, b) => String(a.recordedAt).localeCompare(String(b.recordedAt)));
@@ -43,6 +46,7 @@ export const COLUMNS: Column[] = [
   } },
   { key: 'lrNo', label: 'Consignment note', value: (r) => ((r.c.references as Plain | undefined)?.lrNo as string | undefined) ?? (r.c.number as string) },
   { key: 'product', label: 'Product', value: (r) => r.product?.name as string | undefined },
+  /** The furthest it got: delivered, else loaded, else booked. The Loaded and Delivered columns keep the two apart. */
   { key: 'quantity', label: 'Quantity', value: (r) => round(doneQty(r.c, 'drop') ?? doneQty(r.c, 'pickup') ?? ((r.c.lines as Plain[] | undefined)?.[0]?.plannedQty as number | undefined)) },
   { key: 'unit', label: 'Unit', value: (r) => (r.c.lines as Plain[] | undefined)?.[0]?.unit as string | undefined },
   { key: 'route', label: 'Route', value: (r) => {
@@ -76,69 +80,93 @@ export const COLUMNS: Column[] = [
   { key: 'currency', label: 'Currency', money: true, value: (r) => r.currency?.code as string | undefined },
   { key: 'priced', label: 'Priced', money: true, value: (r) => (r.c.revenue as Plain | undefined)?.status as string | undefined },
 ];
-export const DEFAULT_COLUMNS = ['tripNo', 'vehicleNo', 'invoiceDate', 'lrNo', 'product', 'quantity', 'unit', 'route', 'leadKm'];
+export const DEFAULT_COLUMNS = ['tripNo', 'vehicleNo', 'invoiceDate', 'lrNo', 'product', 'loadedQty', 'deliveredQty', 'unit', 'route', 'leadKm'];
 
 export type ReportQuery = S.ConsignmentsQuery & { columns?: string };
 
-export async function consignmentReport(query: ReportQuery, ctx: OpsContext) {
-  const money = seesRevenue(ctx.can);
-  const available = COLUMNS.filter((c) => money || !c.money);
-  const asked = (query.columns ?? '').split(',').map((s) => s.trim()).filter(Boolean);
-  const columns = (asked.length ? asked : DEFAULT_COLUMNS).map((k) => available.find((c) => c.key === k)).filter((c): c is Column => Boolean(c));
-  const { columns: _c, ...filters } = query;
-  const page = await listConsignments({ ...filters, page: query.page ?? 1, limit: Math.min(Number(query.limit ?? 500), 500) } as S.ConsignmentsQuery, ctx);
-  const rows = page.data as Plain[];
-  const tripIds = rows.map((c) => c.tripId).filter(Boolean);
-  const trips = new Map((await Trip.find({ _id: { $in: tripIds } }).select('number vehicleId').lean()).map((t) => [String(t._id), t as Plain]));
+/** How many rows the screen shows at most. The totals and the downloads always cover every consignment that matches. */
+export const REPORT_ROWS = 500;
+
+/** The records the rows name, looked up once for the rows being made. */
+async function lookups(rows: Plain[]) {
+  const trips = new Map((await Trip.find({ _id: { $in: rows.map((c) => c.tripId).filter(Boolean) } }).select('number vehicleId').lean()).map((t) => [String(t._id), t as Plain]));
   const plates = new Map((await Vehicle.find({ _id: { $in: [...trips.values()].map((t) => t.vehicleId) } }).select('registrationNumber').lean()).map((v) => [String(v._id), String((v as Plain).registrationNumber)]));
   const products = new Map((await Product.find({ _id: { $in: rows.map((c) => c.productId).filter(Boolean) } }).select('name').lean()).map((p) => [String(p._id), p as Plain]));
   const partyIds = rows.flatMap((c) => [c.customerId, c.consignorPartyId, c.consigneePartyId]).filter(Boolean);
   const parties = new Map((await Party.find({ _id: { $in: partyIds } }).select('name').lean()).map((p) => [String(p._id), String((p as Plain).name)]));
   const placeIds = rows.flatMap((c) => ((c.legs ?? []) as Plain[]).map((l) => l.placeId)).filter(Boolean);
   const places = new Map((await Place.find({ _id: { $in: placeIds } }).select('name').lean()).map((p) => [String(p._id), String((p as Plain).name)]));
-  const currencies = new Map((await Currency.find({ _id: { $in: rows.map((c) => (c.revenue as Plain | undefined)?.currencyId).filter(Boolean) } }).select('code minorUnits').lean()).map((x) => [String(x._id), x as Plain]));
-  const table = rows.map((c) => {
-    const trip = c.tripId ? trips.get(String(c.tripId)) : undefined;
-    const r: Row = {
-      c, trip, plate: trip ? plates.get(String(trip.vehicleId)) : undefined, product: products.get(String(c.productId)),
-      names: (id) => (id ? parties.get(String(id)) : undefined), place: (id) => (id ? places.get(String(id)) : undefined),
-      currency: currencies.get(String((c.revenue as Plain | undefined)?.currencyId)),
-    };
-    return Object.fromEntries(columns.map((col) => [col.key, col.value(r) ?? null]));
-  });
-  // Totals: the count, the quantity per unit, the distance, and money per currency.
-  const quantities = new Map<string, number>();
+  return { trips, plates, products, parties, places };
+}
+
+export async function consignmentReport(query: ReportQuery, ctx: OpsContext, all = false) {
+  const money = seesRevenue(ctx.can);
+  const available = COLUMNS.filter((c) => money || !c.money);
+  const asked = (query.columns ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+  const columns = (asked.length ? asked : DEFAULT_COLUMNS).map((k) => available.find((c) => c.key === k)).filter((c): c is Column => Boolean(c));
+  const filter = await consignmentsFilter(query);
+  const currencies = new Map((await Currency.find().select('code minorUnits').lean()).map((x) => [String(x._id), x as Plain]));
+
+  const table: Plain[] = [];
+  const add = async (rows: Plain[]) => {
+    const { trips, plates, products, parties, places } = await lookups(rows);
+    for (const c of rows) {
+      const trip = c.tripId ? trips.get(String(c.tripId)) : undefined;
+      const r: Row = {
+        c, trip, plate: trip ? plates.get(String(trip.vehicleId)) : undefined, product: products.get(String(c.productId)),
+        names: (id) => (id ? parties.get(String(id)) : undefined), place: (id) => (id ? places.get(String(id)) : undefined),
+        currency: currencies.get(String((c.revenue as Plain | undefined)?.currencyId)),
+      };
+      table.push(Object.fromEntries(columns.map((col) => [col.key, col.value(r) ?? null])));
+    }
+  };
+
+  // Every consignment that matches counts in the totals (#278): how many, the weights per unit, the distance, and
+  // money per currency. The rows are made a batch at a time, so a long period doesn't hold every record at once.
+  const quantities = new Map<string, { qty: number; loaded: number; delivered: number }>();
   const amounts = new Map<string, { amountMinor: number; minorUnits: number }>();
-  let km = 0;
-  for (const c of rows) {
-    const unit = String((c.lines as Plain[] | undefined)?.[0]?.unit ?? '');
-    const q = doneQty(c, 'drop') ?? doneQty(c, 'pickup') ?? Number((c.lines as Plain[] | undefined)?.[0]?.plannedQty ?? 0);
-    quantities.set(unit, (quantities.get(unit) ?? 0) + q);
+  const limit = all ? Number.POSITIVE_INFINITY : Math.min(Number(query.limit ?? REPORT_ROWS), REPORT_ROWS);
+  const skip = all ? 0 : (Number(query.page ?? 1) - 1) * limit;
+  let km = 0, total = 0;
+  let batch: Plain[] = [];
+  for await (const doc of Consignment.find(filter).sort(consignmentsSort(query)).allowDiskUse(true).lean().cursor()) {
+    const c = doc as Plain;
+    const unit = unitOf(c);
+    const loaded = doneQty(c, 'pickup'), delivered = doneQty(c, 'drop');
+    const was = quantities.get(unit) ?? { qty: 0, loaded: 0, delivered: 0 };
+    quantities.set(unit, {
+      qty: was.qty + (delivered ?? loaded ?? Number((c.lines as Plain[] | undefined)?.[0]?.plannedQty ?? 0)),
+      loaded: was.loaded + (loaded ?? 0), delivered: was.delivered + (delivered ?? 0),
+    });
     km += Number(c.leadKm ?? 0);
     const rev = c.revenue as Plain | undefined;
     const cur = rev?.currencyId ? currencies.get(String(rev.currencyId)) : undefined;
     if (money && cur && rev?.totalMinor !== undefined) {
-      const was = amounts.get(String(cur.code)) ?? { amountMinor: 0, minorUnits: Number(cur.minorUnits ?? 2) };
-      amounts.set(String(cur.code), { ...was, amountMinor: was.amountMinor + Number(rev.totalMinor) });
+      const sum = amounts.get(String(cur.code)) ?? { amountMinor: 0, minorUnits: Number(cur.minorUnits ?? 2) };
+      amounts.set(String(cur.code), { ...sum, amountMinor: sum.amountMinor + Number(rev.totalMinor) });
     }
+    if (total >= skip && total < skip + limit) batch.push(presentConsignment(c, ctx.can));
+    total += 1;
+    if (batch.length >= REPORT_ROWS) { await add(batch); batch = []; }
   }
+  if (batch.length) await add(batch);
   return {
     columns: columns.map(({ key, label, money: m }) => ({ key, label, money: Boolean(m) })),
     rows: table,
     totals: {
-      count: page.total,
-      quantities: [...quantities].map(([unit, qty]) => ({ unit, qty: round(qty) })),
+      count: total,
+      quantities: [...quantities].map(([unit, q]) => ({ unit, qty: round(q.qty), loaded: round(q.loaded), delivered: round(q.delivered) })),
       km: Math.round(km),
       money: [...amounts].map(([currency, a]) => ({ currency, amountMinor: a.amountMinor, minorUnits: a.minorUnits })),
     },
     available: available.map(({ key, label, money: m }) => ({ key, label, money: Boolean(m) })),
-    total: page.total,
+    total,
   };
 }
 
-/** The report as a file: exactly the columns and filters asked for. */
+/** The report as a file: exactly the columns and filters asked for, with every consignment that matches. */
 export async function consignmentReportFile(query: ReportQuery, ctx: OpsContext, kind: 'xlsx' | 'csv') {
-  const report = await consignmentReport({ ...query, page: 1, limit: 500 } as ReportQuery, ctx);
+  const report = await consignmentReport(query, ctx, true);
   const sheet = [report.columns.map((c) => c.label), ...report.rows.map((r) => report.columns.map((c) => r[c.key] as string | number | null))];
   return kind === 'xlsx'
     ? { body: xlsx('Consignments', sheet), mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', name: 'consignments.xlsx' }

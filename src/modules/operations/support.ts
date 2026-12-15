@@ -109,14 +109,18 @@ export async function activeDriver(id: unknown) {
 
 /* ---------- Numbers ---------- */
 
+/** The year a document belongs to, in the company's time zone. A calendar date (midnight UTC) is already a day, not a moment. */
+const yearOf = (at: Date) => (at.getTime() % 86_400_000 === 0 ? at.toISOString() : Fmt.date(at, { ...Fmt.regional(), dateFormat: 'YYYY-MM-DD' })).slice(2, 4);
+
 /**
  * The next document number. A numbering series for the document (e.g. "trips") is used when one is
- * active; otherwise PREFIX/YY/0001, counted per prefix and year.
+ * active; otherwise PREFIX/YY/0001, counted per prefix and year. Take it last, once nothing else can refuse the
+ * record: a number is never handed out twice, so a save that still fails after this leaves a gap.
  */
 export async function nextNumber(entity: string, prefix: string, at = new Date()) {
   const fromSeries = await nextCodeFor(entity, {});
   if (fromSeries) return fromSeries;
-  const key = `${prefix}/${String(at.getUTCFullYear()).slice(-2)}`;
+  const key = `${prefix}/${yearOf(at)}`;
   const counter = await OpsCounter.findOneAndUpdate({ _id: key }, { $inc: { seq: 1 } }, { upsert: true, returnDocument: 'after' }).lean();
   return `${key}/${String((counter as { seq: number }).seq).padStart(4, '0')}`;
 }

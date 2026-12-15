@@ -177,14 +177,21 @@ export async function convertNomination(id: string, input: S.ConvertInput, ctx: 
   return present(nomination.toObject());
 }
 
-export async function cancelNomination(id: string, ctx: OpsContext) {
+/** Cancelled, with why when given. A customer it was already sent to is told when the person asks for it (#371). */
+export async function cancelNomination(id: string, input: S.CancelNominationInput, ctx: OpsContext) {
   need(ctx, 'nominations', 'update');
   const at = new Date();
   const nomination = await loadOr404(Nomination, id, 'Nomination');
   if (nomination.get('status') === 'converted') throw conflict('Cancel its trips instead.');
   if (nomination.get('status') === 'cancelled') throw conflict('Already cancelled.');
-  nomination.set({ status: 'cancelled', updatedBy: ctx.actorId });
+  const sent = ['sent', 'accepted'].includes(String(nomination.get('status')));
+  nomination.set({ status: 'cancelled', ...(input.reason ? { cancelReason: input.reason } : {}), updatedBy: ctx.actorId });
   await save(nomination);
-  await log(ctx, at, `${nomination.get('number')} cancelled`, { entity: 'nominations', entityId: nomination._id });
+  await resolve(`${nomination._id}-accepted`, 'Cancelled');
+  const why = input.reason ? `: ${input.reason}` : '';
+  if (sent && input.tellCustomer) {
+    await post(customerThread(nomination.get('customerId')), at, { from: 'me', title: `Nomination ${nomination.get('number')} cancelled`, text: input.reason ? `${input.reason.replace(/\.?\s*$/, '')}.` : 'We are sorry: these trucks are no longer coming.' }, ctx);
+  }
+  await log(ctx, at, `${nomination.get('number')} cancelled${why}${sent && input.tellCustomer ? '. The customer was told' : ''}`, { entity: 'nominations', entityId: nomination._id });
   return present(nomination.toObject());
 }

@@ -13,7 +13,7 @@ import { operationsSettings } from './settings.js';
 import {
   activeDriver, activeRecord, baseCurrency, conflict, driverThread, formatMoney, log, need, post, present, queue, refuse, resolve, save, toBase, type OpsContext,
 } from './support.js';
-import { assertFree, buildStops, closeEarly, createTrip, placeName, presentTrip, refigureStops, truckFacts } from './trips.service.js';
+import { afterEarlyClose, assertFree, buildStops, closeEarly, closeTripOnly, createTrip, placeName, presentTrip, refigureStops, truckFacts } from './trips.service.js';
 import { attach, presentConsignment } from './consignments.service.js';
 import { isFinished, isLoaded, summedMeasure } from './legs.js';
 import { Types } from 'mongoose';
@@ -124,38 +124,31 @@ async function transferLoad(trip: Doc, consignments: Doc[], input: S.Undelivered
   const plan = [{ placeId: truck.placeId ?? here, kind: 'start' }, { placeId: here, kind: 'load' }, ...remaining.map((s) => ({ placeId: String(s.placeId), kind: s.kind }))] as NonNullable<S.CreateTripInput['stops']>;
   await buildStops(plan);
 
+  // Only the old trip itself closes first, because the driver and trailer may go on with the load. What follows from it
+  // (the truck's place and tank, its next trip, its money requests) waits until the load is on the new trip, so a
+  // transfer that fails half way leaves everything as it was (#277).
+  const close = { reason: why, placeId: here, closingFuelL: input.closingFuelL, requestNote: 'The load moved to another truck' };
+  const before = { tracking: old.tracking, loads: consignments.map((c) => { const p = c.toObject() as Plain; return { _id: p._id, tripId: p.tripId, movements: p.movements, outcome: p.outcome, legs: p.legs, leadKm: p.leadKm }; }) };
   trip.set({ undelivered: { outcome: 'transfer', reasonId: reason._id, reason: why, at, by: ctx.actorId } });
-  await closeEarly(trip, { reason: why, placeId: here, closingFuelL: input.closingFuelL, requestNote: 'The load moved to another truck' }, at, ctx);
-  let created: Plain;
+  await closeTripOnly(trip, close, at, ctx);
+  let created: Plain | undefined;
   try {
     created = await createTrip({
       customerId: String(old.customerId), vehicleId: input.vehicleId, driverId, trailerId: input.trailerId, productId: old.productId ? String(old.productId) : undefined,
       plannedQty: old.plannedQty as number | undefined, plannedStart: at, stops: plan, custom: old.custom as Plain | undefined,
     } as S.CreateTripInput, ctx, { nominationId: old.nominationId, transferredFromTripId: trip._id });
+    await moveLoads(trip, consignments, String(created.id), why, at, ctx);
   } catch (err) {
     // The checks above passed, so something changed in between: the load stays on the old trip.
-    trip.set({ active: true, endedAt: undefined, stopReason: undefined, closingFuelL: undefined, undelivered: undefined });
+    for (const { _id, ...was } of before.loads) await Consignment.updateOne({ _id, tripId: { $ne: was.tripId } }, { $set: Object.fromEntries(Object.entries(was).filter(([, v]) => v !== undefined)), ...(was.outcome ? {} : { $unset: { outcome: 1 } }), $inc: { version: 1 } });
+    if (created) await Trip.updateOne({ _id: created.id }, { $set: { active: false, cancelledAt: at, cancelReason: 'The load could not be moved to this truck' }, $inc: { version: 1 } });
+    trip.set({ active: true, endedAt: undefined, stopReason: undefined, closingFuelL: undefined, undelivered: undefined, tracking: before.tracking });
     await save(trip);
     throw err;
   }
-  // Each consignment moves with what it has done; its pickups and drops still to come find the new trip's stops.
-  const newTrip = await Trip.findById(created.id);
-  for (const c of consignments) {
-    const plainC = c.toObject() as Plain;
-    const outcome = (plainC.outcome as Plain | undefined) ?? {};
-    const movements = ((plainC.movements ?? []) as Plain[]).map((m) => (String(m.tripId) === String(trip._id) && !m.to ? { ...m, to: at } : m));
-    c.set({
-      tripId: created.id, movements: [...movements, { tripId: created.id, from: at, reason: `transferred: ${why}`, by: ctx.actorId }],
-      outcome: { ...outcome, transfers: [...((outcome.transfers as Plain[] | undefined) ?? []), { fromTripId: trip._id, toTripId: created.id, at, by: ctx.actorId, reason: why }] }, updatedBy: ctx.actorId,
-    });
-    for (const leg of c.get('legs') as Plain[]) if (leg.status === 'planned') { leg.stopId = undefined; leg.tripId = undefined; }
-    c.markModified('legs');
-    await attach(newTrip!, c, ctx);
-    await save(c);
-  }
-  await save(newTrip!);
   trip.set('transferredToTripId', created.id);
   await save(trip);
+  await afterEarlyClose(trip, close, at, ctx);
 
   const name = await placeName(here);
   if (old.driverId) await post(driverThread(old.driverId), at, { title: `${old.number} closed`, text: `${why}. The load moves to ${truck.plate} at ${name}.`, wa: { template: 'trip_closed', values: [String(old.number), `${why}; the load moves to ${truck.plate} at ${name}`] } }, ctx);
@@ -163,7 +156,26 @@ async function transferLoad(trip: Doc, consignments: Doc[], input: S.Undelivered
   await log(ctx, at, `Load ${numbers(consignments)} moved to ${created.number} (${truck.plate}) at ${name}: ${why}`, { tripId: trip._id });
   await log(ctx, at, `Carries ${numbers(consignments)} from ${old.number}`, { tripId: created.id });
   await announce('trip.load_transferred', created, ctx, { variables: { reason: why, 'place.name': name } });
-  return created;
+  return presentTrip((await Trip.findById(created.id).lean()) as Plain);
+}
+
+/** Each consignment moves with what it has done; its pickups and drops still to come find the new trip's stops. */
+async function moveLoads(trip: Doc, consignments: Doc[], toTripId: string, why: string, at: Date, ctx: OpsContext) {
+  const newTrip = await Trip.findById(toTripId);
+  for (const c of consignments) {
+    const plainC = c.toObject() as Plain;
+    const outcome = (plainC.outcome as Plain | undefined) ?? {};
+    const movements = ((plainC.movements ?? []) as Plain[]).map((m) => (String(m.tripId) === String(trip._id) && !m.to ? { ...m, to: at } : m));
+    c.set({
+      tripId: toTripId, movements: [...movements, { tripId: toTripId, from: at, reason: `transferred: ${why}`, by: ctx.actorId }],
+      outcome: { ...outcome, transfers: [...((outcome.transfers as Plain[] | undefined) ?? []), { fromTripId: trip._id, toTripId, at, by: ctx.actorId, reason: why }] }, updatedBy: ctx.actorId,
+    });
+    for (const leg of c.get('legs') as Plain[]) if (leg.status === 'planned') { leg.stopId = undefined; leg.tripId = undefined; }
+    c.markModified('legs');
+    await attach(newTrip!, c, ctx);
+    await save(c);
+  }
+  await save(newTrip!);
 }
 
 /* ---------- Write it off ---------- */
