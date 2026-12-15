@@ -89,6 +89,8 @@ export function Customise({ def, onClose, onEditField }: { def: Rec; onClose: ()
 
   const original = JSON.stringify({ master: saved.data?.master ?? {}, sections: saved.data?.sections ?? [], fields: saved.data?.fields ?? [], choices: saved.data?.choices ?? [] });
   const dirty = JSON.stringify(draft) !== original;
+  const customised = Boolean(Object.keys(saved.data?.master ?? {}).length || saved.data?.sections?.length || saved.data?.fields?.length || saved.data?.choices?.length);
+  const [resetting, setResetting] = useState(false);
   const save = async (body: Layout) => {
     setBusy(true);
     try {
@@ -112,10 +114,20 @@ export function Customise({ def, onClose, onEditField }: { def: Rec; onClose: ()
     <Drawer open title={`Customise ${String(def.label).toLowerCase()}`} onClose={onClose} width={960}
       footer={
         <>
-          <Button tone="quiet" disabled={busy} onClick={() => void save({ master: {}, sections: [], fields: [], choices: [] })}>Reset everything to the default</Button>
-          <span className="spacer" />
-          <Button tone="quiet" disabled={!dirty || busy} onClick={() => setDraft(null)}>Discard changes</Button>
-          <Button tone="primary" busy={busy} disabled={!dirty} onClick={() => void save(draft)}>Save changes</Button>
+          {resetting ? (
+            <>
+              <span className="drawer-ask">Reset {String(def.label).toLowerCase()}? Every name, hidden field, section and choice you changed here goes back to the default. The company's own fields and all records stay.</span>
+              <Button tone="quiet" disabled={busy} onClick={() => setResetting(false)}>Keep them</Button>
+              <Button tone="danger" busy={busy} onClick={() => void save({ master: {}, sections: [], fields: [], choices: [] }).then(() => setResetting(false))}>Reset everything</Button>
+            </>
+          ) : (
+            <>
+              <Button tone="quiet" disabled={busy || !customised} onClick={() => setResetting(true)}>Reset everything to the default</Button>
+              <span className="spacer" />
+              <Button tone="quiet" disabled={!dirty || busy} onClick={() => setDraft(null)}>Discard changes</Button>
+              <Button tone="primary" busy={busy} disabled={!dirty} onClick={() => void save(draft)}>Save changes</Button>
+            </>
+          )}
         </>
       }>
       <div className="customise">
@@ -171,8 +183,8 @@ export function Customise({ def, onClose, onEditField }: { def: Rec; onClose: ()
                         <span className="cust-path">{f.path}</span>
                       </td>
                       <td><input className="input" aria-label={`Hint for ${f.codeLabel ?? f.label}`} placeholder={String(f.hint ?? "")} value={l.hint ?? ""} onChange={(e) => setField(f.path, { hint: e.target.value || undefined })} /></td>
-                      <td><Switch label={`Show ${f.codeLabel ?? f.label}`} checked={!l.hidden} disabled={Boolean(f.systemRequired)} onChange={(on) => setField(f.path, { hidden: on ? undefined : true })} /></td>
-                      <td><Switch label={`Require ${f.codeLabel ?? f.label}`} checked={Boolean(f.systemRequired || l.required)} disabled={Boolean(f.systemRequired) || inList} onChange={(on) => setField(f.path, { required: on || undefined })} /></td>
+                      <td><Switch label={`Show ${f.codeLabel ?? f.label}`} checked={!l.hidden} disabled={Boolean(f.systemRequired)} onChange={(on) => setField(f.path, on ? { hidden: undefined } : { hidden: true, required: undefined })} /></td>
+                      <td><Switch label={`Require ${f.codeLabel ?? f.label}`} checked={Boolean(f.systemRequired || l.required)} disabled={Boolean(f.systemRequired) || inList || Boolean(l.hidden)} onChange={(on) => setField(f.path, { required: on || undefined })} /></td>
                       <td>{depth(f.path) === 0 && <Switch label={`Show ${f.codeLabel ?? f.label} as a list column`} checked={Boolean(l.column)} onChange={(on) => setField(f.path, { column: on || undefined })} />}</td>
                       <td>
                         {depth(f.path) === 0 && (

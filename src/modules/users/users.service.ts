@@ -29,6 +29,17 @@ async function assertOwnerRemains(userId: string, stillOwner: boolean) {
   if (!others) throw new ConflictError('At least one active owner must remain. Make another user an owner first.');
 }
 
+/**
+ * A phone number signs in one account: with two, neither could (#256). Numbers are compared as signing in does,
+ * with or without the plus.
+ */
+export async function assertPhoneFree(phone: unknown, exceptUserId?: unknown) {
+  const digits = String(phone ?? '').replace(/^\+/, '');
+  if (!digits) return;
+  const other = await User.findOne({ phone: { $in: [digits, `+${digits}`] }, _id: { $ne: exceptUserId as Types.ObjectId | undefined } }).select('name').lean<{ name: string }>();
+  if (other) throw new ConflictError(`${other.name} already signs in with this phone number`, { phone: ['Another account signs in with this number'] });
+}
+
 export async function revokeSessions(userId: string, bumpTokenVersion = true) {
   await Session.updateMany({ userId, revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: 'revoked' } });
   if (bumpTokenVersion) await User.updateOne({ _id: userId }, { $inc: { tokenVersion: 1 } });
@@ -51,6 +62,7 @@ export const userDefinition: MasterDefinition = {
   managed: { create: true, delete: true },
   async prepare(data: Plain, ctx) {
     await assertCanAssignRoles(ctx.actorId, (ctx.existing?.roleIds ?? []) as unknown[], (data.roleIds ?? []) as unknown[]);
+    if (data.phone && data.phone !== ctx.existing?.phone) await assertPhoneFree(data.phone, ctx.id);
     if (ctx.mode === 'update' && ctx.existing && ctx.id) {
       const ownerId = await ownerRoleId();
       const wasOwner = hasRole(ctx.existing.roleIds, ownerId) && ctx.existing.status === 'active';
@@ -76,6 +88,7 @@ export async function createUser(input: Plain, ctx: ServiceContext) {
     ...userDefinition,
     prepare: async (d, c) => {
       await assertCanAssignRoles(c.actorId, [], (d.roleIds ?? []) as unknown[]);
+      await assertPhoneFree(d.phone);
       return { ...d, passwordHash, passwordChangedAt: password ? new Date() : undefined };
     },
   }, rest, ctx);

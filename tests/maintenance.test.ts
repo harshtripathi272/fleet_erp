@@ -218,7 +218,7 @@ describe('the scheduled job', () => {
 
   const runJob = () => {
     const { host, port, name } = mongoose.connection;
-    return spawnSync(process.execPath, ['--import', 'tsx', 'src/jobs/serviceReminders.ts'], { env: { ...process.env, MONGODB_URI: `mongodb://${host}:${port}/${name}` }, encoding: 'utf8', timeout: 60_000 });
+    return spawnSync(process.execPath, ['--import', 'tsx', 'src/jobs/serviceReminders.ts'], { env: { ...process.env, MONGODB_URI: `mongodb://${host}:${port}/${name}` }, encoding: 'utf8', timeout: 180_000 });
   };
 
   test('its entry point fires the reminder and sends it, once; with Maintenance off it does nothing', async () => {

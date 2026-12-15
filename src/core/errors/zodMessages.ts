@@ -11,7 +11,10 @@ z.config({
       if (issue.input === undefined || issue.input === null) return 'Required';
       if (issue.expected === 'number' || issue.expected === 'int') return 'Enter a number';
     }
-    if (issue.code === 'invalid_value' && (issue.input === undefined || issue.input === null)) return 'Choose one';
+    if (issue.code === 'invalid_value') {
+      const values = (issue.values ?? []).map((v) => String(v).replace(/_/g, ' '));
+      return issue.input === undefined || issue.input === null || values.length < 2 || values.length > 12 ? 'Choose one' : `Choose one of: ${values.join(', ')}`;
+    }
     return undefined;
   },
 });

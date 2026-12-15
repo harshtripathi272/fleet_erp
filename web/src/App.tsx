@@ -36,7 +36,7 @@ window.addEventListener("vite:preloadError", (event) => {
 });
 
 /** One screen failing says so and offers a way back, rather than leaving a blank page. */
-class ScreenFailed extends Component<{ children: ReactNode }, { failed: boolean }> {
+class ScreenFailed extends Component<{ children: ReactNode; note?: string; onBack?: () => void }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   componentDidCatch(error: Error) { console.error(error); }
@@ -45,8 +45,8 @@ class ScreenFailed extends Component<{ children: ReactNode }, { failed: boolean 
     return (
       <div className="su-wait">
         <h1>This screen ran into a problem</h1>
-        <p className="muted">Nothing you saved was lost. Going back usually clears it.</p>
-        <button type="button" className="btn btn-primary" onClick={() => { history.replaceState(null, "", location.pathname); sessionStorage.removeItem(DESK_SESSION); location.reload(); }}>Back to the start</button>
+        <p className="muted">{this.props.note ?? "Nothing you saved was lost. Going back usually clears it."}</p>
+        <button type="button" className="btn btn-primary" onClick={() => { this.props.onBack?.(); history.replaceState(null, "", location.pathname); sessionStorage.removeItem(DESK_SESSION); location.reload(); }}>Back to the start</button>
       </div>
     );
   }
@@ -94,7 +94,11 @@ export default function App() {
   if (!signedIn) return <SignIn onSignedIn={() => setSignedIn(true)} />;
   if (!me.data) return <Waiting text={me.error ? `Could not load your account: ${(me.error as Error).message}` : "Signing in…"} />;
   if (me.data.mustChangePassword) return <ChooseNewPassword me={me.data} onDone={() => void queryClient.invalidateQueries()} />;
-  if (me.data.driverId) return <DriverPortal me={me.data} />;
+  if (me.data.driverId) return (
+    <ScreenFailed note="Photos and answers waiting to be sent are safe on this phone. Going back usually clears it.">
+      <DriverPortal me={me.data} />
+    </ScreenFailed>
+  );
   if (settingUp && mayChange) {
     const leave = () => {
       sessionStorage.setItem(SETUP_LATER, "1");
@@ -102,9 +106,11 @@ export default function App() {
       setHash("");
     };
     return (
-      <Suspense fallback={<Waiting text="Opening the set-up…" />}>
-        {hash.startsWith("#package") ? <PackagePage me={me.data} onLeave={leave} /> : <SetUp me={me.data} onLeave={leave} />}
-      </Suspense>
+      <ScreenFailed note="The steps you saved are kept. Going back opens the app; you can carry on with the set-up from there." onBack={() => sessionStorage.setItem(SETUP_LATER, "1")}>
+        <Suspense fallback={<Waiting text="Opening the set-up…" />}>
+          {hash.startsWith("#package") ? <PackagePage me={me.data} onLeave={leave} /> : <SetUp me={me.data} onLeave={leave} />}
+        </Suspense>
+      </ScreenFailed>
     );
   }
   return (
