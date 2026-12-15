@@ -1,4 +1,5 @@
 import type { z } from 'zod';
+import '../../core/errors/zodMessages.js';
 import { ValidationError } from '../../core/errors/index.js';
 import { comparable } from '../../core/masters/audit.js';
 import { getMaster } from '../../core/masters/registry.js';
@@ -29,11 +30,11 @@ const WATERMARK_DEFAULTS = { mode: 'off', text: null, opacity: 0.08, angle: 35, 
 const TOP_DEFAULTS = { dateFormat: 'DD/MM/YYYY', fiscalYearStartMonth: 1, allowSelfRegistration: false };
 
 /** A short list of a master's active records, for a setting that picks one of them. */
-async function pickList(master: string, fields: string, label: (r: Plain) => string) {
+async function pickList(master: string, fields: string, label: (r: Plain) => string, extra: (r: Plain) => Plain = () => ({})) {
   const def = getMaster(master);
   if (!def) return [];
   const rows = await def.model.find({ status: 'active' }).select(fields).sort({ code: 1, name: 1 }).limit(300).lean<Plain[]>();
-  return rows.map((r) => ({ value: String(r._id), label: label(r) }));
+  return rows.map((r) => ({ value: String(r._id), label: label(r), ...extra(r) }));
 }
 
 export const settingsBundle = (t: Tenant) => as(t, async () => {
@@ -43,7 +44,7 @@ export const settingsBundle = (t: Tenant) => as(t, async () => {
     feedStatus().catch(() => null),
     workspace().catch(() => null),
     refreshRegional().catch(() => null),
-    pickList('currencies', 'code name', (r) => `${r.code} · ${r.name}`),
+    pickList('currencies', 'code name minorUnits', (r) => `${r.code} · ${r.name}`, (r) => ({ code: r.code, minorUnits: r.minorUnits ?? 2 })),
     pickList('countries', 'code name', (r) => String(r.name)),
     pickList('consignment-types', 'code name', (r) => String(r.name)),
     Role.find({ status: 'active' }).select('key name').sort({ name: 1 }).lean<Plain[]>(),
@@ -91,9 +92,16 @@ export function check<S extends z.ZodType>(schema: S, body: unknown): z.infer<S>
   const result = schema.safeParse(body);
   if (result.success) return result.data;
   const fields: Record<string, string[]> = {};
-  for (const issue of result.error.issues) (fields[issue.path.join('.') || 'settings'] ??= []).push(issue.message);
-  const first = result.error.issues[0];
-  throw new ValidationError(first ? `${first.path.join('.') || 'Settings'}: ${first.message}` : 'Check the settings', fields);
+  const plain = (issue: z.core.$ZodIssue) => {
+    const limit = (issue as { maximum?: number | bigint; minimum?: number | bigint }).maximum ?? (issue as { minimum?: number | bigint }).minimum;
+    if (issue.code === 'too_big' && typeof limit === 'number' && (issue as { origin?: string }).origin === 'number') return `At most ${limit}`;
+    if (issue.code === 'too_small' && typeof limit === 'number' && (issue as { origin?: string }).origin === 'number') return `At least ${limit}`;
+    if (issue.code === 'unrecognized_keys') return `No such setting: ${issue.keys.join(', ')}`;
+    return issue.message;
+  };
+  for (const issue of result.error.issues) (fields[issue.path.join('.') || 'settings'] ??= []).push(plain(issue));
+  const count = Object.keys(fields).length;
+  throw new ValidationError(count === 1 ? `Check the marked setting: ${Object.values(fields)[0]![0]}` : `Check the ${count} marked settings`, fields);
 }
 
 export const saveCompanySettings = (t: Tenant, input: unknown) => as(t, async () => {
