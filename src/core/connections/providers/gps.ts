@@ -30,6 +30,45 @@ const mappingFields = z.strictObject({
 });
 type Mapping = z.infer<typeof mappingFields>;
 
+/** A number a tracker sent, or NaN when it sent nothing: null, an empty string or a missing field is not 0 (#340). */
+const reading = (value: unknown) => (value === null || value === undefined || (typeof value === 'string' && !value.trim()) || typeof value === 'boolean' ? NaN : Number(value));
+
+/** A fix's time: an ISO date, or seconds or milliseconds since 1970. Invalid when it can't be read. */
+const timeOf = (value: unknown) => (typeof value === 'number' ? new Date(value < 1e12 ? value * 1000 : value) : new Date(typeof value === 'string' ? value : ''));
+
+/** How far ahead of the server's clock a fix may be (a tracker's clock drifts); further is a broken clock. */
+const FUTURE_SLACK_MS = 10 * 60_000;
+
+/**
+ * A position, or null when it isn't one: no device, no fix (missing or blank lat/lng, or 0,0, which trackers send
+ * before they have a fix and which would put the truck in the sea off West Africa), or a time that can't be read
+ * or is in the future (#340, #341). Speed and heading are left out when not sent, never 0.
+ */
+export function fixOf(raw: { deviceId: unknown; lat: unknown; lng: unknown; at: unknown; speedKmh?: unknown; heading?: unknown }, now = Date.now()): Position | null {
+  const lat = reading(raw.lat);
+  const lng = reading(raw.lng);
+  const at = raw.at instanceof Date ? raw.at : timeOf(raw.at);
+  if (raw.deviceId === undefined || raw.deviceId === null || String(raw.deviceId).trim() === '') return null;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return null;
+  if (Number.isNaN(at.getTime()) || at.getTime() > now + FUTURE_SLACK_MS) return null;
+  const speed = reading(raw.speedKmh);
+  const heading = reading(raw.heading);
+  return { deviceId: String(raw.deviceId), lat, lng, at, ...(Number.isFinite(speed) && speed >= 0 ? { speedKmh: speed } : {}), ...(Number.isFinite(heading) ? { heading } : {}) };
+}
+
+/**
+ * Per device, the newest fix only, oldest devices first: a tracker replaying what it buffered during a signal gap
+ * sends older fixes after newer ones, and an older one must not stand for where the truck is now (#341).
+ */
+export function newestPerDevice(positions: Position[]): Position[] {
+  const newest = new Map<string, Position>();
+  for (const p of positions) {
+    const known = newest.get(p.deviceId);
+    if (!known || p.at.getTime() > known.at.getTime()) newest.set(p.deviceId, p);
+  }
+  return [...newest.values()];
+}
+
 /** Positions from any JSON a tracker service sends, read with the connection's field mapping. */
 export function readPositions(body: unknown, mapping: Partial<Mapping>): Position[] {
   const m = mappingFields.parse(mapping);
@@ -37,18 +76,20 @@ export function readPositions(body: unknown, mapping: Partial<Mapping>): Positio
   const items = Array.isArray(listed) ? listed : [listed];
   const out: Position[] = [];
   for (const item of items) {
-    const lat = Number(pick(item, m.latField));
-    const lng = Number(pick(item, m.lngField));
-    const deviceId = pick(item, m.deviceField);
-    const time = pick(item, m.timeField);
-    const at = typeof time === 'number' ? new Date(time < 1e12 ? time * 1000 : time) : new Date(String(time ?? ''));
-    if (deviceId === undefined || deviceId === null || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || Number.isNaN(at.getTime())) continue;
-    const speed = m.speedField ? Number(pick(item, m.speedField)) : NaN;
-    const heading = m.headingField ? Number(pick(item, m.headingField)) : NaN;
-    out.push({ deviceId: String(deviceId), lat, lng, at, ...(Number.isFinite(speed) ? { speedKmh: speed } : {}), ...(Number.isFinite(heading) ? { heading } : {}) });
+    const fix = fixOf({
+      deviceId: pick(item, m.deviceField), lat: pick(item, m.latField), lng: pick(item, m.lngField), at: pick(item, m.timeField),
+      speedKmh: m.speedField ? pick(item, m.speedField) : undefined, heading: m.headingField ? pick(item, m.headingField) : undefined,
+    });
+    if (fix) out.push(fix);
   }
-  return out;
+  return newestPerDevice(out);
 }
+
+/**
+ * Said on the connection until positions are put to use: they are received and checked, but not yet matched to
+ * trucks or trips (#275), so no one takes a passing test for live tracking.
+ */
+const NOT_USED_YET = 'Positions are checked when they arrive, but are not yet matched to trucks or used on trips.';
 
 registerProvider({
   kind: 'gps', key: 'webhook', label: 'Any tracker service (webhook)',
@@ -56,11 +97,11 @@ registerProvider({
   fields: mappingFields,
   labels: { listPath: 'List of positions at', deviceField: 'Device ID field', latField: 'Latitude field', lngField: 'Longitude field', timeField: 'Time field', speedField: 'Speed field (km/h)', headingField: 'Heading field' },
   hints: { listPath: 'Empty when each call carries one position; e.g. "positions" when it carries a list', timeField: 'An ISO date, or seconds or milliseconds since 1970', deviceField: 'Dots reach inside objects, e.g. "device.imei"' },
-  test: async () => ({ ok: true, message: 'Waiting for signed calls to the web address above.' }),
+  test: async () => ({ ok: true, message: `Waiting for signed calls to the web address above. ${NOT_USED_YET}` }),
   open: () => ({ positions: async () => [] }),
   async inbound(ctx, body) {
     const positions = readPositions(body, ctx.settings as Partial<Mapping>);
-    return { accepted: positions.length, positions, ...(positions.length ? {} : { note: 'No position could be read with the field mapping' }) };
+    return { accepted: positions.length, positions, note: positions.length ? NOT_USED_YET : 'No position could be read with the field mapping' };
   },
 });
 
@@ -74,13 +115,17 @@ registerProvider({
   secrets: [{ key: 'password', label: 'Password', required: true }],
   async test(ctx) {
     const devices = await callJson<unknown[]>('Traccar', `${url(ctx.settings)}/api/devices`, { headers: auth(ctx) });
-    return { ok: true, message: `Signed in. ${devices.length} device${devices.length === 1 ? '' : 's'} visible.` };
+    return { ok: true, message: `Signed in. ${devices.length} device${devices.length === 1 ? '' : 's'} visible. ${NOT_USED_YET}` };
   },
   open: (ctx) => ({
     async positions(signal) {
       const list = await callJson<Array<{ deviceId: number; latitude: number; longitude: number; fixTime: string; speed?: number; course?: number }>>('Traccar', `${url(ctx.settings)}/api/positions`, { headers: auth(ctx), signal });
-      // Traccar gives speed in knots.
-      return list.map((p) => ({ deviceId: String(p.deviceId), lat: p.latitude, lng: p.longitude, at: new Date(p.fixTime), ...(p.speed !== undefined ? { speedKmh: Math.round(p.speed * 1.852) } : {}), ...(p.course !== undefined ? { heading: p.course } : {}) }));
+      // Traccar gives speed in knots. Its positions go through the same checks as a webhook's (#341).
+      const fixes = (Array.isArray(list) ? list : []).map((p) => fixOf({
+        deviceId: p.deviceId, lat: p.latitude, lng: p.longitude, at: p.fixTime,
+        speedKmh: typeof p.speed === 'number' ? Math.round(p.speed * 1.852) : undefined, heading: p.course,
+      }));
+      return newestPerDevice(fixes.filter((f): f is Position => f !== null));
     },
   }),
 });

@@ -10,6 +10,7 @@ import { z } from 'zod';
 import { env } from '../src/config/env.js';
 import { KINDS, providersOf, registerProvider, signBody, simulatedProvider, type FileStore, type Position } from '../src/core/connections/index.js';
 import { decodePolyline, haversineKm } from '../src/core/connections/providers/routing.js';
+import { fixOf, readPositions } from '../src/core/connections/providers/gps.js';
 import { cloudinaryStore, signCloudinary, signS3 } from '../src/core/connections/providers/storage.js';
 import { toCsv } from '../src/core/connections/providers/money.js';
 import { setSmtpTransportFactory } from '../src/core/mail/mailer.js';
@@ -182,6 +183,37 @@ describe('inbound webhooks', () => {
     const routing = (await as(owner).post('/connections', { code: 'RT', name: 'Routing', kind: 'routing', provider: 'straight-line', enabled: true }).expect(201)).body.data;
     await call(routing.id, body, signed(body)).expect(404);
     await call('not-an-id', body, signed(body)).expect(404);
+  });
+});
+
+describe('tracker positions', () => {
+  const now = Date.parse('2026-12-16T10:00:00Z');
+  test('no fix is not a position: null, blank or missing lat and lng, and 0,0, never put a truck in the sea (#340)', () => {
+    const at = '2026-12-16T09:59:00Z';
+    assert.equal(fixOf({ deviceId: 'A', lat: null, lng: null, at }, now), null);
+    assert.equal(fixOf({ deviceId: 'A', lat: '', lng: ' ', at }, now), null);
+    assert.equal(fixOf({ deviceId: 'A', lat: undefined, lng: 28.3, at }, now), null);
+    assert.equal(fixOf({ deviceId: 'A', lat: 0, lng: 0, at }, now), null);
+    assert.equal(fixOf({ deviceId: '', lat: -15.4, lng: 28.3, at }, now), null);
+    const fix = fixOf({ deviceId: 352, lat: '-15.4', lng: 28.3, at, speedKmh: null, heading: '' }, now)!;
+    assert.deepEqual({ ...fix, at: fix.at.toISOString() }, { deviceId: '352', lat: -15.4, lng: 28.3, at: '2026-12-16T09:59:00.000Z' }, 'no speed or heading sent: none, not 0');
+    // On the equator or the prime meridian is fine; only both at 0 is "no fix".
+    assert.ok(fixOf({ deviceId: 'A', lat: 0, lng: 28.3, at }, now));
+  });
+
+  test('a time that can\'t be read, or is in the future, is refused; of a replayed buffer only the newest fix stands (#341)', () => {
+    assert.equal(fixOf({ deviceId: 'A', lat: -15.4, lng: 28.3, at: 'yesterday' }, now), null);
+    assert.equal(fixOf({ deviceId: 'A', lat: -15.4, lng: 28.3, at: undefined }, now), null);
+    assert.equal(fixOf({ deviceId: 'A', lat: -15.4, lng: 28.3, at: '2026-12-17T10:00:00Z' }, now), null, 'a day ahead: a broken clock');
+    assert.ok(fixOf({ deviceId: 'A', lat: -15.4, lng: 28.3, at: '2026-12-16T10:05:00Z' }, now), 'a few minutes ahead: clock drift');
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    const replayed = readPositions({ positions: [
+      { imei: 'A', lat: -15.40, lng: 28.30, ts: ago(2) },
+      { imei: 'B', lat: -12.97, lng: 28.64, ts: ago(10) },
+      { imei: 'A', lat: -15.10, lng: 28.70, ts: ago(90) },
+      { imei: 'A', lat: null, lng: null, ts: ago(1) },
+    ] }, { listPath: 'positions', deviceField: 'imei', timeField: 'ts' });
+    assert.deepEqual(replayed.map((p) => [p.deviceId, p.lat]).sort(), [['A', -15.4], ['B', -12.97]], 'A where it is now, not where it was at 08:30');
   });
 });
 
