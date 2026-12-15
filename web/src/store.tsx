@@ -24,7 +24,7 @@ async function loadReference(me: Me): Promise<Reference> {
     api<Rec>("/meta/workspace").catch(() => null),
     api<Rec>("/company").catch(() => null),
     list("/currencies", { status: "all" }), list("/exchange-rates"), list("/countries"), list("/cities"), list("/places", { status: "all" }), list("/border-posts"),
-    list("/routes"), list("/trip-budgets"), list("/parties", { status: "all" }), list("/order-sources"), list("/vehicles", { status: "all" }), list("/vehicle-models"),
+    list("/routes", { status: "all" }), list("/trip-budgets"), list("/parties", { status: "all" }), list("/order-sources"), list("/vehicles", { status: "all" }), list("/vehicle-models"),
     list("/fuel-norms"), list("/trailers", { status: "all" }), list("/trailer-types"), list("/pairings", { status: "all" }), list("/drivers", { status: "all" }),
     list("/branches"), list("/products", { status: "all" }), list("/units"), list("/expense-categories", { status: "all" }), list("/payment-methods"),
   ]);

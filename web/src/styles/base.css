@@ -206,6 +206,7 @@ img {
 }
 .btn.is-busy {
   color: transparent !important;
+  opacity: 1;
 }
 .btn .spinner {
   position: absolute;
@@ -658,6 +659,8 @@ select.input {
   bottom: 22px;
   z-index: 90;
   display: grid;
+  width: max-content;
+  max-width: calc(100vw - 32px);
   gap: 8px;
   transform: translateX(-50%);
   pointer-events: none;
@@ -968,4 +971,26 @@ select.input {
   .field textarea {
     font-size: 16px;
   }
+}
+
+/* Closing a form with something typed in it: asked above its buttons, in the dialog itself. */
+.leave-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px 22px;
+  border-top: 1px solid var(--line-2);
+  background: var(--brass-50);
+  font-weight: 560;
+}
+.leave-check > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.drawer:focus,
+.modal:focus {
+  outline: none;
 }
