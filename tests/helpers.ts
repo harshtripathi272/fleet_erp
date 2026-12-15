@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { setRegional } from '../src/core/format/regional.js';
 import mongoose from 'mongoose';
@@ -78,3 +79,19 @@ export async function find(owner: Session, master: string, search: string): Prom
 }
 
 export const errorCode = (res: { body: { error?: { code?: string } } }) => res.body.error?.code;
+
+/**
+ * Runs a scheduled job's entry point as its own process, against this test's database. Never with spawnSync: that
+ * stops this process from reading the in-memory MongoDB's log, whose pipe then fills up, and the database hangs.
+ */
+export function runJob(script: string, timeoutMs = 60_000): Promise<{ status: number | null; output: string }> {
+  const { host, port, name } = mongoose.connection;
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', script], { env: { ...process.env, MONGODB_URI: `mongodb://${host}:${String(port)}/${name}` }, timeout: timeoutMs });
+    let output = '';
+    child.stdout.on('data', (d) => { output += String(d); });
+    child.stderr.on('data', (d) => { output += String(d); });
+    child.on('error', reject);
+    child.on('close', (status) => resolve({ status, output }));
+  });
+}

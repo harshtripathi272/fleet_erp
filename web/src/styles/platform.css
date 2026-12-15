@@ -270,6 +270,93 @@
   align-items: center;
   gap: 8px;
 }
+/* The companies list's search and filters: one line while they fit. */
+.platform-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 0 0 12px;
+  min-width: 0;
+}
+.platform-filters .input {
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.platform-filters .platform-search {
+  flex: 1 1 240px;
+}
+/* One setting on the platform's settings forms: its default, its problem, and "Reset to default" under the control. */
+.platform-settings-pane {
+  min-width: 0;
+  max-width: 920px;
+}
+.platform-setting.has-error .setting-row {
+  background: var(--rust-50);
+}
+.platform-default {
+  display: block;
+  margin-top: 4px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+}
+.platform-field-error {
+  display: block;
+  margin-top: 4px;
+  color: var(--rust);
+  font-weight: 600;
+}
+.platform-control {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.platform-control > .input,
+.platform-control > select,
+.platform-control > .platform-stack {
+  width: 100%;
+  min-width: 220px;
+}
+.platform-pair {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+}
+.platform-pair .input {
+  width: 160px;
+  min-width: 0;
+}
+.platform-inline-control {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.platform-dirty {
+  color: var(--ink-3);
+  font-weight: 400;
+}
+.platform-sections > nav button.has-error {
+  color: var(--rust);
+}
+@media (max-width: 560px) {
+  .platform-filters .input {
+    flex: 1 1 140px;
+  }
+  .platform-control {
+    justify-items: stretch;
+  }
+  .platform-control > .input,
+  .platform-control > select,
+  .platform-control > .platform-stack {
+    min-width: 0;
+  }
+}
 @media (max-width: 900px) {
   .platform-sections {
     grid-template-columns: minmax(0, 1fr);
@@ -278,6 +365,9 @@
     position: static;
     grid-auto-flow: column;
     overflow-x: auto;
+  }
+  .platform-sections > nav button {
+    white-space: nowrap;
   }
 }
 /* On a phone each row of a list stacks: the column's name on the left, its value on the right. */
@@ -333,4 +423,9 @@
   .platform-stack .platform-row-actions .btn {
     margin: 0;
   }
+}
+/* A settings card's own heading: the space above it is the card's padding, not a page section's. */
+.platform-page .settings-section h3,
+.platform-sections .settings-section h3 {
+  margin-top: 0;
 }

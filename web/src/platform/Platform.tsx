@@ -1,8 +1,9 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Button, Drawer, Empty, Field, Modal, SaveBar, Segmented, SettingRow, SettingsSection, Status, Switch, SwitchField } from "../ui/kit";
-import { appAddress, call, LIMIT_WORDS, may, PURPOSE, ROLE_WORDS, session, setSession, STANDING, when, whenExpired, type Banner, type Company, type Developer, type DeveloperRole, type LimitKey, type LogEntry, type Purpose, type Session } from "./api";
+import { Button, Drawer, Empty, Field, Modal, SaveBar, Segmented, SettingRow, SettingsSection, Status, Switch, SwitchField, UnitInput } from "../ui/kit";
+import { appAddress, call, LIMIT_WORDS, may, PURPOSE, ROLE_WORDS, session, setSession, STANDING, when, whenExpired, type AttentionKey, type Banner, type Company, type Developer, type DeveloperRole, type LimitKey, type LogEntry, type Purpose, type Session, type Standing } from "./api";
 import { CompanyPage } from "./CompanyPage";
+import { UnsavedGuard, useLeave, useUnsaved } from "./unsaved";
 import { PlatformTable, useTabInView } from "./Table";
 
 /**
@@ -32,7 +33,7 @@ function PlatformApp() {
   if (me.isLoading) return <Shell><p className="muted">Loading…</p></Shell>;
   if (!me.data) return <Shell><p className="muted">{(me.error as Error)?.message ?? "Could not reach the server."}</p></Shell>;
   if (me.data.mustChangePassword) return <ChoosePassword developer={me.data} onDone={() => client.invalidateQueries()} />;
-  return <Dashboard developer={me.data} onSignOut={() => { setSession(null); client.clear(); setSignedIn(false); }} />;
+  return <UnsavedGuard><Dashboard developer={me.data} onSignOut={() => { setSession(null); client.clear(); setSignedIn(false); }} /></UnsavedGuard>;
 }
 
 function Shell({ children, developer, onSignOut }: { children: ReactNode; developer?: Developer; onSignOut?: () => void }) {
@@ -124,11 +125,12 @@ function Dashboard({ developer, onSignOut }: { developer: Developer; onSignOut: 
   const [tab, setTab] = useState<Section>("companies");
   const [company, setCompany] = useState<string | null>(null);
   const tabs = useTabInView(tab);
+  const leave = useLeave();
   return (
-    <Shell developer={developer} onSignOut={onSignOut}>
+    <Shell developer={developer} onSignOut={() => leave(onSignOut)}>
       <nav ref={tabs} className="platform-tabs platform-top" aria-label="Platform sections">
         {(["companies", "settings", "developers", "log", "system"] as const).map((t) => (
-          <button key={t} type="button" className={tab === t ? "is-on" : ""} aria-current={tab === t ? "page" : undefined} onClick={() => { setTab(t); setCompany(null); }}>
+          <button key={t} type="button" className={tab === t ? "is-on" : ""} aria-current={tab === t ? "page" : undefined} onClick={() => leave(() => { setTab(t); setCompany(null); })}>
             {{ companies: "Companies", settings: "Platform settings", developers: "Developers", log: "Log", system: "Server" }[t]}
           </button>
         ))}
@@ -142,14 +144,58 @@ function Dashboard({ developer, onSignOut }: { developer: Developer; onSignOut: 
   );
 }
 
+type Sort = "attention" | "name" | "activity" | "created" | "trial" | "trips";
+const ATTENTION_WORDS: Record<AttentionKey, string> = {
+  "trial-ending": "Trial ending", "trial-ended": "Trial ended", "did-not-start": "Did not start", "nobody-signed-in": "Nobody signed in",
+  "no-trips": "No trips yet", quiet: "Gone quiet", "over-limit": "Over a limit", "failed-messages": "Failed messages",
+};
+const time = (iso: string | null) => (iso ? Date.parse(iso) : 0);
+
+/** The list's search, filters and sort, kept in the address so a reload or a shared link keeps them. */
+function useListState() {
+  const read = () => new URLSearchParams(location.search);
+  const [state, setState] = useState(() => {
+    const q = read();
+    return { q: q.get("q") ?? "", standing: q.get("standing") ?? "", kind: q.get("kind") ?? "", plan: q.get("plan") ?? "", attention: q.get("attention") ?? "", sort: (q.get("sort") ?? "attention") as Sort };
+  });
+  useEffect(() => {
+    const q = new URLSearchParams();
+    for (const [k, v] of Object.entries(state)) if (v && !(k === "sort" && v === "attention")) q.set(k, v);
+    const next = `${location.pathname}${q.toString() ? `?${q}` : ""}`;
+    if (next !== `${location.pathname}${location.search}`) history.replaceState(null, "", next);
+  }, [state]);
+  return [state, (change: Partial<typeof state>) => setState((s) => ({ ...s, ...change }))] as const;
+}
+
 function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: string) => void }) {
   const queryClient = useQueryClient();
   const list = useQuery({ queryKey: ["tenants"], queryFn: () => call<Company[]>("/tenants") });
   const [adding, setAdding] = useState(false);
   const [upgrade, setUpgrade] = useState<{ slug: string; ok: boolean; error?: string }[] | null>(null);
   const runUpgrade = useMutation({ mutationFn: () => call<{ slug: string; ok: boolean; error?: string }[]>("/upgrade", { method: "POST", body: {} }), onSuccess: (r) => { setUpgrade(r); void queryClient.invalidateQueries({ queryKey: ["tenants"] }); } });
+  const [f, setF] = useListState();
   const companies = list.data ?? [];
-  const totals = companies.reduce((t, c) => ({ users: t.users + c.counts.users, trucks: t.trucks + c.counts.trucks, trips: t.trips + c.counts.tripsOpen }), { users: 0, trucks: 0, trips: 0 });
+  const plans = [...new Set(companies.map((c) => c.plan).filter((p): p is string => Boolean(p)))].sort();
+  const needing = companies.filter((c) => c.attention.length);
+  const words = f.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const shown = companies
+    .filter((c) => words.every((w) => [c.name, c.slug, c.companyName ?? "", c.plan ?? "", c.contact?.name ?? "", c.contact?.email ?? ""].join(" ").toLowerCase().includes(w)))
+    .filter((c) => !f.standing || c.status === f.standing)
+    .filter((c) => !f.kind || c.settings.copyPurpose === f.kind)
+    .filter((c) => !f.plan || (f.plan === "none" ? !c.plan : c.plan === f.plan))
+    .filter((c) => !f.attention || (f.attention === "any" ? c.attention.length > 0 : c.attention.some((a) => a.key === f.attention)))
+    .sort((a, b) => {
+      switch (f.sort) {
+        case "name": return a.name.localeCompare(b.name);
+        case "activity": return time(b.lastActivityAt) - time(a.lastActivityAt);
+        case "created": return time(b.createdAt) - time(a.createdAt);
+        case "trips": return b.counts.tripsThisMonth - a.counts.tripsThisMonth || b.counts.trips - a.counts.trips;
+        case "trial": return (a.settings.trialEnds ?? "9999") .localeCompare(b.settings.trialEnds ?? "9999");
+        default: return b.attention.length - a.attention.length || a.name.localeCompare(b.name);
+      }
+    });
+  const totals = companies.reduce((t, c) => ({ users: t.users + c.counts.users, trucks: t.trucks + c.counts.trucks, trips: t.trips + c.counts.tripsOpen, month: t.month + c.counts.tripsThisMonth }), { users: 0, trucks: 0, trips: 0, month: 0 });
+  const filtered = Boolean(f.q || f.standing || f.kind || f.plan || f.attention);
   return (
     <>
       <h1>Companies on this server</h1>
@@ -169,31 +215,64 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
       {list.error && <p className="signin-error" role="alert">{(list.error as Error).message}</p>}
       <dl className="platform-figures">
         <div><dt>Companies</dt><dd>{companies.length}</dd></div>
+        <div><dt>Need attention</dt><dd>{needing.length ? <button type="button" className="platform-link" onClick={() => setF({ attention: "any", sort: "attention" })}>{needing.length}</button> : 0}</dd></div>
         <div><dt>Active people</dt><dd>{totals.users}</dd></div>
         <div><dt>Trucks</dt><dd>{totals.trucks}</dd></div>
+        <div><dt>Trips this month</dt><dd>{totals.month}</dd></div>
         <div><dt>Trips under way</dt><dd>{totals.trips}</dd></div>
       </dl>
-      {list.isLoading ? <p className="muted">Loading…</p> : !companies.length ? <Empty title="No companies yet" /> : (
+      <div className="platform-filters" role="search">
+        <input className="input platform-search" type="search" aria-label="Search companies" placeholder="Search name, code, plan or contact" value={f.q} onChange={(e) => setF({ q: e.target.value })} />
+        <select className="input" aria-label="Standing" value={f.standing} onChange={(e) => setF({ standing: e.target.value })}>
+          <option value="">Any standing</option>
+          {(Object.keys(STANDING) as Standing[]).map((k) => <option key={k} value={k}>{STANDING[k]}</option>)}
+        </select>
+        <select className="input" aria-label="Kind" value={f.kind} onChange={(e) => setF({ kind: e.target.value })}>
+          <option value="">Any kind</option>
+          {(Object.keys(PURPOSE) as Purpose[]).map((k) => <option key={k} value={k}>{PURPOSE[k]}</option>)}
+        </select>
+        <select className="input" aria-label="Plan" value={f.plan} onChange={(e) => setF({ plan: e.target.value })}>
+          <option value="">Any plan</option>
+          <option value="none">No plan</option>
+          {plans.map((p) => <option key={p} value={p}>{p}</option>)}
+        </select>
+        <select className="input" aria-label="Needs attention" value={f.attention} onChange={(e) => setF({ attention: e.target.value })}>
+          <option value="">With or without problems</option>
+          <option value="any">Needs attention</option>
+          {(Object.keys(ATTENTION_WORDS) as AttentionKey[]).map((k) => <option key={k} value={k}>{ATTENTION_WORDS[k]}</option>)}
+        </select>
+        <select className="input" aria-label="Sort by" value={f.sort} onChange={(e) => setF({ sort: e.target.value as Sort })}>
+          <option value="attention">Needing attention first</option>
+          <option value="name">Name</option>
+          <option value="activity">Last activity</option>
+          <option value="created">Newest first</option>
+          <option value="trial">Trial ending first</option>
+          <option value="trips">Most trips this month</option>
+        </select>
+        {filtered && <Button size="sm" tone="quiet" onClick={() => setF({ q: "", standing: "", kind: "", plan: "", attention: "" })}>Clear</Button>}
+      </div>
+      {filtered && !list.isLoading && <p className="muted">{shown.length} of {companies.length} companies.</p>}
+      {list.isLoading ? <p className="muted">Loading…</p> : !companies.length ? <Empty title="No companies yet" /> : !shown.length ? <Empty title="No company matches">Change the search or the filters.</Empty> : (
         <PlatformTable>
             <thead>
               <tr>
-                <th>Company</th><th>Code</th><th>Kind</th><th>Plan</th><th>Standing</th>
-                <th className="right">People</th><th className="right">Trucks</th><th className="right">Drivers</th><th className="right">Trips (open)</th>
+                <th>Company</th><th>Code</th><th>Kind</th><th>Plan</th><th>Standing</th><th>Needs attention</th>
+                <th className="right">People</th><th className="right">Trucks</th><th className="right">Trips (month)</th>
                 <th>Last activity</th>
               </tr>
             </thead>
             <tbody>
-              {companies.map((c) => (
+              {shown.map((c) => (
                 <tr key={c.id} className="clickable" onClick={() => onOpen(c.id)}>
                   <td><button type="button" className="platform-link" onClick={(e) => { e.stopPropagation(); onOpen(c.id); }}>{c.name}</button>{c.isDefault && <span className="muted"> · first company</span>}</td>
                   <td className="mono">{c.slug}</td>
                   <td>{PURPOSE[c.settings.copyPurpose]}{c.settings.copyPurpose === "trial" && c.settings.trialEnds ? ` to ${c.settings.trialEnds}` : ""}</td>
                   <td>{c.plan ?? "—"}</td>
-                  <td>{c.lastStartError && c.status === "active" ? <Status tone="bad">Did not start</Status> : <Status tone={c.status === "active" ? "ok" : c.status === "read-only" ? "wait" : "mute"}>{STANDING[c.status]}</Status>}{c.database ? <span className="muted"> · own database</span> : null}</td>
+                  <td><Status tone={c.status === "active" ? "ok" : c.status === "read-only" ? "wait" : "mute"}>{STANDING[c.status]}</Status>{c.database ? <span className="muted"> · own database</span> : null}</td>
+                  <td className="platform-cut" title={c.attention.map((a) => a.text).join("; ")}>{c.attention.length ? c.attention.map((a) => a.text).join("; ") : <span className="muted">—</span>}</td>
                   <td className="right">{c.counts.users}</td>
                   <td className="right">{c.counts.trucks}</td>
-                  <td className="right">{c.counts.drivers}</td>
-                  <td className="right">{c.counts.trips} ({c.counts.tripsOpen})</td>
+                  <td className="right">{c.counts.trips} ({c.counts.tripsThisMonth})</td>
                   <td>{when(c.lastActivityAt)}</td>
                 </tr>
               ))}
@@ -361,6 +440,7 @@ interface PlatformSettingsValue {
   banner: Banner | null;
   newCompany: { trialDays: number; copyPurpose: Purpose; plan?: string; limits?: Partial<Record<LimitKey, number>>; allowedAreas?: string[] | null };
   trialEndAction: "read-only" | "suspend" | "nothing";
+  attention: { trialEndingDays: number; signInWithinDays: number; firstTripWithinDays: number; quietDays: number };
 }
 
 function PlatformSettings({ developer }: { developer: Developer }) {
@@ -375,11 +455,13 @@ function PlatformSettings({ developer }: { developer: Developer }) {
       banner: f!.banner?.text?.trim() ? f!.banner : null,
       newCompany: { trialDays: f!.newCompany.trialDays, copyPurpose: f!.newCompany.copyPurpose, ...(f!.newCompany.plan ? { plan: f!.newCompany.plan } : {}), limits: Object.fromEntries(Object.entries(f!.newCompany.limits ?? {}).filter(([, v]) => typeof v === "number" && !Number.isNaN(v))) },
       trialEndAction: f!.trialEndAction,
+      attention: f!.attention,
     } }),
     onSuccess: () => { void queryClient.invalidateQueries({ queryKey: ["platform-settings"] }); void queryClient.invalidateQueries({ queryKey: ["tenants"] }); },
   });
-  if (!f) return <p className="muted">Loading…</p>;
   const readOnly = !may(developer, "owner");
+  useUnsaved(Boolean(f) && !readOnly && JSON.stringify(f) !== initial, "Your changes to the platform's settings aren't saved.");
+  if (!f) return <p className="muted">Loading…</p>;
   const set = (next: Partial<PlatformSettingsValue>) => setF({ ...f, ...next });
   return (
     <div className="platform-page">
@@ -397,6 +479,18 @@ function PlatformSettings({ developer }: { developer: Developer }) {
         <SettingRow title="When a trial ends">
           <Segmented<PlatformSettingsValue["trialEndAction"]> label="When a trial ends" choice value={f.trialEndAction} disabled={readOnly} onChange={(v) => set({ trialEndAction: v })} options={[{ value: "read-only", label: "Read-only" }, { value: "suspend", label: "Suspended" }, { value: "nothing", label: "Carries on" }]} />
         </SettingRow>
+      </SettingsSection>
+      <SettingsSection title="Needs attention" description="When the companies list says a company needs someone to look at it.">
+        {([
+          ["trialEndingDays", "Trial ending", "A trial this many days or fewer from its last day."],
+          ["signInWithinDays", "Nobody signed in", "A company this many days old where nobody has signed in yet."],
+          ["firstTripWithinDays", "No trips yet", "A trial or live company this many days old with no trip yet."],
+          ["quietDays", "Gone quiet", "A company where nothing was done for this many days."],
+        ] as const).map(([k, title, text]) => (
+          <SettingRow key={k} title={title} description={text}>
+            <span className="unit-wide"><UnitInput label={title} unit="days" step={1} disabled={readOnly} value={String(f.attention?.[k] ?? "")} onChange={(v) => set({ attention: { ...f.attention, [k]: Math.max(0, Math.round(Number(v) || 0)) } })} /></span>
+          </SettingRow>
+        ))}
       </SettingsSection>
       <SettingsSection title="A new company starts with" description="Change any of it on the company afterwards.">
         <SettingRow title="Kind"><Segmented<Purpose> label="Kind" choice value={f.newCompany.copyPurpose} disabled={readOnly} onChange={(v) => set({ newCompany: { ...f.newCompany, copyPurpose: v } })} options={[{ value: "trial", label: "Trial" }, { value: "demo", label: "Demonstration" }, { value: "production", label: "Live" }]} /></SettingRow>

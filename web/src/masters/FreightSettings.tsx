@@ -13,8 +13,8 @@ import { ChoiceChips, Empty, SaveBar, Segmented, SettingRow, SettingsSection, Sw
  * only what changed; the server merges it.
  */
 
-type Option = { value: string; label: string };
-type Control =
+export type Option = { value: string; label: string };
+export type Control =
   | { kind: "switch" }
   | { kind: "choice"; options: Option[] }
   | { kind: "select"; options: Option[] }
@@ -22,15 +22,16 @@ type Control =
   | { kind: "number"; unit: string; step: number; min?: number; max?: number }
   | { kind: "money"; per: string }
   | { kind: "consignment-type" };
-type Setting = { key: string; title: string; description: ReactNode; control: Control };
+export type Setting = { key: string; title: string; description: ReactNode; control: Control };
 
 /**
  * The settings a transporter changes (#151, Q12): shown first. The rest sit under "More settings". Settings stored
  * but not acted on yet aren't shown at all; their saved values are kept (Lakshya, 14 Nov: no placebo switches).
  */
-const EVERYDAY = ["consignmentBy", "maxConsignmentsPerTrip", "consigneePhoneRequired", "capacityCheck", "chargeOnDefault", "ownRateNeedsApproval", "freezeOn", "showProfitOnTripList"];
+export const EVERYDAY = ["consignmentBy", "maxConsignmentsPerTrip", "consigneePhoneRequired", "capacityCheck", "chargeOnDefault", "ownRateNeedsApproval", "freezeOn", "showProfitOnTripList"];
 
-const SECTIONS: { title: string; description: string; settings: Setting[] }[] = [
+/** Shared with the platform dashboard, which shows the same settings for any company. */
+export const FREIGHT_SECTIONS: { title: string; description: string; settings: Setting[] }[] = [
   {
     title: "Consignments",
     description: "What a consignment is on this company's trips, and what booking one asks for.",
@@ -242,7 +243,7 @@ const SECTIONS: { title: string; description: string; settings: Setting[] }[] = 
   },
 ];
 
-const SETTINGS = new Map(SECTIONS.flatMap((s) => s.settings).map((s) => [s.key, s] as const));
+const SETTINGS = new Map(FREIGHT_SECTIONS.flatMap((s) => s.settings).map((s) => [s.key, s] as const));
 const MONEY_KEYS = [...SETTINGS.values()].filter((s) => s.control.kind === "money").map((s) => s.key);
 
 /** The value as the form holds it: money in major units, as typed. */
@@ -360,7 +361,7 @@ export function FreightSettings() {
         </SettingsSection>
         <details className="settings-more">
           <summary>More settings</summary>
-          {SECTIONS.map((section) => {
+          {FREIGHT_SECTIONS.map((section) => {
             const rest = section.settings.filter((s) => !EVERYDAY.includes(s.key) && !notBuilt.has(s.key));
             return rest.length ? (
               <SettingsSection key={section.title} title={section.title} description={section.description}>{rest.map(row)}</SettingsSection>
