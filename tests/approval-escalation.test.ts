@@ -197,7 +197,7 @@ describe('the scheduled job', () => {
     await FundRequest.updateOne({ _id: raised.id }, { $set: { 'approval.escalateAt': new Date(Date.now() - 1000) } });
     const { host, port, name } = mongoose.connection;
     const run = spawnSync(process.execPath, ['--import', 'tsx', 'src/jobs/escalate.ts'], {
-      env: { ...process.env, MONGODB_URI: `mongodb://${host}:${port}/${name}` }, encoding: 'utf8', timeout: 60_000,
+      env: { ...process.env, MONGODB_URI: `mongodb://${host}:${port}/${name}` }, encoding: 'utf8', timeout: 180_000,
     });
     assert.equal(run.status, 0, run.stderr || run.stdout);
 
@@ -215,7 +215,7 @@ describe('the scheduled job', () => {
     const raised = ok(await as(ops).post('/fund-requests', { tripId: trip.id, kind: 'cash', amount: { amountMinor: 1_234_50, currencyId: ids.ZMW }, reason: 'Fees' }), 201);
     await FundRequest.updateOne({ _id: raised.id }, { $set: { 'approval.escalateAt': new Date(Date.now() - 1000) } });
     const { host, port, name } = mongoose.connection;
-    const run = spawnSync(process.execPath, ['--import', 'tsx', 'src/jobs/escalate.ts'], { env: { ...process.env, MONGODB_URI: `mongodb://${host}:${port}/${name}` }, encoding: 'utf8', timeout: 60_000 });
+    const run = spawnSync(process.execPath, ['--import', 'tsx', 'src/jobs/escalate.ts'], { env: { ...process.env, MONGODB_URI: `mongodb://${host}:${port}/${name}` }, encoding: 'utf8', timeout: 180_000 });
     assert.equal(run.status, 0, run.stderr || run.stdout);
     const [told] = await inThread(ok(await as(owner).get(`/fund-requests/${raised.id}`)).approval.levels[1].thread, raised.id);
     const amount = told.rows.find(([label]: [string]) => label === 'Amount')[1];

@@ -1,3 +1,4 @@
+import * as Fmt from '../../core/format/regional.js';
 import mongoose, { Types } from 'mongoose';
 import { AuditLog } from '../../core/masters/audit.model.js';
 import { comparable } from '../../core/masters/audit.js';
@@ -67,7 +68,7 @@ async function titles(rows: Row[]) {
     const docs = await model.find({ _id: { $in: [...ids] } }).select(`${field} number code name`).lean() as Plain[];
     for (const d of docs) {
       const title = d[field] ?? d.number ?? d.name ?? d.code;
-      if (title !== undefined && title !== null && title !== '') out.set(`${entity}:${d._id}`, String(title));
+      if (title !== undefined && title !== null && title !== '') out.set(`${entity}:${d._id}`, title instanceof Date ? Fmt.date(title) : String(title));
     }
   }));
   for (const r of rows) {

@@ -47,6 +47,7 @@ export const driverDefinition = defineMaster({
   model: Driver, createSchema: S.createDriverSchema, updateSchema: S.updateDriverSchema,
   searchFields: ['code', 'name', 'firstName', 'lastName', 'phone', 'licence.number', 'nationalId.number'],
   columns: ['phone', 'licence.expiryDate', 'assignedVehicleId'],
+  labels: { 'licence.expiryDate': 'Licence expiry', 'passport.expiryDate': 'Passport expiry', 'professionalPermit.expiryDate': 'Permit expiry' },
   sortFields: ['code', 'name', 'joinedOn', 'licence.expiryDate', 'createdAt', 'updatedAt'],
   autoCode: true,
   sensitive: ['nationalId.number', 'passport.number', 'taxIds.tpin', 'taxIds.napsa', 'taxIds.nhima', 'payout.accountNumber', 'religion'],
