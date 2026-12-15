@@ -19,11 +19,13 @@ import { type Channel, CHANNEL_LABEL, CHANNELS, isAddressFor, scrub, type Sender
 import { OutboundMessage, type OutboundRecord } from './models/connection.model.js';
 import { outboxPlan, useForCompanyTemplate } from './whatsapp/service.js';
 import type { WaUse } from './whatsapp/templates.js';
-import { EVENTS, MessageTemplate, NotificationRule } from './models/messaging.model.js';
+import { availableFor, EVENT_NAMES, EVENTS, MAY_BE_BLANK, MessageTemplate, NotificationRule } from './models/messaging.model.js';
+import { companyLink } from '../../core/tenancy/settings.js';
 import { forEachCompany } from '../../core/tenancy/context.js';
 
 /** Waits after the 1st, 2nd, ... failed attempt; after the last one the message is marked failed. */
 export const RETRY_MINUTES = [1, 5, 15, 60, 240];
+/** How long a claimed message stays claimed; renewed while the send is still running (#358). */
 const LEASE_MS = 2 * 60000;
 const PLACEHOLDER = /\{\{\s*([^{}]*?)\s*\}\}/g;
 const HIDDEN_BODY = '[Not kept: this e-mail held a one-time link]';
@@ -57,12 +59,41 @@ const noAddress = (r: Recipient, channel: Channel) => `${r.name} has no ${channe
 
 const render = (text: string, values: Record<string, string>) => text.replace(PLACEHOLDER, (_m, key: string) => values[key.trim()] ?? '');
 
+/**
+ * Placeholders that would leave a gap in this message (#355): one the event never fills in (a template saved
+ * before the check), or one it should have filled in but came empty. Values that are blank now and then for a
+ * good reason (no trailer, no note) are not counted.
+ */
+function gapsIn(texts: Array<string | undefined>, values: Record<string, string>, event: string): string[] {
+  const out = new Set<string>();
+  for (const text of texts) {
+    for (const m of (text ?? '').matchAll(PLACEHOLDER)) {
+      const key = m[1]!.trim();
+      if (values[key]) continue;
+      if (!availableFor(event, key) || !MAY_BE_BLANK.has(key)) out.add(key);
+    }
+  }
+  return [...out];
+}
+
+/** People in a role, all of them: read in pages, so a large role is never cut short (#356). */
+async function roleUsers(roleId: unknown) {
+  const out: Array<{ name: string; email?: string; phone?: string }> = [];
+  let after: unknown;
+  for (;;) {
+    const filter: Plain = { roleIds: roleId, status: 'active', driverId: { $exists: false }, ...(after ? { _id: { $gt: after } } : {}) };
+    const page = await User.find(filter).sort({ _id: 1 }).select('name email phone').limit(200).lean<Array<{ _id: unknown; name: string; email?: string; phone?: string }>>();
+    out.push(...page.map((u) => ({ name: u.name, email: u.email ?? undefined, phone: u.phone ?? undefined })));
+    if (page.length < 200) return out;
+    after = page.at(-1)!._id;
+  }
+}
+
 async function recipientsFor(rule: Plain, input: DispatchInput): Promise<Recipient[]> {
   const out: Recipient[] = [];
   for (const r of (rule.recipients ?? []) as Array<{ kind: string; roleId?: unknown; userId?: unknown }>) {
     if (r.kind === 'role' && r.roleId) {
-      const users = await User.find({ roleIds: r.roleId, status: 'active', driverId: { $exists: false } }).select('name email phone').limit(50).lean();
-      out.push(...users.map((u) => ({ name: u.name, email: u.email, phone: u.phone })));
+      out.push(...await roleUsers(r.roleId));
     } else if (r.kind === 'user' && r.userId) {
       const u = await User.findOne({ _id: r.userId, status: 'active' }).select('name email phone').lean();
       if (u) out.push({ name: u.name, email: u.email, phone: u.phone });
@@ -72,14 +103,20 @@ async function recipientsFor(rule: Plain, input: DispatchInput): Promise<Recipie
     } else if (r.kind === 'party_contact' && input.partyId && Types.ObjectId.isValid(input.partyId)) {
       const p = await Party.findById(input.partyId).select('name email phone whatsapp contacts').lean() as Plain | null;
       if (!p) continue;
-      const contacts = (p.contacts ?? []) as Array<Recipient & { isPrimary?: boolean }>;
-      const primary = (input.receives ? contacts.find((c) => ((c as { receives?: string[] }).receives ?? []).includes(input.receives!)) : undefined)
-        ?? contacts.find((c) => c.isPrimary) ?? contacts[0];
+      const contacts = (p.contacts ?? []) as Array<Recipient & { isPrimary?: boolean; receives?: string[] }>;
+      // The contact who receives these (invoices, statements) gets them on every channel: their e-mail, phone and
+      // WhatsApp, never one person's e-mail and another's phone (#356).
+      const chosen = input.receives ? contacts.find((c) => (c.receives ?? []).includes(input.receives!)) : undefined;
+      if (chosen) {
+        out.push({ name: String(p.name), email: chosen.email || undefined, phone: chosen.phone || undefined, whatsapp: chosen.whatsapp || undefined });
+        continue;
+      }
+      const primary = contacts.find((c) => c.isPrimary) ?? contacts[0];
       out.push({
         name: String(p.name),
-        email: (input.receives ? primary?.email : undefined) ?? (p.email as string | undefined) ?? primary?.email,
-        phone: (p.phone as string | undefined) ?? primary?.phone,
-        whatsapp: (p.whatsapp as string | undefined) ?? primary?.whatsapp,
+        email: (p.email as string | undefined) || primary?.email || undefined,
+        phone: (p.phone as string | undefined) || primary?.phone || undefined,
+        whatsapp: (p.whatsapp as string | undefined) || primary?.whatsapp || undefined,
       });
     }
   }
@@ -88,8 +125,10 @@ async function recipientsFor(rule: Plain, input: DispatchInput): Promise<Recipie
 
 async function valuesFor(input: DispatchInput): Promise<Record<string, string>> {
   const company = await Company.findOne().select('legalName tradingName brand').lean() as Plain | null;
-  const values: Record<string, string> = { date: Fmt.date(new Date()) };
-  if (company) values['company.name'] = String(company.tradingName ?? company.legalName);
+  // Every message can link to the company's app; an event may give a deeper link.
+  const values: Record<string, string> = { date: Fmt.date(new Date()), link: companyLink() };
+  // The company's name, else the product's: a message never goes out with no name in it.
+  values['company.name'] = company ? String(company.tradingName ?? company.legalName) : await productName();
   // The company's own sign-off for messages (#71), empty when it has none.
   if (company) values['company.signature'] = String((company.brand as Plain | undefined)?.signature ?? '');
   if (input.driverId && Types.ObjectId.isValid(input.driverId)) {
@@ -138,18 +177,27 @@ export async function dispatch(input: DispatchInput, { background = false }: { b
       }
     }
   }
-  const attachments = planned.some((p) => p.channel === 'email' && p.to) ? await attachmentNames(input.attachments) : [];
+  const { files: attachments, problem: attachmentProblem } = planned.some((p) => p.channel === 'email' && p.to)
+    ? await attachmentNames(input.attachments) : { files: [], problem: undefined };
   const created: OutboundRecord[] = [];
   for (const { rule, template, channel, recipient, to } of planned) {
+    const gaps = gapsIn([template.subject as string | undefined, String(template.body)], values, input.event);
+    // A file that could not be made holds the e-mail back: "your invoice is attached" never goes without it (#359).
+    const noFile = channel === 'email' && to && attachmentProblem;
+    const held = !to ? noAddress(recipient, channel)
+      : gaps.length ? `Not sent: ${gaps.map((g) => `{{${g}}}`).join(', ')} had no value for this event, so the message would have had a gap. Correct the template "${String(template.name)}", then send it again from the record.`
+      : noFile ? `Not sent: ${attachmentProblem}. Send it again from the record once the file can be made.`
+      : undefined;
     created.push((await OutboundMessage.create({
       event: input.event, channel, to, toName: recipient.name,
       subject: template.subject ? render(String(template.subject), values) : undefined,
       body: render(String(template.body), values),
       attachments: channel === 'email' && attachments.length ? attachments : undefined,
       whatsapp: channel === 'whatsapp' ? useForCompanyTemplate(template.providerTemplateId, (text) => render(text, values)) : undefined,
-      status: to ? 'queued' : 'skipped',
-      note: to ? undefined : noAddress(recipient, channel),
-      nextAttemptAt: to ? new Date(now + Number(rule.delayMinutes ?? 0) * 60000) : undefined,
+      status: held ? (noFile && !gaps.length ? 'failed' : 'skipped') : 'queued',
+      note: held,
+      heldBack: to && held ? true : undefined,
+      nextAttemptAt: held ? undefined : new Date(now + Number(rule.delayMinutes ?? 0) * 60000),
       ruleId: rule._id as Types.ObjectId, templateId: template._id as Types.ObjectId, ref: input.ref, createdBy: input.actorId, at: new Date(now),
     })).toObject());
   }
@@ -217,21 +265,28 @@ export async function notifyPerson(input: { event: string; channel: Channel; rec
   }
 }
 
-async function attachmentNames(given: DispatchInput['attachments']) {
-  const out: Array<{ fileId: Types.ObjectId; name: string }> = [];
+/**
+ * The files to attach. Making one (a printout) is tried twice; if it still fails, or a file is gone, the problem
+ * is returned so the e-mails are held back with it in the outbox, never sent without the file (#359).
+ */
+async function attachmentNames(given: DispatchInput['attachments']): Promise<{ files: Array<{ fileId: Types.ObjectId; name: string }>; problem?: string }> {
+  const files: Array<{ fileId: Types.ObjectId; name: string }> = [];
   let list: Array<{ fileId: string }> | null | undefined;
-  try {
-    list = typeof given === 'function' ? await given() : given;
-  } catch (err) {
-    // The messages still go, without the file; the log says why.
-    logger.error({ err }, 'An attachment could not be made');
+  for (let attempt = 1; ; attempt++) {
+    try {
+      list = typeof given === 'function' ? await given() : given;
+      break;
+    } catch (err) {
+      logger.error({ err, attempt }, 'An attachment could not be made');
+      if (attempt >= 2) return { files, problem: `the attachment could not be made (${err instanceof Error ? err.message : String(err)})` };
+    }
   }
   for (const a of list ?? []) {
-    if (!Types.ObjectId.isValid(a.fileId)) continue;
-    const file = await StoredFile.findById(a.fileId).select('name').lean();
-    if (file) out.push({ fileId: file._id, name: file.name });
+    const file = Types.ObjectId.isValid(a.fileId) ? await StoredFile.findById(a.fileId).select('name').lean() : null;
+    if (!file) return { files, problem: 'an attachment is no longer stored' };
+    files.push({ fileId: file._id, name: file.name });
   }
-  return out;
+  return { files };
 }
 
 async function readAll(stream: Readable): Promise<Buffer> {
@@ -262,41 +317,108 @@ async function deliver(id: Types.ObjectId, { override, sender, once }: DeliverOp
     { _id: id, status: 'queued' }, { $set: { status: 'sending', leaseUntil: new Date(now.getTime() + LEASE_MS) } }, { returnDocument: 'after' },
   ).lean();
   if (!message) return null;
-  const via = sender ?? await senderFor(message.channel);
-  const connectionId = via.connection?._id as Types.ObjectId | undefined;
-  if (via.simulated || !via.send) {
-    return OutboundMessage.findByIdAndUpdate(id, { $set: { status: 'simulated', note: via.simulated, connectionId }, $unset: { leaseUntil: 1, nextAttemptAt: 1 } }, { returnDocument: 'after' }).lean();
-  }
   const attempts = message.attempts + 1;
+  // A slow send (large attachments, a slow server) keeps its claim, so no other worker sends it again meanwhile (#358).
+  const renew = setInterval(() => {
+    void OutboundMessage.updateOne({ _id: id, status: 'sending' }, { $set: { leaseUntil: new Date(Date.now() + LEASE_MS) } }).catch(() => undefined);
+  }, LEASE_MS / 4);
+  renew.unref();
+  let via: Sender | undefined;
+  let result: Awaited<ReturnType<NonNullable<Sender['send']>>> | undefined;
+  let failure: unknown;
+  let sentAs: string | undefined;
+  // Only getting the message out is in here: what happens after the provider took it is bookkeeping, and a
+  // bookkeeping error must never make a sent message look failed and go again (#357).
   try {
-    const text = override?.text ?? message.body;
-    const result = await via.send({
-      to: message.to!, subject: message.subject, text,
-      attachments: override?.attachments ?? (message.attachments?.length ? await loadAttachments(message.attachments) : undefined),
+    via = sender ?? await senderFor(message.channel);
+    if (!via.simulated && via.send) {
+      const connectionId = via.connection?._id as Types.ObjectId | undefined;
+      const text = override?.text ?? message.body;
+      const attachments = override?.attachments ?? (message.attachments?.length ? await loadAttachments(message.attachments) : undefined);
       // WhatsApp after the 24 hours needs an approved template (#112).
-      ...(message.channel === 'whatsapp' && connectionId ? { whatsapp: await outboxPlan(connectionId, message.to!, text, message.whatsapp as WaUse | undefined) } : {}),
-    });
-    if (connectionId) await Connection.updateOne({ _id: connectionId }, { $set: { lastUsedAt: new Date() } });
-    return OutboundMessage.findByIdAndUpdate(id, {
-      $set: { status: result.simulated ? 'simulated' : 'sent', attempts, sentAt: new Date(), providerRef: result.providerRef, connectionId, ...(result.simulated ? { note: 'Sent through a simulated provider' } : {}) },
-      $unset: { leaseUntil: 1, nextAttemptAt: 1, ...(result.simulated ? {} : { note: 1 }) },
-    }, { returnDocument: 'after' }).lean();
+      const whatsapp = message.channel === 'whatsapp' && connectionId ? await outboxPlan(connectionId, message.to!, text, message.whatsapp as WaUse | undefined) : undefined;
+      sentAs = whatsapp?.note;
+      result = await via.send({ to: message.to!, subject: message.subject, text, attachments, ...(whatsapp ? { whatsapp } : {}) });
+    }
   } catch (err) {
-    const error = scrub(err instanceof Error ? err.message : String(err), via.connection);
-    const giveUp = once || attempts >= RETRY_MINUTES.length || Boolean(message.sensitive);
-    if (connectionId) await Connection.updateOne({ _id: connectionId }, { $set: { lastError: { at: new Date(), message: error } } });
-    logger.warn({ outboxId: String(id), channel: message.channel, attempts, error }, giveUp ? 'Message failed; giving up' : 'Message failed; will retry');
-    return OutboundMessage.findByIdAndUpdate(id, giveUp
-      ? { $set: { status: 'failed', attempts, note: error, connectionId }, $unset: { leaseUntil: 1, nextAttemptAt: 1 } }
-      : { $set: { status: 'queued', attempts, note: error, connectionId, nextAttemptAt: new Date(Date.now() + RETRY_MINUTES[attempts - 1]! * 60000) }, $unset: { leaseUntil: 1 } },
-    { returnDocument: 'after' }).lean();
+    failure = err;
+  } finally {
+    clearInterval(renew);
+  }
+  const connectionId = via?.connection?._id as Types.ObjectId | undefined;
+  if (via && (via.simulated || !via.send)) {
+    return record(id, { $set: { status: 'simulated', note: via.simulated, connectionId }, $unset: { leaseUntil: 1, nextAttemptAt: 1 } });
+  }
+  if (result) {
+    if (connectionId) await Connection.updateOne({ _id: connectionId }, { $set: { lastUsedAt: new Date() } }).catch((err: unknown) => logger.warn({ err }, 'Could not note when a connection was last used'));
+    return record(id, {
+      // The note says how it went when not word for word (a WhatsApp template, shortened), else it is cleared.
+      $set: { status: result.simulated ? 'simulated' : 'sent', attempts, sentAt: new Date(), providerRef: result.providerRef, connectionId, ...(result.simulated ? { note: 'Sent through a simulated provider' } : sentAs ? { note: sentAs } : {}) },
+      $unset: { leaseUntil: 1, nextAttemptAt: 1, ...(result.simulated || sentAs ? {} : { note: 1 }) },
+    });
+  }
+  const error = plainError(scrub(failure instanceof Error ? failure.message : String(failure), via?.connection));
+  // A one-time link is not kept, so the worker could not send it again: it fails at once and the note says what to do (#237).
+  // Every other message, approvals and money notices included, is retried with back-off.
+  const giveUp = once || attempts >= RETRY_MINUTES.length || Boolean(message.sensitive);
+  const note = message.sensitive && !once ? `${error}. Not retried: it held a one-time link, which is not kept. Send a new one (Forgot password, Resend invitation).` : error;
+  if (connectionId) await Connection.updateOne({ _id: connectionId }, { $set: { lastError: { at: new Date(), message: error } } }).catch(() => undefined);
+  logger.warn({ outboxId: String(id), channel: message.channel, attempts, error }, giveUp ? 'Message failed; giving up' : 'Message failed; will retry');
+  return record(id, giveUp
+    ? { $set: { status: 'failed', attempts, note, connectionId }, $unset: { leaseUntil: 1, nextAttemptAt: 1 } }
+    : { $set: { status: 'queued', attempts, note, connectionId, nextAttemptAt: new Date(Date.now() + RETRY_MINUTES[attempts - 1]! * 60000) }, $unset: { leaseUntil: 1 } });
+}
+
+/** Network errors in words the office can act on, the technical detail kept after them. */
+const NETWORK: Array<[RegExp, string]> = [
+  [/ECONNREFUSED/, 'The server refused the connection: check its address and port'],
+  [/ETIMEDOUT|ESOCKETTIMEDOUT|timed? ?out/i, 'The server did not answer in time'],
+  [/ENOTFOUND|EAI_AGAIN/, 'The server\'s address could not be found: check it'],
+  [/ECONNRESET|EPIPE/, 'The connection was cut off'],
+  [/EAUTH|535|Invalid login/i, 'The server refused the user name or password'],
+];
+function plainError(message: string): string {
+  const known = NETWORK.find(([re]) => re.test(message));
+  return known ? `${known[1]} (${message})` : message;
+}
+
+/**
+ * Writes a send's result, trying again over a short database blip. If it still can't be written, the message
+ * stays claimed until its lease runs out; it is logged with the provider's reference so it can be traced.
+ */
+async function record(id: Types.ObjectId, update: Record<string, unknown>): Promise<OutboundRecord | null> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await OutboundMessage.findByIdAndUpdate(id, update, { returnDocument: 'after' }).lean();
+    } catch (err) {
+      if (attempt >= 3) {
+        logger.error({ err, outboxId: String(id), update }, 'The result of a send could not be recorded');
+        return null;
+      }
+      await new Promise((r) => setTimeout(r, 250 * attempt));
+    }
   }
 }
 
-/** Sends what is due: new messages whose delay has passed, retries whose wait is over, and any a crashed worker left half-sent. */
+/**
+ * Sends what is due: new messages whose delay has passed, retries whose wait is over, and any a crashed worker
+ * left half-sent. A half-sent one counts as an attempt, so a message that crashes the worker every time ends as
+ * failed instead of looping (#358).
+ */
 export async function processDue(limit = 25): Promise<number> {
   const now = new Date();
-  await OutboundMessage.updateMany({ status: 'sending', leaseUntil: { $lt: now } }, { $set: { status: 'queued', nextAttemptAt: now }, $unset: { leaseUntil: 1 } });
+  const stale = await OutboundMessage.find({ status: 'sending', leaseUntil: { $lt: now } }).select('_id attempts sensitive').lean();
+  for (const m of stale) {
+    const attempts = m.attempts + 1;
+    // A one-time link is not kept, so it can't go again; a message cut off too often stops.
+    const giveUp = m.sensitive || attempts >= RETRY_MINUTES.length;
+    const note = m.sensitive ? 'The send was cut off before it finished, and it held a one-time link, which is not kept. Send a new one.'
+      : giveUp ? 'The send was cut off before it finished, too many times. It may or may not have gone: check with the person before sending it again.'
+      : 'The last attempt was cut off before it finished; trying again.';
+    await OutboundMessage.updateOne({ _id: m._id, status: 'sending', leaseUntil: { $lt: now } }, giveUp
+      ? { $set: { status: 'failed', attempts, note }, $unset: { leaseUntil: 1, nextAttemptAt: 1 } }
+      : { $set: { status: 'queued', attempts, note, nextAttemptAt: now }, $unset: { leaseUntil: 1 } });
+  }
   const due = await OutboundMessage.find({ status: 'queued', nextAttemptAt: { $lte: now } }).sort({ nextAttemptAt: 1 }).limit(limit).select('_id').lean();
   let sent = 0;
   for (const m of due) if (await deliver(m._id)) sent += 1;
@@ -319,6 +441,7 @@ export async function resend(id: string, actorId?: string) {
   if (original.sensitive) throw new ConflictError('This e-mail held a one-time link, so it is not kept and cannot be resent. Send a new one, e.g. with "Forgot password" or "Resend invitation".');
   if (original.status === 'queued' || original.status === 'sending') throw new ConflictError('This message is still being sent');
   if (!original.to) throw new ConflictError(original.note ?? 'This message has no recipient address');
+  if (original.heldBack) throw new ConflictError(`${original.note ?? 'This message was held back.'}`);
   const copy = await OutboundMessage.create({
     event: original.event, channel: original.channel, to: original.to, toName: original.toName, subject: original.subject, body: original.body,
     attachments: original.attachments, status: 'queued', nextAttemptAt: new Date(), ruleId: original.ruleId, templateId: original.templateId,
@@ -349,13 +472,21 @@ export async function testConnection(connection: Plain, to: string, actorId?: st
 }
 setMessageTest(testConnection);
 
+/** Messages sent outside the notification rules, named as people say them. */
+const OTHER_EVENTS: Record<string, string> = {
+  account: 'An invitation or password reset', 'connection.test': 'A test message', 'approval.waiting': 'A decision is waiting',
+};
+/** The event in words, as the template screen names it (#365). */
+export const eventLabel = (event: string) => EVENT_NAMES[event as (typeof EVENTS)[number]] ?? OTHER_EVENTS[event] ?? event.replace(/[._]/g, ' ').replace(/^./, (c) => c.toUpperCase());
+
 export function present(m: OutboundRecord) {
   return {
-    id: String(m._id), event: m.event, channel: m.channel, channelLabel: CHANNEL_LABEL[m.channel], to: m.to, toName: m.toName,
+    id: String(m._id), event: m.event, eventLabel: eventLabel(m.event), channel: m.channel, channelLabel: CHANNEL_LABEL[m.channel], to: m.to, toName: m.toName,
     subject: m.subject, body: m.body, attachments: (m.attachments ?? []).map((a) => a.name),
     status: m.status, note: m.note, attempts: m.attempts, nextAttemptAt: m.nextAttemptAt, providerRef: m.providerRef, sentAt: m.sentAt,
     connectionId: m.connectionId ? String(m.connectionId) : undefined, ref: m.ref, resentFromId: m.resentFromId ? String(m.resentFromId) : undefined,
-    resendable: !m.sensitive && Boolean(m.to) && !['queued', 'sending'].includes(m.status), at: m.at,
+    resendable: !m.sensitive && !m.heldBack && Boolean(m.to) && !['queued', 'sending'].includes(m.status), at: m.at,
+    ruleId: m.ruleId ? String(m.ruleId) : undefined, templateId: m.templateId ? String(m.templateId) : undefined,
   };
 }
 
@@ -373,10 +504,15 @@ export async function listOutbox(q: OutboxQuery) {
   return { data: rows.map(present), total, page: q.page, limit: q.limit };
 }
 
+/** One message, with the template and rule that made it named, for the outbox drawer (#366). */
 export async function getOutboxMessage(id: string) {
   const m = await OutboundMessage.findById(id).lean();
   if (!m) throw new NotFoundError('Message not found');
-  return present(m);
+  const [template, rule] = await Promise.all([
+    m.templateId ? MessageTemplate.findById(m.templateId).select('name code').lean() : null,
+    m.ruleId ? NotificationRule.findById(m.ruleId).select('name code').lean() : null,
+  ]);
+  return { ...present(m), templateName: template ? String(template.name) : undefined, ruleName: rule ? String(rule.name) : undefined };
 }
 
 /**

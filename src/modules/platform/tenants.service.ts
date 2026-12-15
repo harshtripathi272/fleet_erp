@@ -20,6 +20,7 @@ import { Role } from '../roles/role.model.js';
 import { applyCompanyFile } from '../setup/apply.js';
 import { User } from '../users/user.model.js';
 import { PlatformLog, Tenants, syncPlatformIndexes, type TenantRecord } from './platform.models.js';
+import { attentionFor, attentionRules, figuresFor } from './overview.service.js';
 import { platformSettings, type PlatformSettingsView } from './settings.service.js';
 
 /**
@@ -102,8 +103,11 @@ export async function tenantById(id: string): Promise<Tenant> {
   return toTenant(record, await platformSettings());
 }
 
-async function log(actor: Actor, action: string, tenant: Pick<Tenant, 'id' | 'slug'> | null, summary: string) {
-  await PlatformLog().create({ developerId: actor.developerId, developerEmail: actor.developerEmail, ip: actor.ip, action, tenantId: tenant?.id, tenantSlug: tenant?.slug, summary });
+async function log(actor: Actor, action: string, tenant: Pick<Tenant, 'id' | 'slug'> | null, summary: string, extra: { changes?: { path: string; from: unknown; to: unknown }[]; reason?: string } = {}) {
+  await PlatformLog().create({
+    developerId: actor.developerId, developerEmail: actor.developerEmail, ip: actor.ip, action, tenantId: tenant?.id, tenantSlug: tenant?.slug, summary,
+    ...(extra.changes?.length ? { changes: extra.changes.slice(0, 200) } : {}), ...(extra.reason ? { reason: extra.reason } : {}),
+  });
 }
 
 /** Runs `fn` as each company, one after another. One company's failure is logged and the next one still runs. */
@@ -374,44 +378,77 @@ export async function deleteTenant(id: string, confirm: string, actor: Actor) {
   return { deleted: true };
 }
 
-/** What the dashboard shows for a company: its settings, controls, people and work, and how many records it holds. */
+/** What the dashboard shows for one company: the same row as the list, read fresh. */
 export async function describe(tenant: Tenant) {
-  const record = await Tenants().findById(tenant.id).lean<TenantRecord>().catch(() => null);
-  const figures = await runAsTenant(tenant, async () => {
-    const models = companyModels();
-    const count = (name: string, filter: Record<string, unknown> = {}) => (models[name] ? models[name].countDocuments(filter).catch(() => 0) : Promise.resolve(0));
-    const [users, trucks, drivers, branches, trips, tripsOpen, lastAudit, lastSession, company] = await Promise.all([
-      count('User', { status: 'active' }), count('Vehicle'), count('Driver'), count('Branch'), count('Trip'), count('Trip', { endedAt: null, cancelledAt: null }),
-      models.AuditLog?.findOne().sort({ at: -1 }).select('at').lean<{ at?: Date }>().catch(() => null),
-      models.Session?.findOne().sort({ lastUsedAt: -1 }).select('lastUsedAt').lean<{ lastUsedAt?: Date }>().catch(() => null),
-      models.Company?.findOne().select('legalName tradingName modules').lean<{ legalName?: string; tradingName?: string; modules?: string[] }>().catch(() => null),
-    ]);
-    return { users, trucks, drivers, branches, trips, tripsOpen, lastAudit, lastSession, company };
-  });
-  const times = [figures.lastAudit?.at, figures.lastSession?.lastUsedAt].filter(Boolean).map((v) => new Date(v as Date).getTime());
-  return {
-    id: tenant.id, slug: tenant.slug, name: tenant.name, status: tenant.status, setStatus: record?.status ?? tenant.status, isDefault: Boolean(tenant.isDefault),
-    readOnlyReason: tenant.readOnlyReason ?? null,
-    settings: {
-      copyPurpose: tenant.settings.copyPurpose ?? (tenant.isDefault ? env.COPY_PURPOSE : 'production'),
-      driverPhoneSimulator: tenant.settings.driverPhoneSimulator ?? (tenant.isDefault ? env.DRIVER_PHONE_SIMULATOR : false),
-      trialEnds: tenant.settings.trialEnds ?? null,
-      fromServer: Boolean(tenant.isDefault) && tenant.settings.copyPurpose === undefined,
-    },
-    plan: record?.plan ?? null, contact: record?.contact ?? null,
-    limits: tenant.limits ?? {}, allowedAreas: tenant.allowedAreas ?? null, locks: tenant.locks ?? {}, banner: tenant.banner ?? null,
-    database: tenant.database ?? null, areasOn: figures.company?.modules ?? null,
-    companyName: figures.company?.tradingName || figures.company?.legalName || null,
-    notes: record?.notes ?? null, suspendedReason: record?.suspendedReason ?? null,
-    createdAt: record?.createdAt ?? null, createdBy: record?.createdBy ?? null, lastStartedAt: record?.lastStartedAt ?? null, lastStartError: record?.lastStartError ?? null,
-    counts: { users: figures.users, trucks: figures.trucks, drivers: figures.drivers, branches: figures.branches, trips: figures.trips, tripsOpen: figures.tripsOpen },
-    lastActivityAt: times.length ? new Date(Math.max(...times)) : null,
-  };
+  return (await rowsFor([tenant]))[0]!;
 }
 
+/**
+ * Every company with its figures and why it may need help, for the companies list. The figures come from one
+ * grouped query per kind of record (overview.service.ts), never one company at a time, so 200 companies stay quick.
+ */
 export async function listTenants() {
   await loadTenants();
-  return Promise.all(tenants.map(describe));
+  return rowsFor(tenants);
+}
+
+async function rowsFor(list: Tenant[]) {
+  const [records, figures, rules] = await Promise.all([
+    Tenants().find(list.length === 1 ? { _id: list[0]!.id } : {}).lean<TenantRecord[]>(),
+    figuresFor(list),
+    attentionRules(),
+  ]);
+  const byId = new Map(records.map((r) => [String(r._id), r]));
+  return list.map((tenant) => {
+    const record = byId.get(tenant.id);
+    const f = figures.get(tenant.id)!;
+    const last = [f.lastAuditAt, f.lastSessionAt].filter(Boolean).map((v) => new Date(v as Date).getTime());
+    return {
+      id: tenant.id, slug: tenant.slug, name: tenant.name, status: tenant.status, setStatus: record?.status ?? tenant.status, isDefault: Boolean(tenant.isDefault),
+      readOnlyReason: tenant.readOnlyReason ?? null,
+      settings: {
+        copyPurpose: tenant.settings.copyPurpose ?? (tenant.isDefault ? env.COPY_PURPOSE : 'production'),
+        driverPhoneSimulator: tenant.settings.driverPhoneSimulator ?? (tenant.isDefault ? env.DRIVER_PHONE_SIMULATOR : false),
+        trialEnds: tenant.settings.trialEnds ?? null,
+        fromServer: Boolean(tenant.isDefault) && tenant.settings.copyPurpose === undefined,
+      },
+      plan: record?.plan ?? null, contact: record?.contact ?? null,
+      limits: tenant.limits ?? {}, allowedAreas: tenant.allowedAreas ?? null, locks: tenant.locks ?? {}, banner: tenant.banner ?? null,
+      database: tenant.database ?? null, areasOn: f.company?.modules ?? null,
+      companyName: f.company?.tradingName || f.company?.legalName || null,
+      notes: record?.notes ?? null, suspendedReason: record?.suspendedReason ?? null,
+      createdAt: record?.createdAt ?? null, createdBy: record?.createdBy ?? null, lastStartedAt: record?.lastStartedAt ?? null, lastStartError: record?.lastStartError ?? null,
+      counts: { users: f.users, trucks: f.trucks, drivers: f.drivers, branches: f.branches, trips: f.trips, tripsOpen: f.tripsOpen, tripsThisMonth: f.tripsThisMonth },
+      lastActivityAt: last.length ? new Date(Math.max(...last)) : null,
+      attention: attentionFor({ ...tenant, createdAt: record?.createdAt, lastStartError: record?.lastStartError }, f, rules),
+    };
+  });
+}
+
+/** Moves a trial's last day on by some days, from today or from its current end if that is later; a trial past its end opens again. */
+export async function extendTrial(id: string, days: number, actor: Actor) {
+  const tenant = await tenantById(id);
+  const record = await Tenants().findById(id).lean<TenantRecord>();
+  if ((record?.settings?.copyPurpose ?? (tenant.isDefault ? env.COPY_PURPOSE : 'production')) !== 'trial') throw new ConflictError(`${tenant.name} is not on a trial`);
+  const current = record?.settings?.trialEnds;
+  const from = current && current > today() ? new Date(`${current}T00:00:00Z`) : new Date(`${today()}T00:00:00Z`);
+  const until = new Date(from.getTime() + days * 86_400_000).toISOString().slice(0, 10);
+  await Tenants().updateOne({ _id: id }, { $set: { 'settings.copyPurpose': 'trial', 'settings.trialEnds': until } });
+  await loadTenants();
+  await log(actor, 'trial', tenant, `Extended ${tenant.name}'s trial by ${days} day${days === 1 ? '' : 's'}, to ${until}`, { changes: [{ path: 'trialEnds', from: current ?? null, to: until }] });
+  return describe(await tenantById(id));
+}
+
+/** A trial or demonstration becomes a live company: no end date, no simulated driver phone. Its records stay. */
+export async function makeLive(id: string, actor: Actor) {
+  const tenant = await tenantById(id);
+  const record = await Tenants().findById(id).lean<TenantRecord>();
+  const before = record?.settings ?? {};
+  if (before.copyPurpose === 'production') throw new ConflictError(`${tenant.name} is already live`);
+  await Tenants().updateOne({ _id: id }, { $set: { 'settings.copyPurpose': 'production', 'settings.driverPhoneSimulator': false }, $unset: { 'settings.trialEnds': 1 } });
+  await loadTenants();
+  await log(actor, 'live', tenant, `Made ${tenant.name} live`, { changes: [{ path: 'copyPurpose', from: before.copyPurpose ?? null, to: 'production' }, ...(before.trialEnds ? [{ path: 'trialEnds', from: before.trialEnds, to: null }] : [])] });
+  return describe(await tenantById(id));
 }
 
 export async function platformLog(query: { tenant?: string; limit?: number }) {
