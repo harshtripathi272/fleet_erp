@@ -424,3 +424,8 @@
     margin: 0;
   }
 }
+/* A settings card's own heading: the space above it is the card's padding, not a page section's. */
+.platform-page .settings-section h3,
+.platform-sections .settings-section h3 {
+  margin-top: 0;
+}

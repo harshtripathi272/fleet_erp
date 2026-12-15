@@ -97,7 +97,8 @@ export async function figuresFor(tenants: Tenant[]): Promise<Map<string, Figures
   const shared = tenants.filter((t) => !t.database);
   const own = tenants.filter((t) => t.database);
   const maps = await Promise.all([
-    shared.length ? figuresIn(mongoose.connection, null) : Promise.resolve(new Map<string, Figures>()),
+    // One company's page reads only its own records; the whole list is one pass over everything.
+    shared.length ? figuresIn(mongoose.connection, shared.length <= 5 ? shared.map((t) => t.id) : null) : Promise.resolve(new Map<string, Figures>()),
     ...own.map((t) => figuresIn(connectionFor(t.database!), [t.id])),
   ]);
   const all = new Map<string, Figures>();
