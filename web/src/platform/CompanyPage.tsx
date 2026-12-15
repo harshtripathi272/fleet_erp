@@ -5,6 +5,7 @@ import {
   appAddress, call, download, LIMIT_WORDS, LOCK_WORDS, may, openCompany, PURPOSE, STANDING, when,
   type Banner, type Company, type Developer, type LimitKey, type LockKey, type Purpose, type Standing,
 } from "./api";
+import { PlatformCompanyData } from "./CompanyData";
 import { PlatformTable, useTabInView } from "./Table";
 
 /**
@@ -13,10 +14,10 @@ import { PlatformTable, useTabInView } from "./Table";
  * records and activity, jobs, and its database. What a developer can change follows their platform role.
  */
 
-type Tab = "overview" | "access" | "settings" | "people" | "roles" | "connections" | "records" | "jobs" | "database";
+type Tab = "overview" | "access" | "settings" | "people" | "roles" | "connections" | "data" | "records" | "jobs" | "database";
 const TABS: [Tab, string][] = [
   ["overview", "Overview"], ["access", "Plan and access"], ["settings", "Settings"], ["people", "People"], ["roles", "Roles"],
-  ["connections", "Connections"], ["records", "Records and activity"], ["jobs", "Jobs"], ["database", "Database"],
+  ["connections", "Connections"], ["data", "Company data"], ["records", "Records and activity"], ["jobs", "Jobs"], ["database", "Database"],
 ];
 
 type Plain = Record<string, unknown>;
@@ -55,6 +56,7 @@ export function CompanyPage({ id, developer, onBack }: { id: string; developer: 
       {tab === "people" && <People c={c} dev={developer} />}
       {tab === "roles" && <Roles c={c} dev={developer} />}
       {tab === "connections" && <Connections c={c} dev={developer} />}
+      {tab === "data" && <PlatformCompanyData c={c} dev={developer} />}
       {tab === "records" && <Records c={c} dev={developer} />}
       {tab === "jobs" && <Jobs c={c} dev={developer} />}
       {tab === "database" && <Database c={c} dev={developer} onGone={onBack} />}

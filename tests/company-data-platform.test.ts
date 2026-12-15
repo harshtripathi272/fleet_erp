@@ -70,7 +70,7 @@ describe('company data from the platform', () => {
     assert.deepEqual([await of(acme), await of(bravo)], [3, 0]);
     const own = (await api().get('/api/v1/audit-logs').query({ entity: 'company-data' }).set(acme).expect(200)).body.data;
     assert.match(own[0].summary, /Loaded third\.xlsx: 1 added \(by the platform, Dev admin\)/);
-    const log = (await api().get(p('/log')).query({ tenant: acmeId }).set(admin).expect(200)).body.data as { summary: string }[];
+    const log = (await api().get(p('/log')).query({ tenant: 'acme' }).set(admin).expect(200)).body.data as { summary: string }[];
     assert.ok(log.some((l) => /Loaded third\.xlsx \(Acme Transport\)/.test(l.summary)), JSON.stringify(log.slice(0, 3)));
     // The company sees the upload in its own history; another company never does.
     const seen = async (who: Record<string, string>) => (await api().get('/api/v1/meta/company-data').set(who).expect(200)).body.data.uploads.map((x: { name: string }) => x.name);
