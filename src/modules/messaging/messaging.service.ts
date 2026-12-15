@@ -3,36 +3,50 @@ import { env } from '../../config/env.js';
 import { productName } from '../company/brand.service.js';
 import { baseCurrency } from '../operations/support.js';
 import { z } from 'zod';
-import { NotFoundError, ValidationError } from '../../core/errors/index.js';
+import { ConflictError, NotFoundError, ValidationError } from '../../core/errors/index.js';
 import { defineMaster } from '../../core/masters/define.js';
 import { GROUPS } from '../../core/masters/groups.js';
 import type { MasterDefinition, Plain } from '../../core/masters/types.js';
 import * as Fmt from '../../core/format/regional.js';
 import * as S from './messaging.schema.js';
-import { CHANNEL_NAMES, EVENT_NAMES, EVENTS, MESSAGE_CHANNELS, MessageTemplate, NotificationRule, PRINT_DOCUMENTS, PrintLayout, VARIABLES } from './models/messaging.model.js';
+import { availableFor, CHANNEL_NAMES, COMPANY_FIELD, EVENT_NAMES, EVENTS, MESSAGE_CHANNELS, MessageTemplate, NotificationRule, PRINT_DOCUMENT_NAMES, PRINT_DOCUMENTS, PrintLayout, VARIABLES, variablesFor } from './models/messaging.model.js';
 import { companyLink } from '../../core/tenancy/settings.js';
 
 const PLACEHOLDER = /\{\{\s*([^{}]*?)\s*\}\}/g;
-/** A company field on an operational record: {{trip.custom.bookingRef}} (#67). */
-const COMPANY_FIELD = /^(trip|consignment|request)\.custom\.[a-z][a-zA-Z0-9]{0,39}$/;
 const push = (errors: Record<string, string[]>, key: string, message: string) => { (errors[key] ??= []).push(message); };
 
-/** Placeholder names used in a text; reports malformed braces. */
-export function placeholders(text: string): { names: string[]; problems: string[] } {
+/**
+ * Placeholder names used in a text; reports malformed braces, unknown names, and (given the event) names that
+ * event never fills in, which would reach the reader as a gap (#355).
+ */
+export function placeholders(text: string, event?: string): { names: string[]; problems: string[] } {
   const names = [...text.matchAll(PLACEHOLDER)].map((m) => m[1]!.trim());
   const problems: string[] = [];
   if (/\{\{|\}\}/.test(text.replace(PLACEHOLDER, ''))) problems.push('Unbalanced {{ or }}');
-  for (const n of names) if (!(VARIABLES as readonly string[]).includes(n) && !COMPANY_FIELD.test(n)) problems.push(`Unknown placeholder {{${n}}}; use one of ${VARIABLES.join(', ')}`);
+  const eventName = event ? EVENT_NAMES[event as (typeof EVENTS)[number]] : undefined;
+  const notFilled: string[] = [];
+  for (const n of new Set(names)) {
+    if (!(VARIABLES as readonly string[]).includes(n) && !COMPANY_FIELD.test(n)) problems.push(`Unknown placeholder {{${n}}}; use one of ${(event ? variablesFor(event) : VARIABLES).join(', ')}`);
+    else if (event && !availableFor(event, n)) notFilled.push(`{{${n}}}`);
+  }
+  if (event && notFilled.length) {
+    const list = notFilled.length === 1 ? notFilled[0] : `${notFilled.slice(0, -1).join(', ')} and ${notFilled.at(-1)}`;
+    problems.push(`${list} ${notFilled.length === 1 ? 'is' : 'are'} not filled in for "${eventName ?? event}", so ${notFilled.length === 1 ? 'it' : 'they'} would be blank. This event fills in ${variablesFor(event).map((v) => `{{${v}}}`).join(', ')}`);
+  }
   return { names: [...new Set(names)], problems };
 }
 
 const GSM7 = /^[@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞÆæßÉ !"#¤%&'()*+,\-./0-9:;<=>?¡A-ZÄÖÑÜ§¿a-zäöñüà^{}\\[~\]|€]*$/;
+/** GSM-7's extension table: each is sent as two characters (an escape and the character), and billed so (#364). */
+const GSM7_EXTENDED = /[\^{}\\[~\]|€]/g;
 /** SMS length: GSM-7 messages split at 153 characters (160 when single), others at 67 (70). */
 export function smsSegments(text: string) {
   const gsm = GSM7.test(text);
   const single = gsm ? 160 : 70;
   const multi = gsm ? 153 : 67;
-  return { encoding: gsm ? 'GSM-7' : 'UCS-2', characters: text.length, segments: text.length <= single ? 1 : Math.ceil(text.length / multi) };
+  // UCS-2 counts UTF-16 units: an emoji takes two.
+  const length = gsm ? text.length + (text.match(GSM7_EXTENDED)?.length ?? 0) : text.length;
+  return { encoding: gsm ? 'GSM-7' : 'UCS-2', characters: length, segments: length <= single ? 1 : Math.ceil(length / multi) };
 }
 
 export const messageTemplateDefinition = defineMaster({
@@ -47,10 +61,10 @@ export const messageTemplateDefinition = defineMaster({
   },
   async prepare(data: Plain) {
     const errors: Record<string, string[]> = {};
-    const body = placeholders(String(data.body));
+    const body = placeholders(String(data.body), String(data.event));
     if (body.problems.length) errors.body = body.problems;
     if (data.subject) {
-      const subject = placeholders(String(data.subject));
+      const subject = placeholders(String(data.subject), String(data.event));
       if (subject.problems.length) errors.subject = subject.problems;
     }
     if (data.channel === 'email' && !data.subject) push(errors, 'subject', 'E-mails need a subject');
@@ -103,9 +117,17 @@ export const printLayoutDefinition = defineMaster({
   description: 'Layouts for the trip sheet, driver statement, invoice and nomination slip: paper, sections, signatures and footer. One default per document.',
   model: PrintLayout, createSchema: S.createPrintLayoutSchema, updateSchema: S.updatePrintLayoutSchema,
   filters: { document: { schema: z.enum(PRINT_DOCUMENTS), apply: (v: string) => ({ document: v }), description: 'Document' } },
-  async prepare(data: Plain) {
+  async prepare(data: Plain, ctx) {
     const sections = (data.sections ?? []) as Array<{ key: string; order: number }>;
     const errors: Record<string, string[]> = {};
+    // One default per document: say which layout already is, rather than a bare "same document" clash (#367).
+    if (data.isDefault && (data.status ?? 'active') === 'active') {
+      const other = await PrintLayout.findOne({ document: data.document, isDefault: true, status: 'active', ...(ctx?.id ? { _id: { $ne: ctx.id } } : {}) }).select('name').lean();
+      if (other) {
+        const why = `"${String(other.name)}" is already the default ${PRINT_DOCUMENT_NAMES[data.document as (typeof PRINT_DOCUMENTS)[number]] ?? 'layout'} layout. Turn Is default off there first, or leave it off here.`;
+        throw new ConflictError(why, { isDefault: [why] });
+      }
+    }
     if (new Set(sections.map((s) => s.key)).size !== sections.length) push(errors, 'sections', 'Section keys must be unique');
     if (new Set(sections.map((s) => s.order)).size !== sections.length) push(errors, 'sections', 'Section order numbers must be unique');
     if (Object.keys(errors).length) throw new ValidationError('Print layout is not valid', errors);
@@ -135,10 +157,14 @@ export async function previewTemplate(id: string, input: S.PreviewInput) {
   // The company's own name, currency and address stand in for those placeholders, never another company's.
   const own: Record<string, string> = { 'company.name': await productName(), currency: (await baseCurrency().catch(() => null))?.code ?? '', link: companyLink('#t/abc') };
   const usedSample: string[] = [];
+  const notForEvent: string[] = [];
   const sample = await sampleValues();
+  const event = String(template.event);
   const render = (text: string) => text.replace(PLACEHOLDER, (_m, raw: string) => {
     const key = raw.trim();
     if (key in given) return given[key]!;
+    // A placeholder this event never fills in is shown as missing, not with a made-up value (#355).
+    if (!availableFor(event, key)) { notForEvent.push(key); return `[${key}: not available for this event]`; }
     usedSample.push(key);
     return own[key] ?? sample[key] ?? `{{${key}}}`;
   });
@@ -147,6 +173,8 @@ export async function previewTemplate(id: string, input: S.PreviewInput) {
   return {
     channel: template.channel, subject, body, buttons: template.buttons ?? [],
     sampleValuesUsedFor: [...new Set(usedSample)],
+    notForEvent: [...new Set(notForEvent)],
+    event, eventLabel: EVENT_NAMES[event as (typeof EVENTS)[number]] ?? event,
     ...(template.channel === 'sms' ? { sms: smsSegments(body) } : {}),
     delivery: template.channel === 'email' ? 'E-mail connection' : `${CHANNEL_NAMES[template.channel as keyof typeof CHANNEL_NAMES] ?? template.channel} connection`,
   };

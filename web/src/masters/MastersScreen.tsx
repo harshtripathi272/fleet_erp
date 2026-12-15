@@ -54,7 +54,14 @@ const offeredChoices = (info: Rec | undefined, codeOrder: string[], current: unk
 /** A new record starts with the company's default values (#65), nested ones included. */
 const companyDefaults = (def: Def): Rec => {
   const out: Rec = {};
+  const creatable = new Set(Object.keys(((def.createSchema as Rec | undefined)?.properties as Rec | undefined) ?? {}));
   for (const f of (def.fields as Rec[]) ?? []) {
+    // A new record starts from what the server would save (#368): A4, portrait, logo on, unless the company chose otherwise.
+    const own = f.default;
+    if (f.companyDefault === undefined && ["string", "number", "boolean"].includes(typeof own) && !String(f.path).includes(".") && creatable.has(String(f.path))) {
+      out[String(f.path)] = own;
+      continue;
+    }
     if (f.companyDefault === undefined) continue;
     const parts = String(f.path).split(".");
     let node = out;
@@ -305,7 +312,8 @@ const WRAPPERS = new Set(["body", "data", "formErrors", "fieldErrors", "referenc
 function problemsOf(details: unknown, prefix = "", out: Record<string, string> = {}): Record<string, string> {
   if (!details || typeof details !== "object" || Array.isArray(details)) return out;
   for (const [k, v] of Object.entries(details as Record<string, unknown>)) {
-    if (k === "currentVersion" || k === "usage") continue;
+    // "fields" lists the keys of a clash (#367): the error's own message says what is wrong.
+    if (k === "currentVersion" || k === "usage" || (k === "fields" && !prefix)) continue;
     if (WRAPPERS.has(k)) { problemsOf(v, prefix, out); continue; }
     const path = `${prefix}${k}`;
     if (typeof v === "string") out[path] = v;
@@ -467,6 +475,14 @@ export function QuickAdd({ master, what, initial, onCreated, onClose }: { master
 }
 
 /** A message template filled with sample values, shown the way the person would receive it. */
+/** "142 characters, 1 SMS" — and a warning when it becomes 2 or more billed messages (#369). */
+function smsLength(sms: Rec) {
+  const segments = Number(sms.segments ?? 1);
+  const chars = Number(sms.characters ?? 0);
+  const special = sms.encoding === "UCS-2" ? " It has characters outside the basic SMS set, so each SMS holds 70 instead of 160." : "";
+  return `${chars} characters, ${segments} SMS${segments > 1 ? ` (billed as ${segments} messages)` : ""}.${special}`;
+}
+
 function TemplatePreview({ preview }: { preview: Rec }) {
   if (preview.error) return <p className="signin-error">{String(preview.error)}</p>;
   return (
@@ -475,6 +491,8 @@ function TemplatePreview({ preview }: { preview: Rec }) {
       {Boolean(preview.subject) && <strong>{String(preview.subject)}</strong>}
       <p className="template-body">{String(preview.body ?? "")}</p>
       {(preview.buttons as Rec[] | undefined)?.length ? <div className="row-actions">{(preview.buttons as Rec[]).map((b, i) => <span key={i} className="chip">{String(b.label ?? b.text ?? b)}</span>)}</div> : null}
+      {preview.sms ? <p className="muted small">{smsLength(preview.sms as Rec)}</p> : null}
+      {(preview.notForEvent as string[] | undefined)?.length ? <p className="signin-error">Not filled in for "{String(preview.eventLabel ?? preview.event)}", so it would be blank: {(preview.notForEvent as string[]).map((n) => `{{${n}}}`).join(", ")}. Take it out of the template.</p> : null}
       {(preview.sampleValuesUsedFor as string[] | undefined)?.length ? <p className="muted small">Sample values for: {(preview.sampleValuesUsedFor as string[]).join(", ")}</p> : null}
     </div>
   );

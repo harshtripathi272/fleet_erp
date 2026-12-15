@@ -29,6 +29,8 @@ interface ChannelState {
 interface Outbound {
   id: string;
   event: string;
+  /** The event as people say it ("A driver is settled"), never the key. */
+  eventLabel?: string;
   channel: Channel;
   channelLabel: string;
   to?: string;
@@ -39,8 +41,15 @@ interface Outbound {
   note?: string;
   attempts: number;
   nextAttemptAt?: string;
+  sentAt?: string;
+  attachments?: string[];
+  providerRef?: string;
+  resentFromId?: string;
   resendable: boolean;
   at: string;
+  /** Only in one message's own read: what made it. */
+  templateName?: string;
+  ruleName?: string;
 }
 
 const STATUS_TONE: Record<Outbound["status"], "ok" | "wait" | "bad" | "info" | "mute"> = {
@@ -139,28 +148,32 @@ function Outbox({ writable }: { writable: boolean }) {
       </div>
       <div className="card-body">
         {list.isLoading && <p className="muted">Loading…</p>}
-        {list.data && !list.data.data.length && <Empty title="Nothing sent yet" />}
+        {list.isError && <p className="connection-error">The outbox could not be loaded: {(list.error as Error).message}</p>}
+        {list.data && !list.data.data.length && <Empty title={channel || status ? "No messages match" : "Nothing sent yet"} />}
         {list.data && list.data.data.length > 0 && (
-          <table className="table">
-            <thead><tr><th>When</th><th>Channel</th><th>To</th><th>Message</th><th>Status</th><th /></tr></thead>
-            <tbody>
-              {list.data.data.map((m) => (
-                <tr key={m.id}>
-                  <td>{stamp(m.at)}</td>
-                  <td>{m.channelLabel}</td>
-                  <td>{m.toName}{m.to && <div className="muted">{m.to}</div>}</td>
-                  <td><button type="button" className="link-btn" onClick={() => setOpen(m)}>{m.subject ?? m.body.slice(0, 60)}</button><div className="muted">{m.event}</div></td>
-                  <td>
-                    <Status tone={STATUS_TONE[m.status]}>{STATUS_LABEL[m.status]}</Status>
-                    {/* A failed or skipped message says why on its row; the reason a message was simulated is the same for every row, so it is in Channels above and in the message itself. */}
-                    {m.note && (m.status === "failed" || m.status === "skipped") && <div className="outbox-note">{m.note}</div>}
-                    {m.status === "queued" && m.nextAttemptAt && <div className="muted">Next try {stamp(m.nextAttemptAt)}</div>}
-                  </td>
-                  <td>{writable && m.resendable && <Button size="sm" busy={resend.isPending && resend.variables === m.id} onClick={() => resend.mutate(m.id)}>Send again</Button>}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          // One row per message: what it said and to whom on the left, whether it went and "Send again" on the
+          // right, so the two things people come here for are in view at every width (#365).
+          <ul className="outbox-list">
+            {list.data.data.map((m) => (
+              <li key={m.id} className="outbox-row">
+                <div className="outbox-main">
+                  <button type="button" className="link-btn outbox-subject" onClick={() => setOpen(m)}>{m.subject ?? m.body}</button>
+                  <div className="outbox-meta">
+                    <span>{m.eventLabel ?? m.event}</span>
+                    <span>{m.channelLabel} to {m.toName ?? m.to ?? "nobody"}{m.to && m.toName ? <span className="outbox-to"> {m.to}</span> : null}</span>
+                    <span className="outbox-to">{stamp(m.at)}</span>
+                  </div>
+                  {/* A failed or skipped message says why on its row; the reason a message was simulated is the same for every row, so it is in Channels above and in the message itself. */}
+                  {m.note && (m.status === "failed" || m.status === "skipped" || m.status === "queued") && <div className={m.status === "queued" ? "outbox-note wait" : "outbox-note"}>{m.note}</div>}
+                </div>
+                <div className="outbox-side">
+                  <Status tone={STATUS_TONE[m.status]}>{STATUS_LABEL[m.status]}</Status>
+                  {m.status === "queued" && m.nextAttemptAt && <span className="muted outbox-to">Next try {stamp(m.nextAttemptAt)}</span>}
+                  {writable && m.resendable && <Button size="sm" busy={resend.isPending && resend.variables === m.id} onClick={() => resend.mutate(m.id)}>Send again</Button>}
+                </div>
+              </li>
+            ))}
+          </ul>
         )}
         {meta && meta.totalPages > 1 && (
           <div className="outbox-pages">
@@ -170,17 +183,39 @@ function Outbox({ writable }: { writable: boolean }) {
           </div>
         )}
       </div>
-      {open && (
-        <Drawer open title={open.subject ?? `${open.channelLabel} message`} onClose={() => setOpen(null)}>
-          <dl className="connection-facts">
-            <dt>To</dt><dd>{open.toName} {open.to}</dd>
-            <dt>Event</dt><dd>{open.event}</dd>
-            <dt>Status</dt><dd>{STATUS_LABEL[open.status]}{open.note ? `: ${open.note}` : ""}</dd>
-            <dt>Attempts</dt><dd>{open.attempts}</dd>
-          </dl>
-          <pre className="outbox-body">{open.body}</pre>
-        </Drawer>
-      )}
+      {open && <OutboxMessage summary={open} writable={writable} onClose={() => setOpen(null)} onResend={(id) => resend.mutate(id)} resending={resend.isPending} />}
     </section>
+  );
+}
+
+/** One message in full (#366): when it was made and sent, what made it, what went with it, and why it did not go. */
+function OutboxMessage({ summary, writable, onClose, onResend, resending }: { summary: Outbound; writable: boolean; onClose: () => void; onResend: (id: string) => void; resending: boolean }) {
+  const full = useQuery({ queryKey: ["message-outbox", "one", summary.id], queryFn: () => api<Outbound>(`/message-outbox/${summary.id}`) });
+  const m = full.data ?? summary;
+  return (
+    <Drawer
+      open
+      title={m.subject ?? `${m.channelLabel} message`}
+      onClose={onClose}
+      footer={writable && m.resendable ? <Button busy={resending} onClick={() => onResend(m.id)}>Send again</Button> : undefined}
+    >
+      <dl className="connection-facts">
+        <dt>Status</dt>
+        <dd><Status tone={STATUS_TONE[m.status]}>{STATUS_LABEL[m.status]}</Status></dd>
+        {m.note && <><dt>{m.status === "sent" || m.status === "simulated" ? "Note" : "Why"}</dt><dd className={m.status === "failed" || m.status === "skipped" ? "connection-error" : undefined}>{m.note}</dd></>}
+        <dt>To</dt><dd>{m.toName}{m.to ? <> <span className="mono-wrap">{m.to}</span></> : null}</dd>
+        <dt>Channel</dt><dd>{m.channelLabel}</dd>
+        <dt>Event</dt><dd>{m.eventLabel ?? m.event}</dd>
+        {m.templateName && <><dt>Template</dt><dd>{m.templateName}</dd></>}
+        {m.ruleName && <><dt>Rule</dt><dd>{m.ruleName}</dd></>}
+        <dt>Made</dt><dd>{stamp(m.at)}</dd>
+        {m.sentAt && <><dt>Sent</dt><dd>{stamp(m.sentAt)}</dd></>}
+        {m.status === "queued" && m.nextAttemptAt && <><dt>Next try</dt><dd>{stamp(m.nextAttemptAt)}</dd></>}
+        <dt>Attempts</dt><dd>{m.attempts}</dd>
+        {(m.attachments?.length ?? 0) > 0 && <><dt>Attachments</dt><dd>{m.attachments!.join(", ")}</dd></>}
+        {m.resentFromId && <><dt>Sent again from</dt><dd>An earlier message</dd></>}
+      </dl>
+      <pre className="outbox-body">{m.body}</pre>
+    </Drawer>
   );
 }

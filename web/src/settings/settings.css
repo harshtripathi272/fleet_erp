@@ -11,12 +11,26 @@
 .connection-actions .input { flex: 1 1 220px; min-width: 0; }
 .outbox-filters { display: flex; gap: 8px; }
 .outbox-filters .input { width: auto; }
-.outbox-note { margin-top: 4px; max-width: 36ch; color: var(--rust); font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
+.outbox-note { margin-top: 4px; max-width: 70ch; color: var(--rust); font-size: 13px; white-space: normal; overflow-wrap: anywhere; }
 .outbox-pages { display: flex; align-items: center; justify-content: center; gap: 12px; margin-top: 12px; }
 .outbox-body { white-space: pre-wrap; font: inherit; background: var(--paper-2); padding: 12px; border-radius: var(--radius-sm); margin-top: 12px; }
 .messaging-settings .link-btn { color: inherit; text-decoration: underline; text-align: left; font: inherit; }
+/* The outbox (#365): a row per message that fits any width; status and "Send again" stay in view. */
+.outbox-list { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: var(--radius); }
+.outbox-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; padding: 12px 14px; align-items: start; }
+.outbox-row + .outbox-row { border-top: 1px solid var(--line); }
+.outbox-main { min-width: 0; }
 /* A sent message's subject: one line, cut, with the full text a click away. */
-.messaging-settings td .link-btn { display: block; max-width: 40ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outbox-subject { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.outbox-meta { display: flex; flex-wrap: wrap; gap: 2px 12px; margin-top: 4px; color: var(--ink-3); font-size: 13px; min-width: 0; }
+.outbox-meta > span { min-width: 0; overflow-wrap: anywhere; }
+.outbox-to { white-space: nowrap; }
+.outbox-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; min-width: 0; }
+.outbox-note.wait { color: var(--ink-3); }
+@media (max-width: 560px) {
+  .outbox-row { grid-template-columns: minmax(0, 1fr); }
+  .outbox-side { flex-direction: row; flex-wrap: wrap; align-items: center; }
+}
 @media (max-width: 560px) {
   .outbox-filters { flex-direction: column; }
 }

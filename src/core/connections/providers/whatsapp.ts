@@ -21,8 +21,16 @@ export const CARRIER_TEMPLATE = {
   body: 'New message from your fleet office: {{1}} Reply here if you have a question.',
 };
 
+/** Shortens text to `limit` characters at a word, ending with "…", so a long message never stops mid-word (#362). */
+export function fitText(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const cut = text.slice(0, limit - 1);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > limit * 0.6 ? cut.slice(0, space) : cut).replace(/[\s·,;:]+$/, '')}…`;
+}
+
 /** Template variables may not hold line breaks or long runs of spaces (Meta's rule), so the text is joined up. */
-export const asTemplateText = (text: string) => text.replace(/\s*\n+\s*/g, ' · ').replace(/\s{4,}/g, '   ').slice(0, 1024);
+export const asTemplateText = (text: string) => fitText(text.replace(/\s*\n+\s*/g, ' · ').replace(/\s{4,}/g, '   ').trim(), 1024);
 
 /**
  * Fetches a photo a service told us about. Our key goes only to that service's own hosts, over https, and a file
@@ -87,8 +95,8 @@ function metaPayload(m: OutgoingMessage, to: string) {
         components: [
           ...(t.header.length ? [{ type: 'header', parameters: t.header.map((text) => ({ type: 'text', text })) }] : []),
           { type: 'body', parameters: t.body.map((text) => ({ type: 'text', text })) },
-          // Quick replies come back with their button's text; no payload is needed.
-          ...Array.from({ length: t.buttons }, (_, index) => ({ type: 'button', sub_type: 'quick_reply', index: String(index), parameters: [{ type: 'payload', payload: `reply-${index}` }] })),
+          // Quick replies come back with their payload: the button's one-time token when it has one (#276).
+          ...Array.from({ length: t.buttons }, (_, index) => ({ type: 'button', sub_type: 'quick_reply', index: String(index), parameters: [{ type: 'payload', payload: t.payloads?.[index] ?? `reply-${index}` }] })),
         ],
       },
     };
@@ -97,10 +105,10 @@ function metaPayload(m: OutgoingMessage, to: string) {
   if (buttons.length) {
     return {
       messaging_product: 'whatsapp', to, type: 'interactive',
-      interactive: { type: 'button', body: { text: m.text.slice(0, 1024) }, action: { buttons: buttons.map((title, i) => ({ type: 'reply', reply: { id: `b${i}`, title: title.slice(0, 20) } })) } },
+      interactive: { type: 'button', body: { text: fitText(m.text, 1024) }, action: { buttons: buttons.map((title, i) => ({ type: 'reply', reply: { id: m.whatsapp?.buttonIds?.[i] ?? `b${i}`, title: title.slice(0, 20) } })) } },
     };
   }
-  return { messaging_product: 'whatsapp', to, type: 'text', text: { body: m.text.slice(0, 4096) } };
+  return { messaging_product: 'whatsapp', to, type: 'text', text: { body: fitText(m.text, 4096) } };
 }
 
 async function metaSend(ctx: ProviderContext, m: OutgoingMessage) {
@@ -136,6 +144,8 @@ export function metaMessages(body: unknown): InboundMessage[] {
       const file = m.image ?? m.document;
       out.push({
         from: `+${digits(String(m.from ?? ''))}`, text, providerRef: m.id, at: new Date(Number(m.timestamp ?? Date.now() / 1000) * 1000),
+        ...(m.button?.payload || m.interactive?.button_reply?.id ? { buttonRef: String(m.button?.payload ?? m.interactive?.button_reply?.id) } : {}),
+        ...(m.context?.id ? { replyTo: String(m.context.id) } : {}),
         ...(file?.id ? { media: { ref: String(file.id), mime: file.mime_type, caption: file.caption, filename: file.filename } } : {}),
         kind: m.type === 'text' ? 'text' : m.type === 'button' || m.type === 'interactive' ? 'button' : m.type === 'image' || m.type === 'document' ? 'photo' : 'other',
       });
@@ -294,6 +304,8 @@ registerProvider({
     const message: InboundMessage = {
       from: `+${digits(f.From)}`, text: f.Body || f.ButtonText || undefined, providerRef: f.MessageSid, at: new Date(),
       kind: f.ButtonText ? 'button' : photo ? 'photo' : 'text',
+      ...(f.ButtonPayload ? { buttonRef: f.ButtonPayload } : {}),
+      ...(f.OriginalRepliedMessageSid ? { replyTo: f.OriginalRepliedMessageSid } : {}),
       ...(photo ? { media: { ref: f.MediaUrl0!, mime: f.MediaContentType0, caption: f.Body || undefined } } : {}),
     };
     return { accepted: 1, messages: [message] };

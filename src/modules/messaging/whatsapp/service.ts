@@ -7,6 +7,7 @@ import { activeConnection, openConnection, recordError, recordUse } from '../../
 import { WaTemplateState, noteInbound, planDelivery, type TemplateStatus } from './state.js';
 import { CARRIER, HEADER_SAMPLE, WA_TEMPLATES, type WaTemplate, type WaUse, fill, metaDefinition, waTemplate } from './templates.js';
 import { forEachCompany } from '../../../core/tenancy/context.js';
+import { companyLink } from '../../../core/tenancy/settings.js';
 
 /**
  * WhatsApp through the company's connection (#112): every message the app sends, with its template, and the
@@ -28,25 +29,29 @@ const asText = (title: string | undefined, text: string) => (title ? `*${title}*
  * One message from a desk (a driver's or customer's thread, an approver's buttons): planned against the
  * 24-hour window and the approved templates, then sent. Null when there is no real WhatsApp connection.
  */
-export async function deliverWhatsApp(message: { to: string; title?: string; text: string; buttons?: string[]; use?: WaUse }) {
+export async function deliverWhatsApp(message: { to: string; title?: string; text: string; buttons?: string[]; tokens?: string[]; use?: WaUse }) {
   const live = await inUse();
   if (!live) return null;
   const text = asText(message.title, message.text);
-  const plan = await planDelivery({ connectionId: live.connection._id, to: message.to, text, buttons: message.buttons, use: message.use, company: await productName() });
+  // Planning is part of the attempt: if it fails the desk is told the message failed, it is not a server error (#361).
+  let sent: { providerRef?: string };
+  let plan: Awaited<ReturnType<typeof planDelivery>>;
   try {
-    const sent = await live.sender.send({ to: message.to, text, whatsapp: plan });
-    await recordUse(live.connection._id);
-    return { status: 'sent' as const, providerRef: sent.providerRef, ...(plan.template ? { template: plan.template.name } : {}) };
+    plan = await planDelivery({ connectionId: live.connection._id, to: message.to, text, buttons: message.buttons, buttonIds: message.tokens, use: message.use, company: await productName(), link: companyLink() });
+    sent = await live.sender.send({ to: message.to, text, whatsapp: plan });
   } catch (err) {
     const error = (err as Error).message;
-    await recordError(live.connection._id, error);
+    await recordError(live.connection._id, error).catch(() => undefined);
     return { status: 'failed' as const, error };
   }
+  // WhatsApp has it now: a bookkeeping error must not report it failed, or the person sends it twice (#361).
+  await recordUse(live.connection._id).catch((err: unknown) => logger.warn({ err }, 'Could not note when the WhatsApp connection was last used'));
+  return { status: 'sent' as const, providerRef: sent.providerRef, ...(plan.template ? { template: plan.template.name } : {}), ...(plan.note ? { note: plan.note } : {}) };
 }
 
 /** The plan for an outbox message (company templates, #19), for the dispatcher. */
 export async function outboxPlan(connectionId: unknown, to: string, text: string, use?: WaUse) {
-  return planDelivery({ connectionId, to, text, use, company: await productName() });
+  return planDelivery({ connectionId, to, text, use, company: await productName(), link: companyLink() });
 }
 
 /**
@@ -120,7 +125,16 @@ export async function refreshTemplates() {
   let refreshed = 0;
   for (const t of WA_TEMPLATES) {
     const found = standings.find((s) => s.name === t.name && s.language === t.language);
-    if (!found) continue;
+    if (!found) {
+      // Gone at Meta (deleted, or another WhatsApp account): no longer usable, so the app stops planning with it (#360).
+      const gone = await WaTemplateState.updateOne(
+        // One submitted in the last hour may not be listed yet.
+        { connectionId: m.connection._id as Types.ObjectId, name: t.name, language: t.language, status: { $in: ['approved', 'pending', 'paused'] }, $or: [{ submittedAt: { $exists: false } }, { submittedAt: { $lt: new Date(Date.now() - 3600_000) } }] },
+        { $set: { status: 'not_submitted', reason: 'Meta no longer has this template (it was deleted, or the WhatsApp account changed). Submit it again.', checkedAt: new Date() }, $unset: { metaId: 1 } },
+      );
+      if (gone.modifiedCount) refreshed++;
+      continue;
+    }
     await WaTemplateState.updateOne({ connectionId: m.connection._id as Types.ObjectId, name: t.name, language: t.language }, {
       $set: { status: STATUS_FROM_META[found.status.toUpperCase()] ?? 'pending', metaId: found.id, checkedAt: new Date(), ...(found.reason ? { reason: found.reason } : {}) },
       ...(found.reason ? {} : { $unset: { reason: 1 } }),
