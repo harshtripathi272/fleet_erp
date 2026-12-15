@@ -17,6 +17,9 @@ import { w, wl } from "../domain/words";
 import { AddNew, FirstTripSteps } from "./firstTrip";
 import { capacityLine, ConsignmentRows, consignmentBody, draftConsignment, draftProblem, isEmptyDraft, stopsFromRows, type DraftConsignment } from "../consignments/ConsignmentRows";
 
+/** Chosen already only when there is nothing to choose: the first of many is too easy to miss and bill. */
+const onlyOne = (list: { id: string }[]) => (list.length === 1 ? list[0]!.id : "");
+
 /** Truck first: pick the truck, its driver and trailer follow, the route starts where it stands. */
 export function NewTrip({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (id: string) => void }) {
   const { data, run, me } = useApp();
@@ -35,7 +38,7 @@ export function NewTrip({ open, onClose, onCreated }: { open: boolean; onClose: 
   const mayUse = (id: string) => !busy.has(id) || (behind ? [behind.driverId, behind.trailerId].includes(id) : false);
   const [driverId, setDriverId] = useState("");
   const [trailerId, setTrailerId] = useState("");
-  const [customerId, setCustomerId] = useState(data.customers[0]?.id ?? "");
+  const [customerId, setCustomerId] = useState(onlyOne(data.customers));
   const [routeId, setRouteId] = useState("");
   const [stops, setStops] = useState<RouteStop[]>([]);
   // Without a saved route the rows build the stops (#135 Part 1), until the person changes the stop list by hand.
@@ -45,6 +48,7 @@ export function NewTrip({ open, onClose, onCreated }: { open: boolean; onClose: 
   useEffect(() => {
     if (!open) return;
     setTruckId("");
+    setCustomerId(onlyOne(data.customers));
     setRouteId("");
     setStops([]);
     setStopsByHand(false);
@@ -206,7 +210,7 @@ export function NewTrip({ open, onClose, onCreated }: { open: boolean; onClose: 
               </Field>
               <Field label="Customer" hint={!data.customers.length ? `No ${wl(data, "customer", true)} yet: add one to start.` : undefined}>
                 <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
-                  {!data.customers.length && <option value="">None yet</option>}
+                  {(!data.customers.length || !customerId) && <option value="">{data.customers.length ? `Choose ${wl(data, "customer")}` : "None yet"}</option>}
                   {data.customers.map((c) => (
                     <option key={c.id} value={c.id}>
                       {c.name}

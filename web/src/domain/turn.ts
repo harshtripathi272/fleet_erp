@@ -105,7 +105,7 @@ function workedStep(data: AppData, trip: Trip): NextStep {
     const pending = requests.find((r) => r.status === "pending");
     const approved = requests.find((r) => r.status === "approved");
     const describe = (r: (typeof requests)[number]) =>
-      `${r.kind === "fuel" ? "fuel" : "advance"} ${r.kind === "fuel" ? litres(r.amount) : money(r.amount, r.currency)}`;
+      r.kind === "fuel" ? `${litres(r.amount)} of fuel` : `${money(r.amount, r.currency)} advance`;
     if (pending)
       return {
         actor: "finance",
@@ -406,7 +406,7 @@ export function queueFor(data: AppData, desk: Desk): QueueItem[] {
         items.push({
           key: r.id,
           tripId: trip.id,
-          title: `${r.status === "pending" ? "Approve" : "Pay"} the ${r.kind === "fuel" ? "fuel" : "advance"} ${r.kind === "fuel" ? litres(r.amount) : money(r.amount, r.currency)}`,
+          title: `${r.status === "pending" ? "Approve" : "Pay"} the ${r.kind === "fuel" ? `${litres(r.amount)} of fuel` : `${money(r.amount, r.currency)} advance`}`,
           detail: `${trip.no}${trip.dispatchedAt ? " · on the road" : ""} · ${r.reason ?? r.no}`,
           since: r.trail.at(-1)?.at,
           move: r.status === "pending" ? "approve" : "issue",
@@ -455,7 +455,7 @@ export function queueFor(data: AppData, desk: Desk): QueueItem[] {
         items.push({
           key: r.id,
           tripId: trip.id,
-          title: `Approve the ${r.kind === "fuel" ? "fuel" : "advance"} ${r.kind === "fuel" ? litres(r.amount) : money(r.amount, r.currency)}`,
+          title: `Approve the ${r.kind === "fuel" ? `${litres(r.amount)} of fuel` : `${money(r.amount, r.currency)} advance`}`,
           detail: `${trip.no}${trip.dispatchedAt ? " · on the road" : ""} · ${r.reason ?? r.no}`,
           since: r.trail.at(-1)?.at,
           move: "owner-approve",

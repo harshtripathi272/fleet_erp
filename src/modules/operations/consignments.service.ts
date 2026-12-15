@@ -33,7 +33,7 @@ import {
   activeRecord, baseCurrency, conflict, currencyInfo, driverThread, formatMoney, litres, loadOr404, log, need, nextNumber, post, present, queue, refuse, save, toBase,
   type OpsContext,
 } from './support.js';
-import { arriveAt, driverName, partyName, placeName, refigureStops, truckFacts } from './trips.service.js';
+import { activeTrip, arriveAt, driverName, partyName, placeName, refigureStops, truckFacts } from './trips.service.js';
 
 /**
  * Consignments on a trip (#135, consignments design 3.2, 3.3, 3.7.3): created with the trip, at loading or on the
@@ -350,7 +350,8 @@ interface Held { tell?: () => Promise<void>; undo?: () => Promise<void> }
 export async function createOnTrip(trip: Doc, input: S.InlineConsignmentInput, ctx: OpsContext, prepared?: Prepared, held?: Held) {
   need(ctx, 'consignments', 'create');
   const at = new Date();
-  if (!trip.get('active')) throw conflict('This trip is closed.');
+  // Open, or planned behind the truck's trip on the road (#102): that one isn't active yet, but it isn't closed.
+  if (!activeTrip(trip.toObject() as Plain)) throw conflict('This trip is closed.');
   const settings = await freightSettings();
   const others = await Consignment.find({ tripId: trip._id, status: { $nin: ['cancelled', 'draft'] } }).lean();
   if (settings.maxConsignmentsPerTrip && others.length >= settings.maxConsignmentsPerTrip) throw refuse(settings.maxConsignmentsPerTrip === 1 ? 'This trip already has its consignment. This company carries one per trip.' : `This trip already has ${others.length} consignments, the most this company puts on one trip.`);
@@ -485,7 +486,7 @@ export async function putLegs(cid: string, input: S.PutLegsInput, ctx: OpsContex
   const at = new Date();
   const consignment = await editable(cid, input.version);
   const trip = await tripOf(consignment.get('tripId'));
-  if (!trip.get('active')) throw conflict('This trip is closed.');
+  if (!activeTrip(trip.toObject() as Plain)) throw conflict('This trip is closed.');
   const settings = await freightSettings();
   const current = consignment.toObject() as Plain;
   const done = (current.legs as Plain[]).filter((l) => l.status === 'done');

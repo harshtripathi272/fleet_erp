@@ -440,12 +440,21 @@ export async function createTrip(input: S.CreateTripInput, ctx: OpsContext, extr
     openingFuelL: truck.fuelL, tripTypeId: tripType?._id, stages: await stageSnapshot(tripType?._id), transferredFromTripId: extra.transferredFromTripId, createdBy: ctx.actorId, updatedBy: ctx.actorId,
   });
   // Its consignments are checked before anything is saved, so a refused one doesn't leave a trip behind (#135).
+  const { maxConsignmentsPerTrip: most } = await freightSettings();
+  if (most && (input.consignments?.length ?? 0) > most) throw refuse(most === 1 ? 'This company carries one consignment per trip.' : `This company puts at most ${most} consignments on one trip.`);
   const prepared = [];
   for (const c of input.consignments ?? []) prepared.push({ input: c, ready: await prepareConsignment(c, trip.toObject() as Plain, ctx) });
   recordEvent(trip, 'created', at, ctx.actorId);
   trip.set('number', await nextNumber('trips', 'TRIP', at));
   await save(trip, `${truck.plate}, its driver or its trailer is already on a trip.`);
-  for (const { input: c, ready } of prepared) await createOnTrip(trip, c, ctx, ready);
+  try {
+    for (const { input: c, ready } of prepared) await createOnTrip(trip, c, ctx, ready);
+  } catch (err) {
+    // All of it or none: nobody has been told yet, so a trip whose consignments can't be booked isn't left half made.
+    await Consignment.deleteMany({ tripId: trip._id });
+    await Trip.deleteOne({ _id: trip._id });
+    throw err;
+  }
   if (tripStartsFromTruck && !truck.placeId && plan[0] && !behind) await setVehicleState(truck.vehicle._id, { placeId: plan[0].placeId }, ctx.actorId);
   if (driver) {
     await post(driverThread(driver._id), at, {

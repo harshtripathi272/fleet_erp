@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { Fragment, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowRight, Check, Plus } from "lucide-react";
 import { api, ApiError } from "../api/client";
@@ -41,7 +41,8 @@ export function StopWork({ trip, kind }: { trip: Trip; kind: Kind }) {
   const gate = useQuery({ queryKey: ["trip-gate", trip.id, cns.map((c) => c.version).join()], queryFn: () => api<Gate>(`/trips/${trip.id}/gate`).catch(() => null) });
   const docKind = kind === "pickup" ? "loading" : "delivery";
   const unfiled = data.docs.filter((d) => d.tripId === trip.id && d.status === "new" && !d.consignmentId && (d.kind === docKind || d.kind === "other" || d.kind === "pod" || d.kind === "weighbridge"));
-  const current = stops.find((s) => !s.leftAt) ?? stops[stops.length - 1];
+  // Open on the stop with work left, so once a drop is recorded the next stop is the one in view.
+  const current = stops.find((s) => cns.some((c) => c.legs.some((l) => l.kind === kind && l.stopId === s.id && l.status === "planned"))) ?? stops.find((s) => !s.leftAt) ?? stops[stops.length - 1];
   if (!trip.dispatchedAt && kind === "pickup")
     return <Empty title={`Loading at ${placeName(data, stops[0]?.placeId)}`}>Opens once the truck is dispatched.</Empty>;
   return (
@@ -76,9 +77,11 @@ function StopBlock({ trip, stop, kind, cns, openByDefault }: { trip: Trip; stop:
   const { data, me } = useApp();
   const client = useQueryClient();
   const mayRecord = can(me, "consignments", "update");
-  const [open, setOpen] = useState(openByDefault);
+  const [chosen, setOpen] = useState<boolean | null>(null);
+  const open = chosen ?? openByDefault;
   const [working, setWorking] = useState<string | null>(null);
   const [splitting, setSplitting] = useState<Cn | null>(null);
+  const [paperFor, setPaperFor] = useState<{ id: string; legId: string } | null>(null);
   const here = cns.flatMap((c) => c.legs.filter((l) => l.kind === kind && l.stopId === stop.id).map((l) => ({ c, l })));
   const types = useQuery({ queryKey: ["consignment-types-active"], queryFn: () => api<Rec[]>("/consignment-types", { query: { limit: 100, status: "active" } }).catch(() => []) });
   const since = stop.arrivedAt && !stop.leftAt ? (Date.now() + data.settings.clockOffsetMs - new Date(stop.arrivedAt).getTime()) / 36e5 : undefined;
@@ -111,8 +114,11 @@ function StopBlock({ trip, stop, kind, cns, openByDefault }: { trip: Trip; stop:
               const papers = c.documents.filter((d) => d.legId === l.id).length;
               const goods = `${byId(data.products, c.lines[0]?.productId)?.name ?? "Goods"}${c.lines.length > 1 ? ` +${c.lines.length - 1}` : ""}`;
               const figures = l.status === "done" && done !== undefined ? `${num(done, 0, 3)}\u00a0${unit}${planned ? ` of ${num(planned, 0, 3)}\u00a0${unit}` : ""}` : planned ? `${num(planned, 0, 3)}\u00a0${unit} planned` : "";
+              // Recorded without its paper: the truck may be held for it, so it can be added right here.
+              const lacksPaper = l.status === "done" && !papers && !(kind === "drop" && (l.pod?.number || l.pod?.docIds?.length));
               return (
-                <li key={l.id} className={`stop-item ${working === l.id ? "on" : ""}`}>
+                <Fragment key={l.id}>
+                <li className={`stop-item ${working === l.id ? "on" : ""}`}>
                   <div className="stop-item-main">
                     <div className="stop-item-top">
                       <span className="mono">{c.number}</span>
@@ -123,7 +129,7 @@ function StopBlock({ trip, stop, kind, cns, openByDefault }: { trip: Trip; stop:
                     <span className="stop-item-sub">
                       {kind === "pickup" ? `${c.consignorName} → ${c.consigneeName}` : l.contact?.name ?? c.consigneeName}
                       {" · "}
-                      {papers ? `${papers} ${papers === 1 ? "paper" : "papers"} in` : photo ? "A photo is waiting" : l.status === "done" && kind === "pickup" ? <span className="cn-warn">Invoice missing</span> : "No papers yet"}
+                      {papers ? `${papers} ${papers === 1 ? "paper" : "papers"} in` : photo ? "A photo is waiting" : lacksPaper ? <span className="cn-warn">{kind === "pickup" ? "Loading invoice missing" : "Proof of delivery missing"}</span> : l.status === "done" ? `Proof of delivery ${l.pod?.number ?? "in"}` : "No papers yet"}
                     </span>
                   </div>
                   <div className="stop-actions">
@@ -132,18 +138,18 @@ function StopBlock({ trip, stop, kind, cns, openByDefault }: { trip: Trip; stop:
                         {photo || stop.arrivedAt ? `Record ${verb}` : "Type it without a photo"}
                       </Button>
                     )}
+                    {lacksPaper && mayRecord && <Button size="sm" onClick={() => setPaperFor({ id: c.id, legId: l.id })}>{kind === "pickup" ? "Add the invoice" : "Add the proof of delivery"}</Button>}
                     {kind === "drop" && l.status === "planned" && mayRecord && maySplit(c, types.data) && <Button size="sm" tone="quiet" onClick={() => setSplitting(c)}>Split delivery</Button>}
                   </div>
                 </li>
+                {working === l.id && <li className="stop-working"><RecordLeg trip={trip} c={c} leg={l} kind={kind} onDone={() => setWorking(null)} /></li>}
+                </Fragment>
               );
             })}
           </ul>
         )
       )}
-      {working && (() => {
-        const found = here.find((x) => x.l.id === working);
-        return found ? <RecordLeg key={working} trip={trip} c={found.c} leg={found.l} kind={kind} onDone={() => setWorking(null)} /> : null;
-      })()}
+      {paperFor && <ConsignmentDrawer id={paperFor.id} tripId={trip.id} paperFor={paperFor.legId} onClose={() => setPaperFor(null)} />}
       {splitting && <SplitDelivery c={splitting} onClose={() => setSplitting(null)} onSaved={() => { setSplitting(null); void client.refetchQueries({ queryKey: ["operations"] }); }} />}
     </section>
   );

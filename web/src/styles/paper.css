@@ -399,3 +399,7 @@
 .photo-figure .sim-tag {
   font-size: 13px;
 }
+/* Several consignments on one sheet: names and paper numbers wrap, so the table keeps to the page. */
+.sheet-loads { table-layout: auto; width: 100%; }
+.sheet-loads td.wrap { white-space: normal; overflow-wrap: anywhere; }
+.sheet-loads th { white-space: normal; vertical-align: bottom; }

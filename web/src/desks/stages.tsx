@@ -1438,7 +1438,7 @@ function ClosePanel({ trip }: { trip: Trip }) {
   return (
     <Card title={`End at ${placeName(data, trip.stops.at(-1)?.placeId)}`} tone={ops ? "mine" : undefined}>
       <div className="close-grid">
-        <Field label="Fuel left in the tank" hint={tooMuch ? <span className="bad">The tank holds {L(truck.tankL)}.</span> : `Read it off the gauge. From ${km(tripKm(trip))} driven we would expect about ${L(estimate)}.`}>
+        <Field label="Fuel left in the tank" hint={tooMuch ? <span className="bad">The tank holds {L(truck.tankL)}.</span> : `Read it off the gauge.${estimate > 0 ? ` From ${km(tripKm(trip))} driven we would expect about ${L(estimate)}.` : ""}`}>
           <span className="suffix">
             <input type="number" min={0} inputMode="numeric" value={closing} onChange={(e) => setClosing(e.target.value)} disabled={!ops} />
             <span>L</span>

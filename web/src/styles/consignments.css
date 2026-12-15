@@ -264,3 +264,7 @@
 .trip-row-money { display: flex; flex-wrap: wrap; gap: 2px 12px; color: var(--ink-2); font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .trip-row-money b { color: var(--ink); font-weight: 600; }
 .trip-row-money b.profit-loss { color: var(--rust); }
+.stop-working { padding: 4px 16px 16px; list-style: none; }
+.stop-working .record-leg { border-top: 0; }
+/* The form's action row stands clear of what is above it. */
+.close-grid + .measure-actions, .close-grid + .over-note { margin-top: 16px; }

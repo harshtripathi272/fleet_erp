@@ -112,6 +112,23 @@ describe('a trip planned behind the truck\'s trip on the road', () => {
     assert.equal(left.openingFuelL, 120, 'what was in the tank before the fuel issued to it');
   });
 
+  test('is booked with its consignments, which can still be changed while it waits', async () => {
+    const first = await trip();
+    const second = ok<Trip>(await as(ops).post('/trips', {
+      customerId: ids.copper, vehicleId: ids.v1, driverId: ids.d1, trailerId: ids.t1, routeId: ids.routeDar, plannedStart: '2026-11-20T06:00:00.000Z',
+      consignments: [{ lines: [{ productId: ids.diesel, plannedQty: 20000 }] }, { customerId: ids.zambezi, lines: [{ productId: ids.diesel, plannedQty: 9000 }] }],
+    }), 201);
+    const [a] = await onTrip(second.id);
+    assert.equal((await onTrip(second.id)).length, 2);
+    ok(await as(ops).put(`/consignments/${a!.id}/legs`, { version: a!.version, legs: [{ id: pickupOf(a!).id, kind: 'pickup', placeId: ids.dar }, { kind: 'drop', placeId: ids.ndola }] }));
+    const planned = await tripNow(second.id);
+    assert.ok(planned.stops.some((s) => s.placeId === ids.ndola));
+    ok(await as(ops).patch(`/trips/${second.id}`, { version: planned.version, stops: planned.stops.map(({ placeId, kind }) => ({ placeId, kind })) }), 200);
+    ok(await as(ops).post(`/trips/${second.id}/cancel`, { reason: 'Customer postponed' }));
+    assert.equal((await tripNow(first.id)).active, true);
+    assert.ok((await onTrip(second.id)).every((c) => c.status === 'cancelled'));
+  });
+
   test('leaves from where the truck really is, and says so when its driver went on another trip', async () => {
     const first = await trip();
     const second = await next();

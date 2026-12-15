@@ -235,7 +235,7 @@ const SECTIONS: { title: string; description: string; settings: Setting[] }[] = 
       },
       {
         key: "showProfitOnTripList", title: "Revenue and profit on the trips list",
-        description: "Two columns on the trips table, for the people allowed to see profit.",
+        description: "Each trip in the list also shows its revenue and its profit so far, for the people allowed to see profit.",
         control: { kind: "switch" },
       },
     ],

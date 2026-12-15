@@ -215,7 +215,7 @@ function NominationForm({ open, editing, onClose }: { open: boolean; editing?: N
   const company = usePlacement("nominations", "create", editing?.custom);
   const { data, run } = useApp();
   const now = new Date(Date.now() + data.settings.clockOffsetMs).toISOString();
-  const [customerId, setCustomerId] = useState(editing?.customerId ?? data.customers[0]?.id ?? "");
+  const [customerId, setCustomerId] = useState(editing?.customerId ?? (data.customers.length === 1 ? data.customers[0]!.id : ""));
   const [source, setSource] = useState<Nomination["source"]>(editing?.source ?? firstSource(data));
   const [reference, setReference] = useState(editing?.reference ?? "");
   const referenceNeeded = Boolean(data.orderSources?.find((o) => o.name === source)?.referenceRequired);
@@ -231,7 +231,7 @@ function NominationForm({ open, editing, onClose }: { open: boolean; editing?: N
   if (key !== lastKey) {
     setLastKey(key);
     setVersion(editing?.version);
-    setCustomerId(editing?.customerId ?? data.customers[0]?.id ?? "");
+    setCustomerId(editing?.customerId ?? (data.customers.length === 1 ? data.customers[0]!.id : ""));
     setSource(editing?.source ?? firstSource(data));
     setReference(editing?.reference ?? "");
     setLoading(editing?.loadingPlaceId ?? firstLoadingPlace(data));
@@ -252,6 +252,9 @@ function NominationForm({ open, editing, onClose }: { open: boolean; editing?: N
         .sort((a, b) => Number(a.busy || a.held) - Number(b.busy || b.held) || a.away.km - b.away.km),
     [data, loadingPlaceId, busy, held],
   );
+  const [saving, act] = useBusy();
+  const missing = !customerId ? `Choose the ${wl(data, "customer")}.` : !loadingPlaceId ? "Choose where it loads." : referenceNeeded && !reference.trim() ? "Add the reference number."
+    : !date ? "Choose the day it is needed." : !picked.length ? `Pick at least one ${wl(data, "truck")}.` : !company.ready ? "Fill in the company's required fields." : undefined;
   const save = async () => {
     if (
       await run(
@@ -283,10 +286,11 @@ function NominationForm({ open, editing, onClose }: { open: boolean; editing?: N
       width={640}
       footer={
         <>
+          {missing && <span className="form-todo">{missing}</span>}
           <Button tone="quiet" onClick={onClose}>
             Cancel
           </Button>
-          <Button tone="primary" disabled={!picked.length || !customerId || !loadingPlaceId || !company.ready} onClick={save}>
+          <Button tone="primary" busy={saving} disabled={Boolean(missing)} onClick={() => void act(save)}>
             <Check /> Save {picked.length ? `with ${picked.length} truck${picked.length === 1 ? "" : "s"}` : ""}
           </Button>
         </>
@@ -297,7 +301,7 @@ function NominationForm({ open, editing, onClose }: { open: boolean; editing?: N
         <div className="grid-2">
           <Field label="Customer" hint={!data.customers.length ? `No ${wl(data, "customer", true)} yet: add one to start.` : undefined}>
             <select value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
-              {!data.customers.length && <option value="">None yet</option>}
+              {(!data.customers.length || !customerId) && <option value="">{data.customers.length ? `Choose ${wl(data, "customer")}` : "None yet"}</option>}
               {data.customers.map((c) => (
                 <option key={c.id} value={c.id}>
                   {c.name}

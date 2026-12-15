@@ -201,34 +201,30 @@ export function TripSheet({ tripId }: { tripId: string }) {
       {loads.length > 1 && (
         <section className="sheet-section">
           <h2>{w(data, "consignment", true)}</h2>
-          <table>
+          <table className="sheet-loads">
             <thead>
               <tr>
                 <th>Number</th>
-                <th>Customer</th>
-                <th>Goods</th>
+                <th>Customer and goods</th>
                 <th className="r">Loaded</th>
                 <th className="r">Delivered</th>
                 <th className="r">Refused</th>
                 <th className="r">Net shortage</th>
                 <th className="r">Charged to driver</th>
-                <th>Invoice</th>
-                <th>Delivery note</th>
+                <th>Invoice, delivery note</th>
               </tr>
             </thead>
             <tbody>
               {loads.map((l) => (
                 <tr key={l.c.id}>
                   <td className="mono">{l.c.number}</td>
-                  <td>{l.customer}</td>
-                  <td>{l.goods}</td>
+                  <td className="wrap">{l.customer}<br />{l.goods}</td>
                   <td className="r">{qty(l.loaded, l.unit)}</td>
                   <td className="r">{qty(l.delivered, l.unit)}</td>
                   <td className="r">{qty(l.refused, l.unit)}</td>
                   <td className="r">{l.shortage ? qty(l.shortage.netShortL, l.shortage.unit) : "—"}</td>
                   <td className="r">{charged(l)}</td>
-                  <td className="mono">{l.invoices}</td>
-                  <td className="mono">{l.notes}</td>
+                  <td className="mono wrap">{l.invoices}<br />{l.notes}</td>
                 </tr>
               ))}
             </tbody>

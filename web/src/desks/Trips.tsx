@@ -230,7 +230,7 @@ export function Turn({ trip, step, compact }: { trip: Trip; step: NextStep; comp
   if (step.actor === "road")
     return (
       <span className="turn turn-road">
-        <Navigation size={12} /> {compact ? "On the road" : step.title}
+        {trip.waiting ? compact ? "Next for this truck" : step.title : <><Navigation size={12} /> {compact ? "On the road" : step.title}</>}
       </span>
     );
   if (mine)
@@ -295,7 +295,7 @@ function TripView({
           <div className="trip-head-meta">
             <span className="mono">{trip.no}</span>
             <span>{customer?.name}</span>
-            {route && <span>Route: {route.name}</span>}
+            {route && route.name !== routeLabel(data, trip) && <span>Route: {route.name}</span>}
             {nomination && <span>{nomination.no}</span>}
           </div>
           <div className="trip-chips">
@@ -467,7 +467,7 @@ function NextStepBar({ trip, step, onGo, viewing }: { trip: Trip; step: NextStep
       <div className="next-text">
         <strong>{mine || actor === "done" || actor === "road" ? step.title : step.waiting}</strong>
         <span className="next-label">
-          {mine ? "Your turn" : actor === "done" ? "Complete" : actor === "road" ? "On the road" : waitingFor(data, actor)}
+          {mine ? "Your turn" : actor === "done" ? "Complete" : actor === "road" ? (trip.waiting ? "Next for this truck" : "On the road") : waitingFor(data, actor)}
           {step.since && actor !== "done" && <span className="muted"> · {ago(data, step.since)}</span>}
         </span>
         {step.detail && <span className="next-detail">{step.detail}</span>}
@@ -479,7 +479,7 @@ function NextStepBar({ trip, step, onGo, viewing }: { trip: Trip; step: NextStep
             {verb[step.move]}
           </Button>
         )}
-        {actor === "road" && tracking && (
+        {actor === "road" && tracking && trip.dispatchedAt && (
           <Button size="lg" onClick={() => setOverlay({ tracking: trip.id })}>
             <MapPinned /> Track
           </Button>
