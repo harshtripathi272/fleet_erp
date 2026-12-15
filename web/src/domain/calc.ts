@@ -438,14 +438,56 @@ export function driverBalance(data: AppData, driverId: string) {
   return round(driverLedger(data, driverId).reduce((sum, entry) => sum + entry.amountBase, 0));
 }
 
-/** What the driver carries into a trip: everything on his account not produced by this trip. */
+/**
+ * What the driver carried into a trip: everything on the account not produced by this trip. On a settled trip that is
+ * what its statement brought forward: cash handed back for this trip must not read as the company owing the driver.
+ * On one that has ended, money from after it isn't counted. The server's `carriedIn` works it out the same way.
+ */
 export function carriedIn(data: AppData, trip: Trip) {
   if (!trip.driverId) return 0;
+  const settlement = byId(data.settlements, trip.settlementId);
+  if (settlement) return settlement.openingBase;
   return round(
     driverLedger(data, trip.driverId)
-      .filter((entry) => entry.tripId !== trip.id)
+      .filter((entry) => entry.tripId !== trip.id && (!trip.endedAt || entry.at <= trip.endedAt))
       .reduce((sum, entry) => sum + entry.amountBase, 0),
   );
+}
+
+/**
+ * A settled trip's cash, from its statement: what was brought forward, this trip's part, the statement's other trips
+ * and typed lines, the cash that changed hands, and what carries forward. Undefined until the trip is settled.
+ */
+export function settledCash(data: AppData, trip: Trip) {
+  const settlement = byId(data.settlements, trip.settlementId);
+  if (!settlement || !trip.driverId) return undefined;
+  const own = driverLedger(data, trip.driverId).filter((e) => e.tripId === trip.id);
+  const sum = (entries: LedgerEntry[]) => round(entries.reduce((total, e) => total + e.amountBase, 0));
+  const typed = round((settlement.lines ?? []).reduce((total, l) => total + (l.toDriver ? -l.amountBase : l.amountBase), 0));
+  const thisTrip = sum(own);
+  return {
+    no: settlement.no,
+    opening: settlement.openingBase,
+    paid: sum(own.filter((e) => e.kind === "advance")),
+    expenses: -sum(own.filter((e) => e.kind === "expense")),
+    charged: sum(own.filter((e) => e.kind !== "advance" && e.kind !== "expense")),
+    thisTrip,
+    otherTrips: round(settlement.closingBase + settlement.cashBase - settlement.openingBase - typed - thisTrip),
+    typed,
+    /** Positive: the driver handed it back. Negative: the company paid the driver. */
+    returned: settlement.cashBase,
+    closing: settlement.closingBase,
+  };
+}
+
+/** Which trucks are doing what right now. Each truck counts once, however many trips it has, so the parts add up to the fleet. */
+export function fleetNow(data: AppData, held: ReadonlyMap<string, string> = new Map()) {
+  const open = data.trips.filter((t) => !t.endedAt && !t.cancelledAt);
+  const on = new Set(open.filter((t) => t.dispatchedAt).map((t) => t.truckId));
+  const planned = new Set(open.filter((t) => !t.dispatchedAt).map((t) => t.truckId));
+  const moving: Truck[] = [], waiting: Truck[] = [], workshop: Truck[] = [], free: Truck[] = [];
+  for (const truck of data.trucks) (on.has(truck.id) ? moving : held.has(truck.id) ? workshop : planned.has(truck.id) ? waiting : free).push(truck);
+  return { moving, waiting, workshop, free };
 }
 
 export function funding(data: AppData, trip: Trip) {

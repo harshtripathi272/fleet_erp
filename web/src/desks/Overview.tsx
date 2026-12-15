@@ -1,14 +1,17 @@
+import { useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
+import { useHeldTrucks } from "../api/areas";
 import { can } from "../api/session";
 import { useApp } from "../store";
-import { Button } from "../ui/kit";
-import { byId, driverBalance } from "../domain/calc";
+import { Button, Modal } from "../ui/kit";
+import { byId, driverBalance, fleetNow } from "../domain/calc";
 import { activeTrip } from "../domain/helpers";
 import { nextStep, queueFor, stageIndex, visibleStages } from "../domain/turn";
 import { FleetMap } from "../tracking/FleetMap";
 import { ago, L, inBase } from "../ui/format";
+import { wl } from "../domain/words";
 import { Card } from "./stages";
 import { Approval } from "./Finance";
 import { FirstTripSteps } from "./firstTrip";
@@ -29,6 +32,8 @@ function SetUpPrompt() {
 
 export function Overview() {
   const { data, nav } = useApp();
+  const held = useHeldTrucks();
+  const [trucksOpen, setTrucksOpen] = useState(false);
   const active = data.trips.filter(activeTrip);
   const onRoad = active.filter((t) => t.dispatchedAt);
   const owner = data.requests.filter((r) => r.status === "owner" && r.mayDecide);
@@ -40,6 +45,14 @@ export function Overview() {
     trips: data.trips.filter((t) => !t.cancelledAt && !t.settlementId && nextStep(data, t).stage === s.id),
   }));
   const max = Math.max(1, ...byStage.map((s) => s.trips.length));
+  // One list per thing a truck can be doing; together they are every truck, so the counts always add up.
+  const fleet = fleetNow(data, held);
+  const groups = [
+    { name: "Moving", short: "moving", trucks: fleet.moving, always: true },
+    { name: `Waiting to leave on a planned ${wl(data, "trip")}`, short: "planned", trucks: fleet.waiting },
+    { name: "Held in the workshop", short: "in the workshop", trucks: fleet.workshop },
+    { name: "Free", short: "free", trucks: fleet.free, always: true },
+  ].filter((g) => g.always || g.trucks.length);
   const waiting = { operations: queueFor(data, "operations").length, finance: queueFor(data, "finance").length };
   return (
     <div className="desk overview">
@@ -73,7 +86,7 @@ export function Overview() {
         </Card>
       )}
       <div className="overview-grid">
-        <Card title="Fleet now" aside={<span className="muted">{onRoad.length} moving · {data.trucks.length - active.length} free</span>}>
+        <Card title="Fleet now" aside={<button className="link-btn fleet-count" onClick={() => setTrucksOpen(true)}>{groups.map((g) => `${g.trucks.length} ${g.short}`).join(" · ")}</button>}>
           <FleetMap onTrip={(id) => nav({ tripId: id })} />
         </Card>
         <Card title="Where trips are">
@@ -125,6 +138,33 @@ export function Overview() {
             })}
         </ol>
       </Card>
+      <Modal open={trucksOpen} title={`${data.trucks.length} truck${data.trucks.length === 1 ? "" : "s"}`} onClose={() => setTrucksOpen(false)} width={520}>
+        <div className="fleet-groups">
+          {groups.map((g) => (
+            <section key={g.name}>
+              <h4>{g.name} <span className="muted num">{g.trucks.length}</span></h4>
+              {g.trucks.length > 0 && (
+                <ul>
+                  {g.trucks.map((t) => {
+                    const trips = active.filter((x) => x.truckId === t.id).sort((a, b) => Number(Boolean(b.dispatchedAt)) - Number(Boolean(a.dispatchedAt)));
+                    return (
+                      <li key={t.id}>
+                        <b className="plate-sm">{t.plate}</b>
+                        <span className="muted">
+                          {trips.length ? trips.map((x, i) => (
+                            <button key={x.id} className="link-btn" onClick={() => nav({ tripId: x.id })}>{x.no}{i > 0 || (!x.dispatchedAt && trips.length > 1) ? " next" : ""}</button>
+                          )) : byId(data.places, t.placeId)?.name ?? "Place not recorded"}
+                          {held.has(t.id) && ` · ${held.get(t.id)}`}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </section>
+          ))}
+        </div>
+      </Modal>
     </div>
   );
 }

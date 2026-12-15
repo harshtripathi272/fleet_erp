@@ -23,7 +23,7 @@ async function balances() {
 
 /** The owner's overview: what needs the owner, the fleet now, trips by state, latest activity. */
 export async function ownerDashboard() {
-  const [toApprove, trucks, trips, latest, cash] = await Promise.all([
+  const [toApprove, trucks, trips, latest, cash, busy] = await Promise.all([
     FundRequest.find({ status: 'owner' }).sort({ createdAt: 1 }).lean(),
     Vehicle.countDocuments({ status: 'active' }),
     Trip.aggregate<{ _id: string; n: number }>([
@@ -37,13 +37,15 @@ export async function ownerDashboard() {
     ]),
     Activity.find().sort({ at: -1, _id: -1 }).limit(12).lean(),
     balances(),
+    // Each truck once, however many trips it has: one on the road with its next trip planned is still one truck.
+    Trip.distinct('vehicleId', { endedAt: { $exists: false }, cancelledAt: { $exists: false } }),
   ]);
   const byState = Object.fromEntries(trips.map((t) => [t._id, t.n]));
   const onTrip = await Trip.countDocuments({ active: true });
   return {
     currency: await baseCurrency(),
     toApprove: toApprove.map(present),
-    fleet: { trucks, onTrip, free: Math.max(0, trucks - onTrip) },
+    fleet: { trucks, onTrip, free: await Vehicle.countDocuments({ status: 'active', _id: { $nin: busy } }) },
     trips: { planned: byState.planned ?? 0, onRoad: byState.on_road ?? 0, ended: byState.ended ?? 0, settled: byState.settled ?? 0, cancelled: byState.cancelled ?? 0 },
     cashWithDriversMinor: cash.filter((c) => c.balanceMinor > 0).reduce((s, c) => s + c.balanceMinor, 0),
     latest: latest.map(present),

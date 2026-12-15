@@ -1150,8 +1150,14 @@
   grid-template-columns: 1fr 1fr;
   gap: 10px;
 }
+/* The three filters fit the list's width without scrolling. */
+.trip-list-tools .segmented button {
+  gap: 5px;
+  padding: 0 7px;
+}
 .aside-money div {
   display: grid;
+  align-content: start;
 }
 .aside-money span,
 .aside-money small {
@@ -1283,6 +1289,10 @@
 @media (max-width: 900px) {
   .trip-head {
     flex-direction: column;
+  }
+  /* Its width basis would become a height in a column. */
+  .trip-head-main {
+    flex: none;
   }
   .trip-head h2 {
     font-size: 23px;

@@ -5,6 +5,7 @@ import {
   appAddress, call, download, LIMIT_WORDS, LOCK_WORDS, may, openCompany, PURPOSE, STANDING, when,
   type Banner, type Company, type Developer, type LimitKey, type LockKey, type Purpose, type Standing,
 } from "./api";
+import { PlatformTable, useTabInView } from "./Table";
 
 /**
  * One company on the platform, all of it: its standing, plan and limits, which areas it may use and which parts of
@@ -30,6 +31,7 @@ const standingTone = (s: Standing) => (s === "active" ? "ok" : s === "read-only"
 
 export function CompanyPage({ id, developer, onBack }: { id: string; developer: Developer; onBack: () => void }) {
   const [tab, setTab] = useState<Tab>("overview");
+  const tabs = useTabInView(tab);
   const company = useQuery({ queryKey: ["tenant", id], queryFn: () => call<Company>(`/tenants/${id}`) });
   if (company.isLoading) return <p className="muted">Loading…</p>;
   if (!company.data) return <><Button onClick={onBack}>All companies</Button><Problem error={company.error} /></>;
@@ -42,7 +44,7 @@ export function CompanyPage({ id, developer, onBack }: { id: string; developer: 
         <span className="mono">{c.slug}</span> · <Status tone={standingTone(c.status)}>{STANDING[c.status]}</Status> · {PURPOSE[c.settings.copyPurpose]}
         {c.plan ? ` · plan ${c.plan}` : ""}{c.database ? ` · own database ${c.database}` : ""}
       </p>
-      <nav className="platform-tabs" aria-label="Company sections">
+      <nav ref={tabs} className="platform-tabs" aria-label="Company sections">
         {TABS.map(([key, label]) => (
           <button key={key} type="button" className={tab === key ? "is-on" : ""} aria-current={tab === key ? "page" : undefined} onClick={() => setTab(key)}>{label}</button>
         ))}
@@ -107,8 +109,9 @@ function Overview({ c, dev }: { c: Company; dev: Developer }) {
         <>
           <h3>Sign-ins after the reset</h3>
           <p className="muted">Each password is shown only now.</p>
-          <div className="card platform-table"><table className="table"><thead><tr><th>Desk</th><th>Sign in with</th><th>Password</th></tr></thead>
-            <tbody>{logins.map((l, i) => <tr key={i}><td>{l.role}</td><td className="mono">{l.login}</td><td className="mono">{l.password}</td></tr>)}</tbody></table></div>
+          <PlatformTable><thead><tr><th>Desk</th><th>Sign in with</th><th>Password</th></tr></thead>
+            <tbody>{logins.map((l, i) => <tr key={i}><td>{l.role}</td><td className="mono">{l.login}</td><td className="mono">{l.password}</td></tr>)}</tbody>
+          </PlatformTable>
         </>
       )}
       <Modal open={asking} title={`Reset ${c.name}?`} onClose={() => setAsking(false)} footer={<><Button onClick={() => setAsking(false)}>Cancel</Button><Button tone="danger" busy={reset.isPending} onClick={() => reset.mutate()}>Reset</Button></>}>
@@ -262,6 +265,7 @@ function Settings({ c, dev }: { c: Company; dev: Developer }) {
   const key = ["tenant-settings", c.id];
   const settings = useQuery({ queryKey: key, queryFn: () => call<{ company: Plain | null; finance: Plain | null; areas: AreaRow[] }>(`/tenants/${c.id}/settings`) });
   const [open, setOpen] = useState<string>("areas");
+  const sections = useTabInView(open);
   const [saved, setSaved] = useState("");
   const saveCompany = useMutation({ mutationFn: (body: Plain) => call(`/tenants/${c.id}/settings/company`, { method: "PUT", body: { ...body, version: settings.data?.company?.version } }), onSuccess: () => { setSaved(open); void qc.invalidateQueries({ queryKey: key }); } });
   const saveFinance = useMutation({ mutationFn: (body: Plain) => call(`/tenants/${c.id}/settings/finance`, { method: "PUT", body }), onSuccess: () => { setSaved("finance"); void qc.invalidateQueries({ queryKey: key }); } });
@@ -284,7 +288,7 @@ function Settings({ c, dev }: { c: Company; dev: Developer }) {
       <p className="muted platform-lead">Every setting of the company, as its own screens keep it. The platform's locks and limits don't apply here.</p>
       <Problem error={settings.error} />
       <div className="platform-sections">
-        <nav aria-label="Settings sections">
+        <nav ref={sections} aria-label="Settings sections">
           {[["areas", "Areas switched on"], ...SECTIONS.map((s) => [s.key, s.title]), ["finance", "Money and billing"], ["copy", "Copy from another company"], ["export", "Download"]].map(([k, label]) => (
             <button key={k} type="button" className={open === k ? "is-on" : ""} onClick={() => { setOpen(k!); setSaved(""); }}>{label}</button>
           ))}
@@ -374,8 +378,7 @@ function People({ c, dev }: { c: Company; dev: Developer }) {
       {message && <Note>{message}</Note>}
       <Problem error={act.error ?? people.error} />
       {!people.data?.length ? <Empty title="Nobody yet" /> : (
-        <div className="card platform-table">
-          <table className="table">
+        <PlatformTable>
             <thead><tr><th>Name</th><th>E-mail</th><th>Roles</th><th>Standing</th><th>Last sign-in</th><th /></tr></thead>
             <tbody>
               {people.data.map((u) => (
@@ -396,20 +399,17 @@ function People({ c, dev }: { c: Company; dev: Developer }) {
                 </tr>
               ))}
             </tbody>
-          </table>
-        </div>
+        </PlatformTable>
       )}
       <h3>Sign-ins</h3>
       <p className="muted">The last seven days: who signed in, from where, and whether the session is still open.</p>
       {!sessions.data?.length ? <Empty title="No sign-ins in the last seven days" /> : (
-        <div className="card platform-table">
-          <table className="table">
+        <PlatformTable>
             <thead><tr><th>Person</th><th>Signed in</th><th>Last used</th><th>From</th><th>Device</th><th>Open</th></tr></thead>
             <tbody>{sessions.data.map((s) => (
               <tr key={s.id}><td>{s.user ? s.user.email : "—"}</td><td>{when(s.createdAt)}</td><td>{when(s.lastUsedAt)}</td><td className="mono">{s.ip ?? "—"}</td><td className="platform-cut">{s.userAgent ?? "—"}</td><td>{s.open ? "Yes" : `No${s.revokedReason ? `: ${s.revokedReason}` : ""}`}</td></tr>
             ))}</tbody>
-          </table>
-        </div>
+        </PlatformTable>
       )}
       <Modal open={editing?.what === "password"} title={`New password for ${editing?.user.email ?? ""}`} onClose={() => setEditing(null)}
         footer={<><Button onClick={() => setEditing(null)}>Cancel</Button><Button tone="primary" busy={act.isPending} disabled={password.length < 8} onClick={() => editing && act.mutate({ user: editing.user, path: "password", body: { password } })}>Set password</Button></>}>
@@ -521,8 +521,7 @@ function Connections({ c, dev }: { c: Company; dev: Developer }) {
       {message && <Note>{message}</Note>}
       <Problem error={data.error ?? test.error ?? switching.error} />
       {!data.data?.connections.length ? <Empty title="No connections yet: it sends e-mail and messages the simulated way" /> : (
-        <div className="card platform-table">
-          <table className="table">
+        <PlatformTable>
             <thead><tr><th>Connection</th><th>Kind</th><th>Provider</th><th>On</th><th>Secrets on the server</th><th>Last test</th><th>Last used</th><th /></tr></thead>
             <tbody>{data.data.connections.map((row) => (
               <tr key={row.id}>
@@ -535,8 +534,7 @@ function Connections({ c, dev }: { c: Company; dev: Developer }) {
                 <td className="right">{may(dev, "support") && <Button size="sm" busy={test.isPending && test.variables?.id === row.id} onClick={() => test.mutate(row)}>Test</Button>}</td>
               </tr>
             ))}</tbody>
-          </table>
-        </div>
+        </PlatformTable>
       )}
       <SettingsSection title="What the company may use" description="For each kind, the providers its Owner may choose (empty: any), and whether the kind is locked so only the platform changes it. Secrets are set on the server as environment settings, never here.">
         {kinds.map((k) => (
@@ -571,12 +569,10 @@ function Records({ c }: { c: Company; dev: Developer }) {
       <p className="muted">What people in the company did, newest first.</p>
       <Problem error={activity.error} />
       {!rows.length ? <Empty title="Nothing recorded yet" /> : (
-        <div className="card platform-table">
-          <table className="table">
+        <PlatformTable>
             <thead><tr><th>When</th><th>Who</th><th>Record</th><th>What</th><th>Summary</th></tr></thead>
             <tbody>{rows.map((r, i) => <tr key={r.id ?? r._id ?? i}><td>{when(r.at)}</td><td>{r.actor?.email ?? r.actor?.name ?? r.actorName ?? "—"}</td><td>{r.entity}</td><td>{r.action}</td><td className="platform-cut">{r.summary ?? ""}</td></tr>)}</tbody>
-          </table>
-        </div>
+        </PlatformTable>
       )}
       <div className="platform-actions">
         <Button size="sm" disabled={page === 1} onClick={() => setPage(page - 1)}>Newer</Button>
@@ -584,12 +580,10 @@ function Records({ c }: { c: Company; dev: Developer }) {
       </div>
       <h3>Records</h3>
       <p className="muted">{total.toLocaleString("en-GB")} records in all, by kind.</p>
-      <div className="card platform-table">
-        <table className="table">
+      <PlatformTable>
           <thead><tr><th>Kind</th><th>Collection</th><th className="right">Records</th></tr></thead>
           <tbody>{(counts.data ?? []).map((r) => <tr key={r.name}><td>{r.name}</td><td className="mono">{r.collection}</td><td className="right">{r.count.toLocaleString("en-GB")}</td></tr>)}</tbody>
-        </table>
-      </div>
+      </PlatformTable>
     </div>
   );
 }
