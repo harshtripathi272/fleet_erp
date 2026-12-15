@@ -150,6 +150,7 @@ function checkInput(def: MasterDefinition, input: LayoutInput, customKeys: strin
     }
     if (!paths.has(f.path)) { add(f.path, 'No such field on this master'); continue; }
     if (f.hidden && fixed.has(f.path)) add(f.path, 'The app needs this field, so it can be renamed or moved but not hidden');
+    if (f.hidden && f.required) add(f.path, 'A hidden field can\'t be required: nobody could fill it in. Show it, or make it optional');
     if (f.required === false && fixed.has(f.path)) add(f.path, 'The app requires this field; a company can only make fields stricter');
     if ((f.required || f.defaultValue !== undefined) && inList(def, f.path)) add(f.path, 'A field inside a list of entries can\'t be required or given a default');
   }
@@ -203,7 +204,8 @@ export async function assertCompanyRules(def: MasterDefinition, record: Plain, b
   if (!layout.fields.length && !layout.choices.length) return;
   const errors: Record<string, string[]> = {};
   for (const f of layout.fields) {
-    if (f.required && !inList(def, f.path) && blank(get(record, f.path))) (errors[f.path] ??= []).push(`${f.label ?? 'This field'} is required by the company`);
+    // One hidden and required before that was refused would block every save (#306).
+    if (f.required && !f.hidden && !inList(def, f.path) && blank(get(record, f.path))) (errors[f.path] ??= []).push(`${f.label ?? 'This field'} is required by the company`);
   }
   for (const c of layout.choices) {
     const retired = new Set(c.values.filter((v) => v.retired).map((v) => v.value));
