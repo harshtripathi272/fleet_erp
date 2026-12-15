@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useAreas } from "../api/areas";
-import { api } from "../api/client";
+import { all, api, request } from "../api/client";
 import { can } from "../api/session";
 import { byId } from "../domain/calc";
 import { useApp } from "../store";
@@ -20,7 +20,7 @@ interface ServiceRow {
   openWorkOrder?: { id: string; number: string };
 }
 interface WorkOrder { id: string; number: string; vehicleId: string; stage: "open" | "in_workshop" | "done"; stopsTruck: boolean; workshopPartyId?: string; description?: string; startedAt?: string; createdAt: string }
-interface CostRow { vehicleId: string; plate: string; workOrders: number; workOrderMinor: number; tyreMinor: number; costMinor: number; km: number; perKmMinor: number | null }
+interface CostRow { vehicleId: string; plate: string; gone?: "sold" | "archived"; workOrders: number; workOrderMinor: number; tyreMinor: number; costMinor: number; km: number; perKmMinor: number | null }
 
 const HEALTH = { overdue: ["Overdue", "bad"], due: ["Due soon", "wait"], ok: ["Not due", "ok"] } as const;
 const STAGE = { open: ["Open", "wait"], in_workshop: ["In the workshop", "info"], done: ["Done", "ok"] } as const;
@@ -93,26 +93,29 @@ function ServicesDue() {
 
 function OpenWorkOrders() {
   const { data, nav } = useApp();
+  // The newest 100 at each stage, with how many there are, so none goes missing without a word (#292).
   const orders = useQuery({
     queryKey: ["work-orders-open"],
     queryFn: async () => {
-      const [open, inWorkshop] = await Promise.all(["open", "in_workshop"].map((stage) => api<WorkOrder[]>("/work-orders", { query: { stage, limit: 100 } })));
-      return [...inWorkshop!, ...open!];
+      const [open, inWorkshop] = await Promise.all(["open", "in_workshop"].map((stage) => request<WorkOrder[]>("/work-orders", { query: { stage, limit: 100 } })));
+      const shown = [...inWorkshop!.data, ...open!.data];
+      return { rows: shown, total: (inWorkshop!.meta?.total ?? inWorkshop!.data.length) + (open!.meta?.total ?? open!.data.length) };
     },
   });
-  const workshops = useQuery({ queryKey: ["workshops"], queryFn: () => api<{ id: string; name: string }[]>("/parties", { query: { role: "workshop", limit: 100 } }) });
-  const workshopName = (id?: string) => workshops.data?.find((w) => w.id === id)?.name ?? "—";
+  // Every workshop, not only the first page, so each order shows its workshop's name.
+  const workshops = useQuery({ queryKey: ["workshops"], queryFn: () => all<{ id: string; name: string }>("/parties", { role: "workshop" }) });
+  const workshopName = (id?: string) => (id ? workshops.data?.find((w) => w.id === id)?.name ?? (workshops.isLoading ? "…" : "—") : "—");
   return (
     <Card title="Work orders not done" aside={<Button size="sm" onClick={() => nav({ view: "masters", masterEntity: "work-orders" })}>All work orders</Button>}>
       {orders.isLoading && <p className="muted">Loading…</p>}
       {orders.error && <Empty title="Could not load the work orders">{(orders.error as Error).message}</Empty>}
-      {orders.data && !orders.data.length && <Empty title="No work orders are open" />}
-      {orders.data && orders.data.length > 0 && (
+      {orders.data && !orders.data.rows.length && <Empty title="No work orders are open" />}
+      {orders.data && orders.data.rows.length > 0 && (
         <div className="table-frame">
           <table className="table">
             <thead><tr><th>Number</th><th>Truck</th><th>Stage</th><th>Stops the truck</th><th>Workshop</th><th>What</th><th>Opened</th></tr></thead>
             <tbody>
-              {orders.data.map((o) => (
+              {orders.data.rows.map((o) => (
                 <tr key={o.id}>
                   <td><button className="link-btn mono" onClick={() => nav({ view: "masters", masterEntity: "work-orders", masterId: o.id })}>{o.number}</button></td>
                   <td className="mono">{byId(data.trucks, o.vehicleId)?.plate ?? "—"}</td>
@@ -126,6 +129,12 @@ function OpenWorkOrders() {
             </tbody>
           </table>
         </div>
+      )}
+      {orders.data && orders.data.total > orders.data.rows.length && (
+        <p className="muted">
+          Showing the newest {orders.data.rows.length} of {num(orders.data.total)} work orders not done.{" "}
+          <button className="link-btn" onClick={() => nav({ view: "masters", masterEntity: "work-orders" })}>See them all</button>
+        </p>
       )}
     </Card>
   );
@@ -166,12 +175,12 @@ function CostPerTruck() {
             <tbody>
               {report.data.rows.map((r) => (
                 <tr key={r.vehicleId}>
-                  <td className="mono">{r.plate}</td>
+                  <td><span className="mono">{r.plate}</span>{r.gone && <span className="muted"> {r.gone === "sold" ? "Sold" : "Archived"}</span>}</td>
                   <td className="num">{r.workOrders}</td>
                   <td className="num">{money(r.workOrderMinor)}</td>
                   {tyres && <td className="num">{money(r.tyreMinor)}</td>}
                   <td className="num"><strong>{money(r.costMinor)}</strong></td>
-                  <td className="num">{km(r.km)}</td>
+                  <td className="num">{r.km > 0 ? km(r.km) : <span className="muted">No km recorded</span>}</td>
                   <td className="num">{r.perKmMinor === null ? "—" : money(r.perKmMinor)}</td>
                 </tr>
               ))}
