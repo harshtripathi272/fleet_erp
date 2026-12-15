@@ -44,6 +44,8 @@ export function UploadView({ source, id, kinds, onSent, onGone, onLoaded, compac
   const loaded = Boolean(u.loadedAt) || Boolean(u.done);
   const canMatch = source.may.send && !loaded && ["checked", "stopped", "failed"].includes(u.status);
   const toLoad = u.counts.new + (update ? u.counts.change : 0);
+  const canLoad = u.status === "stopped" || (u.status === "checked" && u.counts.new + u.counts.change > 0) || (u.status === "loaded" && Boolean(u.done?.left));
+  const canUndo = u.status === "loaded" && (u.done?.added ?? 0) > 0;
   const open = u.sheets.find((s) => s.name === matching);
   const asked = u.sheets.filter((s) => s.skip === "unknown");
   const unfinished = u.sheets.filter((s) => !s.skip && s.missing.length);
@@ -100,18 +102,18 @@ export function UploadView({ source, id, kinds, onSent, onGone, onLoaded, compac
       )}
       {problem && <p className="file-problem" role="alert">{problem}</p>}
 
-      {!u.undone && ["checked", "stopped", "loaded"].includes(u.status) && source.may.load && (
+      {!u.undone && source.may.load && (canLoad || canUndo) && (
         <div className="cd-load">
           {u.counts.change > 0 && (!loaded || Boolean(u.done?.left)) && (
             <SwitchField label={`Also change the ${u.counts.change === 1 ? "record that is" : `${n(u.counts.change)} records that are`} already in the app`} hint="Off, they stay as they are and only new records are added. See Changes above for each one." checked={update} onChange={setUpdate} />
           )}
+          {canUndo && <p className="muted small">Taking it back removes what this file added, unless it is used or was changed since. Changes to older records stay.</p>}
           <div className="cd-load-actions">
-            {loaded && u.status === "loaded" && (u.done?.added ?? 0) > 0 && (sure ? <>
-              <span className="muted small">Removes what this file added, unless it is used or was changed since. Changes to older records stay.</span>
+            {canUndo && (sure ? <>
               <Button size="sm" tone="quiet" onClick={() => setSure(false)}>Keep it</Button>
               <Button size="sm" tone="danger" busy={busy === "undo"} onClick={() => void act("undo", () => source.write<Upload>(`/uploads/${id}/undo`, "POST"))}>Yes, take it back</Button>
             </> : <Button size="sm" onClick={() => setSure(true)}>Take this upload back</Button>)}
-            {(!loaded || (update && Boolean(u.done?.left)) || u.status === "stopped") && (
+            {canLoad && (!loaded || update || u.status === "stopped") && (
               <Button tone="primary" busy={busy === "load"} disabled={!toLoad && u.status !== "stopped"} onClick={() => void act("load", () => source.write<Upload>(`/uploads/${id}/load`, "POST", { update }))}>
                 {u.status === "stopped" && loaded ? "Load the rest" : loaded ? `Change ${n(u.counts.change)}` : toLoad ? `Load ${rowsWord(toLoad)}` : u.counts.change ? "Nothing new to load" : "Nothing to load"}
               </Button>
@@ -146,7 +148,8 @@ function Outcome({ upload: u }: { upload: Upload }) {
   );
   if (u.done) {
     const bad = u.counts.problem + u.done.failed;
-    return <p className="cd-outcome"><Status tone={bad ? "wait" : "ok"}>Loaded</Status> {n(u.done.added)} added, {n(u.done.changed)} changed{u.done.left ? `, ${n(u.done.left)} left as they were` : ""}{bad ? `, ${rowsWord(bad)} not loaded` : ""}.</p>;
+    const names = u.names.reduce((sum, x) => sum + x.names.length, 0);
+    return <p className="cd-outcome"><Status tone={bad ? "wait" : "ok"}>Loaded</Status> {n(u.done.added)} added{names ? ` (${n(names)} of them new names in your lists)` : ""}, {n(u.done.changed)} changed{u.done.left ? `, ${n(u.done.left)} left as they were` : ""}{bad ? `, ${rowsWord(bad)} not loaded` : ""}.</p>;
   }
   if (u.status === "failed") return null;
   const bad = u.counts.problem;
@@ -182,18 +185,19 @@ function Rows({ source, upload: u }: { source: Source; upload: Upload }) {
       <Segmented label="Rows to show" value={show} onChange={(v) => { setChosen(v); setPage(1); }} options={options} />
       {rows.error ? <p className="file-problem">{message(rows.error)}</p> : (
         <div className="table-frame">
-          <table className="table cd-table">
-            <thead><tr><th>Record</th><th>Sheet</th><th className="num">Row</th>{show === "problem" || show === "failed" ? <><th>Cell</th><th>What to fix</th></> : show === "change" ? <><th>Column</th><th>Now</th><th>In the file</th></> : <th>What happens</th>}</tr></thead>
+          <table className="table cd-table cd-stack">
+            <thead><tr><th>Record</th>{show === "problem" || show === "failed" ? <><th>What to fix</th><th>Cell</th></> : show === "change" ? <><th>Column</th><th>Now</th><th>In the file</th></> : <th>What happens</th>}<th>Sheet</th><th className="num">Row</th></tr></thead>
             <tbody>
               {list.map((r) => {
-                const what = <><td>{r.title || "No name"}</td><td>{r.sheet}</td><td className="num">{r.row}</td></>;
-                const blank = <><td /><td /><td /></>;
+                const what = <td>{r.title || "No name"}</td>;
+                const blank = <td className="cd-same" />;
+                const where = <><td data-label="Sheet">{r.sheet}</td><td className="num" data-label="Row">{r.row}</td></>;
                 const at = `${r.sheet}-${r.row}`;
-                if (show === "failed") return <tr key={at}>{what}<td /><td className="cd-long">{r.message}</td></tr>;
-                if (show === "problem") return r.problems.map((p, i) => <tr key={`${at}-${i}`}>{i ? blank : what}<td>{[p.cell, p.column].filter(Boolean).join(" · ")}</td><td className="cd-long">{p.message}</td></tr>);
-                if (show === "change") return r.changes.map((c, i) => <tr key={`${at}-${i}`}>{i ? blank : what}<td>{c.column}</td><td className="muted">{c.from || "Empty"}</td><td><b>{c.to || "Empty"}</b></td></tr>);
+                if (show === "failed") return <tr key={at}>{what}<td className="cd-long">{r.message}</td><td />{where}</tr>;
+                if (show === "problem") return r.problems.map((p, i) => <tr key={`${at}-${i}`}>{i ? blank : what}<td className="cd-long">{p.message}</td><td data-label="Cell">{[p.cell, p.column].filter(Boolean).join(" · ")}</td>{where}</tr>);
+                if (show === "change") return r.changes.map((c, i) => <tr key={`${at}-${i}`}>{i ? blank : what}<td data-label="Column">{c.column}</td><td className="muted" data-label="Now">{c.from || "Empty"}</td><td data-label="In the file"><b>{c.to || "Empty"}</b></td>{where}</tr>);
                 const [tone, word] = r.outcome ? OUTCOME[r.outcome]! : ["mute" as const, show === "new" ? (u.done ? "Not loaded" : "Will be added") : "Already the same"];
-                return <tr key={at}>{what}<td>{r.outcome ? <Status tone={tone}>{word}</Status> : word}</td></tr>;
+                return <tr key={at}>{what}<td>{r.outcome ? <Status tone={tone}>{word}</Status> : word}</td>{where}</tr>;
               })}
               {!list.length && <tr><td colSpan={6} className="muted">{rows.isLoading ? "Loading…" : show === "problem" ? "No row has a problem." : "No rows here."}</td></tr>}
             </tbody>

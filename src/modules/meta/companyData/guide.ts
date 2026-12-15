@@ -35,7 +35,7 @@ export const GUIDES: SheetGuide[] = [
     rare: RARE,
     hints: {
       name: 'As it should appear on invoices.', roles: 'What they are to you. Put ; between several: Customer; Consignee',
-      $contactPhone: 'With the country code, like +260 977 123456.', $town: 'One of your towns (Masters, Cities).', taxId: 'TPIN, VAT or TIN number.', countryId: 'The country that gave the tax number. Empty: your own.',
+      $contactPhone: 'With the country code, like +260 977 123456.', $town: 'Choose from the list. A town that isn\'t there goes on the Towns sheet.', taxId: 'TPIN, VAT or TIN number.', countryId: 'The country that gave the tax number. Empty: your own.',
       paymentTermsDays: 'How many days they have to pay.', creditLimit: 'The most they may owe you, like 250000 ZMW.', currencyId: 'The currency you bill them in. Empty: your own.', code: CODE_HINT,
     },
     example: { name: 'Copperbelt Cement Ltd', roles: 'Customer; Consignor', $contactName: 'Mary Phiri', $contactPhone: '+260 977 000001', $contactEmail: 'accounts@example.com', $street: 'Plot 12, Industrial Road', $town: 'Ndola', taxId: '1000000001', paymentTermsDays: 30, creditLimit: '250000 ZMW', code: 'CCL' },
@@ -49,12 +49,25 @@ export const GUIDES: SheetGuide[] = [
     called: ['customers', 'customer', 'clients', 'client list', 'customer list', 'suppliers', 'partners', 'parties', 'debtors'],
   },
   {
+    master: 'cities', sheet: 'Towns',
+    about: 'Only the towns you work in that the Town lists on the other sheets don\'t have yet. Skip it if yours are all there.',
+    first: ['name', 'provinceId', '$country', 'code', 'location.lat', 'location.lng'],
+    rare: RARE,
+    hints: {
+      name: 'The town or city.', provinceId: 'The province, state or region it is in. A new one is added for you.', $country: 'Empty: your own country.', code: CODE_HINT,
+      'location.lat': 'From a map, like -12.9587. Can stay empty.', 'location.lng': 'From a map, like 28.6366. Can stay empty.',
+    },
+    example: { name: 'Kasama', provinceId: 'Northern', $country: 'Zambia' },
+    synonyms: { name: ['town', 'city', 'town name', 'city name'], provinceId: ['region', 'state', 'county', 'district'] },
+    called: ['cities', 'towns and cities', 'town list'],
+  },
+  {
     master: 'places', sheet: 'Places',
     about: 'Where your trucks load, offload, stop and park: depots, mines, plants, customer sites, borders, your own yard.',
     first: ['name', 'type', 'cityId', 'address.line1', 'contactName', 'contactPhone', 'ownerPartyId', 'openingHours', 'location.lat', 'location.lng', 'code', 'notes'],
     rare: [...RARE, 'address.line2', 'address.cityId', 'address.postalCode', 'geofenceRadiusM'],
     hints: {
-      name: 'The name your people use for it. Routes use this same name.', type: 'What kind of place it is.', cityId: 'One of your towns (Masters, Cities).', ownerPartyId: 'Whose place it is, from Customers and partners.',
+      name: 'The name your people use for it. Routes use this same name.', type: 'What kind of place it is.', cityId: 'Choose from the list. A town that isn\'t there goes on the Towns sheet.', ownerPartyId: 'Whose place it is, from Customers and partners.',
       'location.lat': 'From a map, like -12.9587. Needed only for arrival alerts.', 'location.lng': 'From a map, like 28.6366.', code: CODE_HINT,
     },
     example: { name: 'Ndola cement plant', type: 'Plant', cityId: 'Ndola', contactName: 'Gate office', contactPhone: '+260 977 000002', ownerPartyId: 'Copperbelt Cement Ltd', openingHours: 'Mon to Sat, 06:00 to 18:00', code: 'NDL-PLANT' },
@@ -87,7 +100,7 @@ export const GUIDES: SheetGuide[] = [
     example: { registrationNumber: 'ABC 1234', code: 'T001', makeId: 'Scania', modelId: 'R460', vehicleTypeId: 'Prime mover (horse)', year: 2019, ownership: 'Own', odometerKm: 412500, fuelTypeId: 'Diesel', tankCapacityL: 800, kmPerLLoaded: 1.9, kmPerLEmpty: 3.1, vin: 'YS2R4X20005399401', colour: 'White' },
     synonyms: {
       registrationNumber: [...PLATE, 'truck reg', 'truck number', 'vehicle reg', 'horse reg', 'vehicle no', 'truck no', 'vehicle number'], code: ['fleet no', 'fleet number', 'unit no', 'unit number', 'truck code'], makeId: ['manufacturer', 'brand'], vehicleTypeId: ['type', 'body type', 'truck type', 'category'],
-      year: ['yom', 'year of manufacture', 'model year'], odometerKm: ['odometer', 'mileage', 'km', 'current km', 'odo'], vin: ['chassis', 'chassis no', 'chassis number', 'vin no', 'chassis/vin'], engineNumber: ['engine no', 'engine'], tankCapacityL: ['tank', 'tank size', 'fuel tank'], fuelTypeId: ['fuel'],
+      year: ['yom', 'year of manufacture', 'year of manuf', 'yr of manuf', 'yr', 'year made', 'model year'], odometerKm: ['odometer', 'mileage', 'km', 'current km', 'odo'], vin: ['chassis', 'chassis no', 'chassis number', 'vin no', 'chassis/vin'], engineNumber: ['engine no', 'engine'], tankCapacityL: ['tank', 'tank size', 'fuel tank'], fuelTypeId: ['fuel'],
       kmPerLLoaded: ['consumption loaded', 'km/l loaded'], kmPerLEmpty: ['consumption empty', 'km/l empty'], ownerPartyId: ['owner'], homeBranchId: ['branch', 'depot'], colour: ['color'], tareKg: ['tare', 'tare weight'], payloadKg: ['payload', 'capacity'],
     },
     called: ['vehicles', 'truck list', 'fleet', 'horses', 'fleet list', 'trucks and horses'],
@@ -102,7 +115,7 @@ export const GUIDES: SheetGuide[] = [
       $compartments: 'Tankers: the litres of each compartment, first to last, with ; between them: 9000; 9000; 8000', ownership: 'Empty: your own.', ownerPartyId: OWNER,
     },
     example: { registrationNumber: 'ABC 5678 T', code: 'TR01', trailerTypeId: 'Fuel tanker', capacityL: 36000, $compartments: '12000; 12000; 12000', make: 'Afrit', year: 2018, axles: 3, ownership: 'Own' },
-    synonyms: { registrationNumber: [...PLATE, 'trailer reg', 'trailer no', 'trailer number'], code: ['fleet no', 'fleet number', 'unit no', 'trailer code'], trailerTypeId: ['type', 'body type', 'category'], capacityKg: ['capacity', 'payload', 'load capacity'], capacityL: ['litres', 'volume', 'capacity litres', 'tank capacity'], chassisNumber: ['chassis', 'chassis no', 'vin'], make: ['manufacturer', 'brand'], year: ['yom', 'year of manufacture'], axles: ['no of axles', 'number of axles'], ownerPartyId: ['owner'], homeBranchId: ['branch', 'depot'] },
+    synonyms: { registrationNumber: [...PLATE, 'trailer reg', 'trailer no', 'trailer number'], code: ['fleet no', 'fleet number', 'unit no', 'trailer code'], trailerTypeId: ['type', 'body type', 'category'], capacityKg: ['capacity', 'payload', 'load capacity'], capacityL: ['litres', 'volume', 'capacity litres', 'tank capacity'], chassisNumber: ['chassis', 'chassis no', 'vin'], make: ['manufacturer', 'brand'], year: ['yom', 'year of manufacture', 'year of manuf', 'yr of manuf', 'yr', 'year made'], axles: ['no of axles', 'number of axles'], ownerPartyId: ['owner'], homeBranchId: ['branch', 'depot'] },
     called: ['trailer list', 'tankers', 'tanks'],
   },
   {

@@ -65,6 +65,15 @@ registerImportShape('places', {
   names: { 'address.line1': 'Street address', 'address.line2': 'Address line 2', 'address.cityId': 'Address town', 'address.postalCode': 'Postal code', 'location.lat': 'Latitude', 'location.lng': 'Longitude', cityId: 'Town' },
 });
 
+// A town's country is its province's. Written, it tells which "Central" is meant, and where a new province goes.
+registerImportShape('cities', {
+  columns: [column('$country', 'Country', 'ref', { target: 'countries' })],
+  names: { 'location.lat': 'Latitude', 'location.lng': 'Longitude' },
+  makes: { $country: 'countryId' },
+  read: (record) => ({ $country: record.countryId ? String(record.countryId) : undefined }),
+  build: async () => ({}),
+});
+
 registerImportShape('vehicles', { keys: [{ path: 'registrationNumber', field: 'registrationKey', key: plateKey }] });
 
 registerImportShape('trailers', {

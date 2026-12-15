@@ -166,7 +166,7 @@ async function planOf(who: Who, upload: Upload, file: ReadFile): Promise<Plan> {
     const read = file.sheets.find((x) => x.name === s.name);
     return read ? [{ sheet: s.name, master: s.master, columns: s.headers.filter((h) => h.path).map((h) => ({ index: h.index, path: h.path })), fixed: s.fixed, rows: rowsOf(read, s).rows }] : [];
   });
-  return planImport(sheets, { access: accessOf(who), baseCurrencyId: company.baseCurrencyId, countryId: company.countryId, separator: file.separator, addNames: true });
+  return planImport(sheets, { access: accessOf(who), baseCurrencyId: company.baseCurrencyId, countryId: company.countryId, separator: file.separator, addNames: true, sheetFor: (m) => guideOf(m)?.sheet });
 }
 
 const countsOf = (plan: Plan) => {

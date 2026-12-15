@@ -44,6 +44,8 @@ export interface PlanOptions {
   waits?: Set<string>;
   /** Add the names simple lists lack (a make, a product group). Off, such a name is a problem. */
   addNames?: boolean;
+  /** The workbook's sheet for a master, to say where a missing record is added. */
+  sheetFor?: (master: string) => string | undefined;
 }
 
 export type RowStatus = 'new' | 'change' | 'same' | 'problem';
@@ -68,6 +70,9 @@ export interface Plan { rows: PlannedRow[]; records: PlannedRecord[]; names: { m
 
 /** A cell that says so empties the field; an empty cell changes nothing. */
 export const CLEAR = '(clear)';
+/** Lists that take a new name from the file: nothing else needs to be known about the name. */
+const ADDABLE = new Set(['vehicle-makes', 'vehicle-models', 'product-groups', 'order-sources', 'provinces']);
+const EMPTY = 'Empty, but it is needed';
 const isClear = (s: string) => s.trim().toLowerCase() === CLEAR;
 
 const fold = (s: string) => s.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -95,7 +100,9 @@ class Names {
   private plannedBy = new Map<string, Map<string, PlannedRecord[]>>();
   private byId = new Map<string, Known>();
   private allNames = new Map<string, string[]>();
-  added = new Map<string, Map<string, PlannedRecord>>();
+  /** Names the file adds to a simple list, by name: two makes can each have a model called the same. */
+  added = new Map<string, Map<string, PlannedRecord[]>>();
+  addedTo(target: string) { return [...(this.added.get(target)?.values() ?? [])].flat(); }
 
   private keysOf(target: string) { return shapeOf(target)?.keys ?? []; }
 
@@ -172,7 +179,7 @@ class Names {
   }
 
   /** The closest name there is, for "Did you mean…?". */
-  async closest(target: string, text: string): Promise<string | undefined> {
+  async closest(target: string, text: string, starts = true): Promise<string | undefined> {
     if (!this.allNames.has(target)) {
       const t = getRefTarget(target)!;
       const rows = t.model.schema.path(t.titleField)?.instance === 'String' ? await t.model.find({ status: 'active' }).select(t.titleField).limit(3000).lean<Plain[]>() : [];
@@ -181,13 +188,18 @@ class Names {
     const names = [...this.allNames.get(target)!, ...[...(this.plannedBy.get(target)?.values() ?? [])].flat().map((r) => r.title)];
     const at = fold(text);
     const room = at.length < 4 ? 0 : at.length < 8 ? 1 : 2;
+    // R450 and R460 are two models, not a slip of the finger.
+    const digits = (s: string) => s.replace(/\D/g, '');
     let best: { name: string; d: number } | undefined;
     for (const name of names) {
-      if (!name || Math.abs(name.length - at.length) > room) continue;
+      if (!name || Math.abs(name.length - at.length) > room || digits(name) !== digits(at)) continue;
       const d = distance(at, fold(name), room);
       if (d <= room && (!best || d < best.d)) best = { name, d };
     }
-    return best?.name;
+    if (best || !starts || at.length < 4) return best?.name;
+    // "Prime mover" for "Prime mover (horse)", when only one starts so.
+    const longer = [...new Set(names.filter((name) => fold(name).startsWith(at)))];
+    return longer.length === 1 ? longer[0] : undefined;
   }
 }
 
@@ -308,9 +320,9 @@ export function inLoadOrder(masters: string[]): string[] {
 /** A field problem from the schema, in plain words. */
 function plainIssue(issue: z.core.$ZodIssue): string {
   const i = issue as z.core.$ZodIssue & { input?: unknown; origin?: string; maximum?: number; minimum?: number; inclusive?: boolean };
-  if (i.code === 'invalid_type' && i.input === undefined) return 'Required';
+  if (i.code === 'invalid_type' && i.input === undefined) return EMPTY;
   if (i.code === 'too_big' && /^Too big/.test(i.message)) return i.origin === 'string' ? `Too long: at most ${i.maximum} characters` : i.origin === 'array' ? `At most ${i.maximum} values` : `Too large: the most is ${Number(i.maximum).toLocaleString('en')}`;
-  if (i.code === 'too_small' && /^Too small/.test(i.message)) return i.origin === 'string' ? (Number(i.minimum) <= 1 ? 'Required' : `Too short: at least ${i.minimum} characters`) : i.origin === 'array' ? 'Required' : i.inclusive === false ? `Must be more than ${i.minimum}` : `Too small: the least is ${Number(i.minimum).toLocaleString('en')}`;
+  if (i.code === 'too_small' && /^Too small/.test(i.message)) return i.origin === 'string' ? (Number(i.minimum) <= 1 ? EMPTY : `Too short: at least ${i.minimum} characters`) : i.origin === 'array' ? EMPTY : i.inclusive === false ? `Must be more than ${i.minimum}` : `Too small: the least is ${Number(i.minimum).toLocaleString('en')}`;
   if (i.code === 'invalid_type') return i.expected === 'int' ? 'Write a whole number' : i.message;
   return i.message;
 }
@@ -344,8 +356,8 @@ class Planner {
     return {
       rows: this.plans.flatMap((p) => p.drafts.map((d) => d.row)),
       // A make before its models, whichever a row named first.
-      records: [...inLoadOrder([...this.names.added.keys()]).flatMap((m) => [...this.names.added.get(m)!.values()]), ...this.plans.flatMap((p) => p.records)],
-      names: [...this.names.added].map(([master, m]) => ({ master, label: getMaster(master)!.label, names: [...m.values()].map((r) => r.title) })),
+      records: [...inLoadOrder([...this.names.added.keys()]).flatMap((m) => [...this.names.addedTo(m)]), ...this.plans.flatMap((p) => p.records)],
+      names: [...this.names.added.keys()].map((master) => ({ master, label: getMaster(master)!.label, names: this.names.addedTo(master).map((r) => r.title) })),
     };
   }
 
@@ -502,6 +514,8 @@ class Planner {
     let hits = this.names.candidates(c.target!, text);
     // "R460" of this truck's make, when two makes have one.
     if (row.makeId && c.target === 'vehicle-models') hits = hits.filter((h) => !h.doc?.makeId || idText(h.doc.makeId) === row.makeId);
+    // "Central" of the country written beside it.
+    if (row.$country && c.target === 'provinces') hits = hits.filter((h) => !h.doc?.countryId || idText(h.doc.countryId) === row.$country);
     const live = hits.filter((h) => h.status !== 'archived' && h.status !== 'inactive');
     if (live.length > 1) {
       const codes = live.map((h) => h.code).filter(Boolean);
@@ -519,13 +533,16 @@ class Planner {
       return hit.id;
     }
     if (hits.length) { this.problem(p, d, c.path, `${hits[0]!.title} is ${hits[0]!.status === 'archived' ? 'archived' : 'switched off'}. Bring it back first, or choose another`); return null; }
-    const close = await this.names.closest(c.target!, text);
-    if (close) { this.problem(p, d, c.path, `No ${what} called "${text}". Did you mean ${close}?`); return null; }
+    // A new name is fine in these lists, and "R460" beside "R450" or "G460" is one: only words are taken for a slip.
+    const takes = Boolean(this.options.addNames) && ADDABLE.has(c.target!);
+    const close = takes && /\d/.test(text) ? undefined : await this.names.closest(c.target!, text, !takes);
+    if (close) { this.problem(p, d, c.path, `No ${what} called "${text}". Did you mean ${close}?${takes ? ` If it is a different one, add it under ${getMaster(c.target!)?.label ?? t.label} first` : ''}`); return null; }
     const made = this.addName(c.target!, text, row);
     if (made) return made;
     if (this.options.waits?.has(c.target!)) { d.row.waiting = true; return null; }
     const sheet = this.plans.find((x) => x.def.key === c.target)?.input.sheet;
-    this.problem(p, d, c.path, `No ${what} called "${text}"${sheet ? ` in the app or on the ${sheet} sheet` : ''}. Write its code or its exact name, or add it ${sheet ? 'there' : `under ${getMaster(c.target!)?.label ?? t.label} first`}`);
+    const usual = sheet ?? this.options.sheetFor?.(c.target!);
+    this.problem(p, d, c.path, `No ${what} called "${text}"${sheet ? ` in the app or on the ${sheet} sheet` : ''}. Write its code or its exact name, or add it ${sheet ? 'there' : usual ? `on the ${usual} sheet of the workbook` : `under ${getMaster(c.target!)?.label ?? t.label} first`}`);
     return null;
   }
 
@@ -534,12 +551,14 @@ class Planner {
     const def = getMaster(target);
     if (!def || !this.options.addNames || def.managed?.create || !this.options.access(target).create || text.length < 2) return null;
     const needs = requiredOf(def).filter((k) => k !== 'code' && k !== 'name');
-    const given = Object.fromEntries(needs.map((k) => [k, row[k]]));
+    // A province is in the country its row names, or the company's own.
+    const given = Object.fromEntries(needs.map((k) => [k, row[k] ?? (target === 'provinces' && k === 'countryId' ? row.$country ?? this.options.countryId : undefined)]));
     if (!(def.createSchema as z.ZodObject).shape.name || needs.some((k) => !given[k])) return null;
-    if (!['vehicle-makes', 'vehicle-models', 'product-groups', 'order-sources'].includes(target)) return null;
+    if (!ADDABLE.has(target)) return null;
     const map = this.names.added.get(target) ?? this.names.added.set(target, new Map()).get(target)!;
     const record: PlannedRecord = { master: target, id: new Types.ObjectId().toHexString(), title: text.trim(), input: { name: text.trim(), ...given }, rows: [], candidate: { name: text.trim(), status: 'active', ...given } };
-    map.set(fold(text), record);
+    const list = map.get(fold(text)) ?? map.set(fold(text), []).get(fold(text))!;
+    list.push(record);
     return record.id;
   }
 
@@ -614,7 +633,9 @@ class Planner {
 
   /** Reads every row's values, checks the records as the app would, and works out what each would change. */
   private async work(p: SheetPlan) {
-    const refsFirst = [...p.columns].sort((a, b) => Number(a.kind !== 'ref') - Number(b.kind !== 'ref'));
+    // The country before the province that is looked for in it.
+    const turn = (c: ImportColumn) => (c.path === '$country' ? 0 : c.kind === 'ref' ? 1 : 2);
+    const refsFirst = [...p.columns].sort((a, b) => turn(a) - turn(b));
     const drafts = new Map(p.drafts.map((d) => [d.row, d]));
     let n = 0;
     for (const record of p.records) {
@@ -740,7 +761,7 @@ class Planner {
     own.forEach((d, i) => {
       for (const c of p.columns) {
         if (!c.required || c.made || values[i]![c.path] !== undefined || d.row.problems.some((x) => x.path === c.path)) continue;
-        if (c.line ? true : i === 0 && !values.some((v) => v[c.path] !== undefined)) this.problem(p, d, c.path, 'Required');
+        if (c.line ? true : i === 0 && !values.some((v) => v[c.path] !== undefined)) this.problem(p, d, c.path, p.input.columns.some((x) => x.path === c.path) ? EMPTY : 'The sheet has no column for this, and it is needed');
       }
     });
   }
@@ -844,7 +865,7 @@ class Planner {
     }
   }
 
-  private isPlanned(id: string) { return this.plans.some((x) => x.records.some((r) => r.id === id && !r.existing)) || [...this.names.added.values()].some((m) => [...m.values()].some((r) => r.id === id)); }
+  private isPlanned(id: string) { return this.plans.some((x) => x.records.some((r) => r.id === id && !r.existing)) || [...this.names.added.keys()].some((m) => this.names.addedTo(m).some((r) => r.id === id)); }
 
   /** Values only one record may have (a chassis number, a licence, a tax number), against the app and the rest of the file. */
   private async unique(p: SheetPlan) {

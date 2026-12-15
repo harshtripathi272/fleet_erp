@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, Check, ChevronLeft, ChevronRight, Copy, Download, ExternalLink, FileJson } from "lucide-react";
+import { AlertCircle, Check, ChevronLeft, ChevronRight, Copy, Download, ExternalLink, FileJson, FileSpreadsheet } from "lucide-react";
 import { api, authorizedFetch } from "../api/client";
 import type { Rec } from "../api/adapter";
 import type { Me } from "../api/session";
+import { CompanyData } from "../companyData/CompanyData";
+import { ownCompany } from "../companyData/source";
 import { Button, Empty, Field, SettingRow, SettingsSection, Status } from "../ui/kit";
 import { SetUpProvider, saveBlob, toBase64, useSetUp, withValue, type Attachment, type Finish, type KitInfo, type Problem, type SetUpContext } from "./context";
 import { AreasStep, BrandStep, CompanyStep, RegionStep, StartStep, blankFile } from "./StepsCompany";
@@ -239,6 +241,7 @@ function ReviewStep({ hasCompany, saveNow, onLeave }: { hasCompany: boolean; sav
   const [error, setError] = useState("");
   const [logins, setLogins] = useState<DemoLogin[]>([]);
   const [clearing, setClearing] = useState(false);
+  const [sending, setSending] = useState(false);
   const [confirm, setConfirm] = useState("");
   const client = useQueryClient();
   const currentName = String(info.file.company?.tradingName || info.file.company?.legalName || "");
@@ -358,11 +361,13 @@ function ReviewStep({ hasCompany, saveNow, onLeave }: { hasCompany: boolean; sav
       {phase === "done" && (
         <section className="su-done">
           <h2>{failed ? `Set up, with ${failed} ${failed === 1 ? "step" : "steps"} to look at` : `${String(file.company?.tradingName || file.company?.legalName)} is set up`}</h2>
-          <p>{failed ? "Everything else worked. Fix what failed above, then apply again: what already worked is left alone." : file.purpose === "demo" ? "It's ready to show." : "Next, add the company's own places, customers, trucks and drivers. Overview shows what a first trip still needs."}</p>
+          <p>{failed ? "Everything else worked. Fix what failed above, then apply again: what already worked is left alone." : file.purpose === "demo" ? "It's ready to show." : "Next, its own customers, places, trucks and drivers: all of them in one Excel file, now or later under Masters, Company data. Overview shows what a first trip still needs."}</p>
           {logins.length > 0 && <DemoLogins logins={logins} owner={me.email} demo={file.purpose === "demo"} />}
           <span className="su-actions">
             <Button tone="primary" size="lg" onClick={() => { history.replaceState(null, "", location.pathname); onLeave(); location.reload(); }}><ExternalLink size={16} /> Open the app and try it</Button>
+            {!failed && file.purpose !== "demo" && !sending && <Button size="lg" onClick={() => setSending(true)}><FileSpreadsheet size={16} /> Bring in its lists from Excel</Button>}
           </span>
+          {sending && <div className="su-data"><CompanyData source={ownCompany} /></div>}
         </section>
       )}
     </div>

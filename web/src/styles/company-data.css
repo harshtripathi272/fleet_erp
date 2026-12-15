@@ -47,6 +47,17 @@ p.cd-file { font-weight: 620; }
 @media (max-width: 560px) {
   .cd-actions .btn, .cd-load-actions .btn, .cd-download, .cd-download .btn { width: 100%; }
   .cd-body { padding: 14px; }
-  .table-frame td.cd-long { min-width: 30ch; }
+  .cd-upload-head .cd-actions { width: 100%; }
+  .cd .link-btn { text-align: left; }
+  /* One record under another: what to fix, or which column it is, is never off to the side. */
+  .cd-stack thead { display: none; }
+  .cd-stack, .cd-stack tbody { display: block; }
+  .cd-stack tr { display: grid; gap: 4px; padding: 10px 12px; border-bottom: 1px solid var(--line-2); }
+  .cd-stack tr:last-child { border-bottom: 0; }
+  .table-frame .cd-stack td { position: static; display: block; min-width: 0; max-width: none; padding: 0; border: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .table-frame .cd-stack td:first-child { font-weight: 620; }
+  .table-frame .cd-stack td:empty { display: none; }
+  .cd-stack td[data-label]::before { content: attr(data-label) ": "; color: var(--ink-3); font-weight: 400; }
+  .cd-columns select { width: 100%; min-width: 0; }
   .cd-upload .btn, .cd .link-btn { min-height: 40px; }
 }

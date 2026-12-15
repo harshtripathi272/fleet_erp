@@ -77,7 +77,7 @@ after(stopDatabase);
 describe('the workbook', () => {
   test('says how to fill it in, then has a sheet for each kind of record in the order to fill them', async () => {
     const book = readFile(await download('/workbook'), 'w.xlsx');
-    assert.deepEqual(book.sheets.filter((s) => !s.hidden).map((s) => s.name), ['Start here', 'Customers and partners', 'Places', 'Goods', 'Trucks', 'Trailers', 'Drivers', 'Routes', 'Rate contracts']);
+    assert.deepEqual(book.sheets.filter((s) => !s.hidden).map((s) => s.name), ['Start here', 'Customers and partners', 'Towns', 'Places', 'Goods', 'Trucks', 'Trailers', 'Drivers', 'Routes', 'Rate contracts']);
     const trucks = book.sheets.find((s) => s.name === 'Trucks')!;
     const head = trucks.rows[0]!.cells.map((c) => String(c?.v ?? ''));
     assert.ok(head.includes('Registration number *') && head.includes('Make *') && head.includes('Year'), head.join(' | '));
@@ -125,7 +125,7 @@ describe('the workbook', () => {
   test('downloaded with today\'s data and sent straight back, nothing changes; a correction shows what changes and waits for a yes', async () => {
     const data = await download('/workbook?filled=true');
     const same = await send('data.xlsx', data);
-    assert.deepEqual([same.counts.same, same.counts.new, same.counts.change, same.counts.problem], [14, 0, 0, 0], JSON.stringify((await rowsOf(same.id)).filter((r) => r.status !== 'same')));
+    assert.deepEqual([same.counts.same, same.counts.new, same.counts.change, same.counts.problem], [14 + (await api().get('/api/v1/cities').set(bearer(owner)).expect(200)).body.meta.total, 0, 0, 0], JSON.stringify((await rowsOf(same.id)).filter((r) => r.status !== 'same')));
     const changed = await send('more.xlsx', await filled({ Trucks: [{ 'Registration number': 'baa-1002', Colour: 'Red', Year: 2021 }], 'Rate contracts': [{ 'Contract number': 'KS-01', Route: 'Kitwe smelter to Lusaka yard', Product: 'Copper cathode', Price: 1200 }] }));
     assert.deepEqual(changed.counts, { new: 0, change: 2, same: 0, problem: 0 }, JSON.stringify(await rowsOf(changed.id)));
     const rows = await rowsOf(changed.id);
@@ -159,7 +159,7 @@ describe('rows with problems', () => {
     const bad = await rowsOf(u.id, { status: 'problem' });
     const said = (sheetName: string, row: number) => bad.find((r) => r.sheet === sheetName && r.row === row)?.problems.map((p: any) => `${p.cell ?? ''} ${p.column}: ${p.message}`).join(' / ');
     assert.match(said('Places', 5)!, /^C5 Type: "Spaceport" isn't one of: Depot/);
-    assert.match(said('Places', 6)!, /^B6 Name: Required/);
+    assert.match(said('Places', 6)!, /^B6 Name: Empty, but it is needed/);
     assert.match(said('Trucks', 4)!, /Make: No vehicle make called "Scannia"\. Did you mean Scania\?/);
     assert.match(said('Trucks', 5)!, /"about 2015" is not a number/);
     assert.match(said('Trucks', 7)!, /Registration number baa3003 appears twice in the file: row 6 has it too/);
@@ -176,6 +176,35 @@ describe('rows with problems', () => {
     // That file can be corrected and sent as it is.
     const again = await send('fixed.xlsx', toFix);
     assert.deepEqual([again.sheets.map((s: any) => s.kind), again.counts], [['Places', 'Trucks', 'Drivers', 'Routes'], { new: 0, change: 2, same: 0, problem: 5 }], 'the two that were doubled now find the ones that loaded');
+  });
+
+  test('a town the lists lack goes on the Towns sheet, with its province; a short name gets the full one suggested', async () => {
+    const places = [{ Name: 'Mkushi farm block', Type: 'Plant', Town: 'Mkushi Boma' }, { Name: 'Tunduma yard', Type: 'Yard', Town: 'Tunduma Mjini' }];
+    const without = await send('towns.xlsx', await filled({ Places: places, Trucks: [{ 'Registration number': 'BAF 9001', Make: 'Scania', 'Vehicle type': 'Prime mover' }] }));
+    const said = (await rowsOf(without.id, { status: 'problem' })).flatMap((r) => r.problems.map((p: any) => p.message));
+    assert.deepEqual(said, ['No city called "Mkushi Boma". Write its code or its exact name, or add it on the Towns sheet of the workbook', 'No city called "Tunduma Mjini". Write its code or its exact name, or add it on the Towns sheet of the workbook', 'No vehicle type called "Prime mover". Did you mean Prime mover (horse)?']);
+    if (!(await list('countries', { search: 'Tanzania' })).length) await api().post('/api/v1/countries').set(bearer(owner)).send({ code: 'TZ', name: 'Tanzania', iso3: 'TZA', dialCode: '+255', currencyId: (await list('currencies', { search: 'ZMW' }))[0].id }).expect(201);
+    const both = await send('towns.xlsx', await filled({ Towns: [{ Name: 'Mkushi Boma', Province: 'Faraway' }, { Name: 'Tunduma Mjini', Province: 'Faraway', Country: 'Tanzania' }], Places: places }));
+    assert.deepEqual(both.counts, { new: 4, change: 0, same: 0, problem: 0 }, JSON.stringify(await rowsOf(both.id, { status: 'problem' })));
+    const done = await load(both.id);
+    assert.deepEqual([done.done.failed, done.done.added], [0, 6], JSON.stringify(await rowsOf(both.id, { status: 'failed' })));
+    const [here, there] = [(await list('cities', { search: 'Mkushi Boma' }))[0], (await list('cities', { search: 'Tunduma Mjini' }))[0]];
+    assert.notEqual(here.countryId, there.countryId, 'one name, a province in each country');
+    assert.equal((await list('places', { search: 'Tunduma yard' }))[0].cityId, there.id);
+  });
+
+  test('two makes with a model of the same name each get their own, and R460 is not taken for a misspelt R450', async () => {
+    const truck = (plate: string, Make: string, Model: string) => ({ 'Registration number': plate, Make, Model, 'Vehicle type': 'Prime mover (horse)' });
+    const u = await send('models.xlsx', await filled({ Trucks: [truck('BAF 9101', 'Scania', 'Series 8'), truck('BAF 9102', 'Volvo', 'Series 8'), truck('BAF 9103', 'Scania', 'R450'), truck('BAF 9104', 'Scania', 'R460')] }));
+    assert.equal(u.counts.problem, 0, JSON.stringify(await rowsOf(u.id, { status: 'problem' })));
+    const done = await load(u.id);
+    assert.equal(done.done.failed, 0, JSON.stringify(await rowsOf(u.id, { status: 'failed' })));
+    const trucks = await list('vehicles', { search: 'BAF 91' });
+    const models = await list('vehicle-models', { search: 'Series 8' });
+    assert.equal(models.length, 2);
+    for (const plate of ['BAF 9101', 'BAF 9102']) { const t = trucks.find((x) => x.registrationNumber === plate)!; assert.equal(models.find((m) => m.id === t.modelId)?.makeId, t.makeId, plate); }
+    const again = await send('models.xlsx', await filled({ Trucks: [truck('BAF 9105', 'Scania', 'R470')] }));
+    assert.equal(again.counts.problem, 0, 'R470 beside a saved R450');
   });
 
   test('a wrong file, a locked one, an old one or an empty one is refused in plain words', async () => {
