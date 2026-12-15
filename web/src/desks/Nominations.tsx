@@ -203,7 +203,7 @@ function CancelNomination({ n, customer, onClose }: { n: Nomination; customer: s
     <Modal open title={`Cancel ${n.no}?`} onClose={onClose}
       footer={<><Button tone="quiet" onClick={onClose}>Keep it</Button><Button tone="danger" busy={busy} onClick={() => void act(cancel)}>Cancel {wl(data, "nomination")}</Button></>}>
       <div className="form-stack">
-        <p className="muted">{n.trucks.length === 1 ? `Its ${wl(data, "truck")} is` : `Its ${n.trucks.length} ${wl(data, "truck", true)} are`} free for other work.{known ? ` ${customer} already has this ${wl(data, "nomination")}.` : ""}</p>
+        <p className="muted">{n.trucks.length === 1 ? `This frees its ${wl(data, "truck")}` : `This frees its ${n.trucks.length} ${wl(data, "truck", true)}`} for other work.{known ? ` ${customer} already has this ${wl(data, "nomination")}.` : ""}</p>
         <Field label="Reason" hint={known && tell ? `${customer} sees this.` : "Optional"}><input value={reason} autoFocus placeholder="No trucks free that day" onChange={(e) => setReason(e.target.value)} /></Field>
         {known && <SwitchField label={`Tell ${customer}`} hint="A message on their chat that it is cancelled, with the reason." checked={tell} onChange={setTell} />}
       </div>

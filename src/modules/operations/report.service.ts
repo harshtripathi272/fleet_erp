@@ -129,7 +129,7 @@ export async function consignmentReport(query: ReportQuery, ctx: OpsContext, all
   const skip = all ? 0 : (Number(query.page ?? 1) - 1) * limit;
   let km = 0, total = 0;
   let batch: Plain[] = [];
-  for await (const doc of Consignment.find(filter).sort(consignmentsSort(query)).allowDiskUse(true).lean().cursor()) {
+  for await (const doc of Consignment.find(filter).sort(consignmentsSort(query, true)).allowDiskUse(true).lean().cursor()) {
     const c = doc as Plain;
     const unit = unitOf(c);
     const loaded = doneQty(c, 'pickup'), delivered = doneQty(c, 'drop');

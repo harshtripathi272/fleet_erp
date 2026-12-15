@@ -58,6 +58,8 @@ export function Report() {
     return String(v);
   };
   const r = report.data;
+  // Figures line up on the right, whatever the column: the server says which are money, the values say the rest.
+  const figures = new Set((r?.columns ?? []).filter((c) => c.money || r!.rows.some((row) => typeof row[c.key] === "number")).map((c) => c.key));
   return (
     <div className="cn-report">
       <div className="desk-tools">
@@ -85,9 +87,9 @@ export function Report() {
       {report.error ? <Empty title="The report couldn't be made">{(report.error as Error).message}</Empty> : !r ? <p className="muted">Making the report…</p> : (
         <div className="table-frame">
           <table className="table cn-table">
-            <thead><tr>{r.columns.map((c) => <th key={c.key} className={c.money || c.unit ? "num" : ""}>{c.label}</th>)}</tr></thead>
+            <thead><tr>{r.columns.map((c) => <th key={c.key} className={figures.has(c.key) ? "num" : ""}>{c.label}</th>)}</tr></thead>
             <tbody>
-              {r.rows.map((row, i) => <tr key={i}>{r.columns.map((c) => <td key={c.key} className={c.money || c.unit ? "num" : ""}>{cell(c, row[c.key])}</td>)}</tr>)}
+              {r.rows.map((row, i) => <tr key={i}>{r.columns.map((c) => <td key={c.key} className={figures.has(c.key) ? "num" : ""}>{cell(c, row[c.key])}</td>)}</tr>)}
               {!r.rows.length && <tr><td colSpan={r.columns.length} className="muted">Nothing in this period.</td></tr>}
             </tbody>
             <tfoot>

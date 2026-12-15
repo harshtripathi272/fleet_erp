@@ -153,7 +153,8 @@ export async function consignmentsFilter(query: Omit<S.ConsignmentsQuery, 'page'
   }
   return filter;
 }
-export const consignmentsSort = (query: { tripId?: string }) => (query.tripId ? { bookedAt: 1, _id: 1 } : { loadedAt: -1, bookedAt: -1, _id: -1 }) as never;
+/** A trip's in the order they were booked; the list newest first, so one just booked is at the top; the report by loading. */
+export const consignmentsSort = (query: { tripId?: string }, report = false) => (query.tripId ? { bookedAt: 1, _id: 1 } : report ? { loadedAt: -1, bookedAt: -1, _id: -1 } : { bookedAt: -1, _id: -1 }) as never;
 
 /** The consignments list, paged on the server, for the Consignments screen and the trip's tab (design 3.11.6). */
 export async function listConsignments(query: S.ConsignmentsQuery, ctx?: OpsContext) {

@@ -268,3 +268,9 @@
 .stop-working .record-leg { border-top: 0; }
 /* The form's action row stands clear of what is above it. */
 .close-grid + .measure-actions, .close-grid + .over-note { margin-top: 16px; }
+/* On a phone the stage tabs keep their words on one line and scroll; the one cut at the edge shows there are more. */
+@media (max-width: 560px) {
+  .consignments-screen > .segmented button { flex: none; white-space: nowrap; }
+  .drawer-foot:has(.form-todo) { flex-wrap: wrap; }
+  .form-todo { flex: 1 1 100%; }
+}
