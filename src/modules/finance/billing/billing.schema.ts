@@ -39,6 +39,8 @@ export const financeSettingsSchema = z.strictObject({
     rateBasis: z.enum(CONVERT_AT).nullable().optional(),
     viaPivot: z.boolean().nullable().optional(),
     pivotCurrencyId: objectId.nullable().optional(),
+    maxRateAgeDays: integer(0, 366).nullable().optional(),
+    feedHoldPercent: z.number().min(0).max(1000).nullable().optional(),
   }).optional(),
   billing: z.strictObject({
     taxMode: z.enum(TAX_MODES).nullable().optional(),

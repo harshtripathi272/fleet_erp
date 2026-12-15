@@ -8,7 +8,7 @@ import { useApp } from "../store";
 import { Button, ChoiceChips, Field, FieldGroup, Status } from "../ui/kit";
 import { stamp } from "../ui/format";
 
-interface Run { id: string; at: string; outcome: "stored" | "failed" | "off"; stored: number; keptManual: number; missing: string[]; error?: string; trigger: string }
+interface Run { id: string; at: string; outcome: "stored" | "failed" | "off"; stored: number; keptManual: number; missing: string[]; held?: Array<{ code: string }>; error?: string; trigger: string }
 interface Feed { baseCurrencyId: string | null; provider: string; currencyIds: string[]; fetchAt: string; keyConfigured: boolean; providers: { key: string; label: string; needsKey: boolean }[]; runs: Run[] }
 
 /**
@@ -47,7 +47,7 @@ export function RateFeed() {
       <p className="muted">
         {last
           ? last.outcome === "stored"
-            ? <>Last fetched {stamp(last.at)}: {last.stored} stored{last.keptManual ? `, ${last.keptManual} kept as typed in` : ""}{last.missing.length ? `, none for ${last.missing.join(", ")}` : ""}. <Status tone="ok">Working</Status></>
+            ? <>Last fetched {stamp(last.at)}: {last.stored} stored{last.keptManual ? `, ${last.keptManual} kept as typed in` : ""}{last.missing.length ? `, none for ${last.missing.join(", ")}` : ""}{last.held?.length ? `, held for checking: ${last.held.map((h) => h.code).join(", ")} (moved too far from the last rate)` : ""}. {last.held?.length ? <Status tone="wait">Check rates</Status> : <Status tone="ok">Working</Status>}</>
             : last.outcome === "failed"
               ? <>Last attempt {stamp(last.at)} failed: {last.error}. Earlier rates stay in use. <Status tone="bad">Failed</Status></>
               : <>Off: rates are typed in by hand.</>

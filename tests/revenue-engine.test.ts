@@ -321,7 +321,7 @@ describe('revenue engine: unpriced, manual and frozen', () => {
   test('no tariff: unpriced, with the reason', () => {
     const r = price({}, null);
     assert.equal(r.status, 'unpriced');
-    assert.equal(r.problem, 'No tariff covers this consignment; add one under Tariffs or price it by hand.');
+    assert.equal(r.problem, "No rate covers this consignment: add its lane to the customer's rate contract, or price it by hand.");
     assert.deepEqual([r.lines, r.subtotalMinor, r.totalMinor], [[], 0, 0]);
     assert.ok(r.explanation.includes(r.problem!));
   });
