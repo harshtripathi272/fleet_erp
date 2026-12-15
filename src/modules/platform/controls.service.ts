@@ -7,13 +7,8 @@ import { companyModels, connectionFor, syncDatabaseIndexes } from '../../core/te
 import { listAuditLogs } from '../audit/audit.service.js';
 import { supportSession } from '../auth/auth.service.js';
 import { Session } from '../auth/session.model.js';
-import { AREAS } from '../company/areaList.js';
-import { clearAreasCache } from '../company/areas.js';
-import { getCompany, saveCompany } from '../company/company.service.js';
-import { refreshRegional } from '../company/regional.js';
 import { connectionDefinition, connectionRules, kindsStatus, saveConnectionRules, testConnection } from '../connections/connections.service.js';
 import { Connection } from '../connections/connection.model.js';
-import { getSettings, saveSettings } from '../finance/settings.service.js';
 import { knownResources, roleDefinition } from '../roles/roles.service.js';
 import { Role } from '../roles/role.model.js';
 import { fromInstallation } from '../setup/setup.service.js';
@@ -30,27 +25,6 @@ import { loadTenants, tenantById } from './tenants.service.js';
  */
 
 const as = <T>(tenant: Tenant, fn: () => Promise<T>) => runAsPlatform(tenant, fn);
-
-/* Settings */
-
-export const companySettings = (t: Tenant) => as(t, getCompany);
-export const saveCompanySettings = (t: Tenant, input: Plain) => as(t, async () => {
-  const saved = await saveCompany(input);
-  clearAreasCache();
-  await refreshRegional();
-  return saved;
-});
-export const financeSettings = (t: Tenant) => as(t, getSettings);
-export const saveFinanceSettings = (t: Tenant, input: Plain) => as(t, () => saveSettings(input as never));
-
-export const areas = (t: Tenant) => as(t, async () => {
-  const company = await getCompany().catch(() => null) as Plain | null;
-  const chosen = (company?.modules as string[] | undefined) ?? null;
-  return AREAS.map((a) => ({
-    key: a.key, name: a.name, state: a.state, always: 'always' in a && Boolean(a.always),
-    allowed: !t.allowedAreas || t.allowedAreas.includes(a.key), on: Boolean(('always' in a && a.always) || chosen?.includes(a.key)),
-  }));
-});
 
 /* People */
 
