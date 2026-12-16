@@ -21,7 +21,8 @@ interface Readiness { ready: boolean; missing: string[]; checks: Check[]; needsS
 export function useFirstTrip() {
   const { me } = useApp();
   return useQuery({
-    queryKey: ["readiness"], enabled: can(me, "company", "read"), staleTime: 30_000, retry: false,
+    // Asked again each time a desk opens: what was just added under Masters is no longer missing.
+    queryKey: ["readiness"], enabled: can(me, "company", "read"), staleTime: 0, refetchOnMount: "always", retry: false,
     queryFn: () => api<Readiness>("/meta/readiness"),
   });
 }
