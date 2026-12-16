@@ -39,8 +39,8 @@ describe('import from a spreadsheet', () => {
     const res = (await run('vehicles', rows, true).expect(200)).body.data;
     const by = (n: number) => res.results.find((r: { row: number }) => r.row === n);
     assert.equal(by(2).status, 'ready');
-    assert.match(by(3).problems[0].message, /No make "Nosuchmake"/);
-    assert.match(by(4).problems[0].message, /isn't one of: own, hired, leased/);
+    assert.match(by(3).problems[0].message, /No vehicle make called "Nosuchmake"/);
+    assert.match(by(4).problems[0].message, /isn't one of: Own, Hired, Leased/);
     assert.equal(by(5).problems[0].column, 'Registration number');
     assert.match(by(6).problems[0].message, /appears twice/);
     assert.equal(by(7).status, 'exists', 'T001 is in the sample data');
@@ -78,11 +78,14 @@ describe('import from a spreadsheet', () => {
     // Money: "1.25 USD" becomes 125 cents of USD; a bad amount is reported.
     const product = (await api().get('/api/v1/products').query({ limit: 1 }).set(bearer(owner)).expect(200)).body.data[0];
     const priced = (await run('products', [
-      { Code: 'IMP-OIL', Name: 'Imported oil', Group: product.groupId, Unit: product.unitId, 'Shortage price per unit': '1.25 USD' },
+      { Code: 'IMP-OIL', Name: 'Imported oil', Group: product.groupId, Unit: product.unitId, 'Shortage price per unit': '1.25 USD', 'Shortage allowance percent': '0.5' },
       { Code: 'IMP-OIL2', Name: 'Imported oil 2', Group: product.groupId, Unit: product.unitId, 'Shortage price per unit': 'lots' },
+      // The check runs the product's own rules too, so what would be refused on loading is said before.
+      { Code: 'IMP-OIL3', Name: 'Imported oil 3', Group: product.groupId, Unit: product.unitId, 'Shortage price per unit': '1.25 USD' },
     ], true).expect(200)).body.data;
     assert.equal(priced.results[0].status, 'ready', JSON.stringify(priced.results[0]));
     assert.match(priced.results[1].problems[0].message, /not an amount/);
+    assert.match(priced.results[2].problems[0].message, /Set the allowance/);
   });
 
   test('rights: create on that master; masters with their own flow are refused', async () => {

@@ -54,7 +54,7 @@ All work goes into **`develop`**. `main` gets it through a release that Lakshya 
 | **Money** | Fund requests with approval levels, fuel and expenses, driver accounts, settlements across several trips (lines by hand, how it was paid, reversal), each trip's profit (final once settled) |
 | **Billing** (an area a company switches on) | Invoices per trip and customer from each consignment's price |
 | **Drivers** | A driver's app (and WhatsApp): trips, papers by photo, requests, statements |
-| **Set-up** | Masters every company shapes (fields, lists, its own record types), roles, words, stages and desks, areas on and off, brand, regional settings, import from CSV, audit log |
+| **Set-up** | Masters every company shapes (fields, lists, its own record types), roles, words, stages and desks, areas on and off, brand, regional settings, the company's data from one Excel file, audit log |
 
 Coming soon (shown as such in the app): tariffs beyond rate contracts, customer rates for trips without
 consignments, languages, API keys, two-step sign-in, branch access, live GPS, road routing.
@@ -537,6 +537,16 @@ One server and one database, many companies. How it works:
   Developers sign in at `/platform`; the first one comes from `PLATFORM_EMAIL` and `PLATFORM_PASSWORD`.
 - **Upgrades** run at each start (records marked, indexes, roles, data moves, default messages for every company);
   the dashboard's "Run the upgrades on every company" runs them again.
+
+### How a company sends its data
+
+A company puts its customers, places, goods, trucks, trailers, drivers, routes and rate contracts in with one Excel file (Masters → Company data, the set-up, or a company's **Company data** tab on `/platform`). The code is in `src/modules/meta/companyData/`, with the checks in `src/core/masters/importPlan.ts`.
+
+- **The workbook** is made for that company: its own fields, its lists as dropdowns, an example row that is never loaded. It can also be downloaded filled with today's data, corrected and sent back.
+- **Nothing is saved by sending a file.** Every row is checked first, with the same rules as the forms: new, changes a record (and what), unchanged, or a problem in plain words with its cell. Problem rows download with the reason beside each.
+- **A list in the company's own format** (xlsx or CSV) works too: columns are guessed from their names, the person corrects them, and the match is remembered.
+- **Loading** adds good rows and leaves the rest. Sending the same file again adds nothing twice; records already in the app change only when the person says so. Each upload stays in the history and can be taken back, except what is used or was changed since.
+- The person's role, the company's plan limits and the platform's locks apply to a company's own upload.
 
 ### What the platform controls
 

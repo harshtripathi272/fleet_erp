@@ -1,0 +1,64 @@
+/* Company data: the workbook, the files sent, and one file's rows (web/src/companyData). */
+.cd-body { display: grid; gap: 12px; padding: 16px 20px 20px; }
+.cd-body > *, .cd-upload > * { min-width: 0; }
+.cd-body p, .cd-upload p { margin: 0; }
+.cd-actions, .cd-load-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.cd-load-actions { justify-content: flex-end; }
+.cd-download { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; min-width: 0; }
+.cd-more { display: grid; gap: 8px; }
+.cd .link-btn { justify-self: start; }
+.cd-back { display: inline-flex; gap: 4px; align-items: center; }
+.cd-send { display: grid; gap: 8px; }
+.cd-send .file-drop { padding: 20px 16px; }
+.cd-send b, .cd-file { overflow-wrap: anywhere; }
+.cd-bar { width: min(280px, 100%); }
+.cd-history { display: grid; gap: 8px; min-width: 0; }
+.cd-history h3, .cd-match h3 { margin: 0; font-size: 15.5px; font-weight: 620; }
+.cd-history p { margin: 0; }
+.cd-upload { display: grid; gap: 14px; grid-template-columns: minmax(0, 1fr); }
+.cd-upload-head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
+.cd-upload-head > * { min-width: 0; }
+.cd-upload h2 { margin: 0; }
+p.cd-file { font-weight: 620; }
+.cd-upload .drawer-note { margin: 0; overflow-wrap: anywhere; }
+.cd-outcome { max-width: 80ch; line-height: 1.7; }
+.cd-kept { max-height: 220px; margin: 8px 0 0; padding-left: 20px; overflow: auto; }
+.cd-progress { display: grid; gap: 8px; padding: 16px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); }
+.cd-rows { display: grid; gap: 10px; min-width: 0; }
+.cd-rows > * { min-width: 0; }
+.cd-rows .table-frame { max-height: 480px; overflow: auto; }
+.cd-rows thead th { position: sticky; top: 0; z-index: 2; background: var(--surface); }
+.cd-upload .table .num { text-align: right; }
+/* What to fix is a sentence: it wraps at a reading width instead of being cut. */
+.table-frame td.cd-long { min-width: 36ch; max-width: 70ch; white-space: normal; overflow-wrap: anywhere; }
+.cd-table td, .cd-columns td { vertical-align: top; }
+.cd-table td:first-child { max-width: 30ch; }
+.cd-columns td { vertical-align: middle; }
+.cd-columns select { min-width: 220px; }
+.cd-fix, .cd-load { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; justify-content: space-between; padding: 14px 16px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); }
+.cd-fix p { flex: 1 1 320px; max-width: 70ch; min-width: 0; }
+.cd-load > .switch-field { flex: 1 1 320px; min-width: 0; }
+.cd-load > .cd-load-actions { flex: 1 1 auto; }
+.cd-match { display: grid; gap: 14px; min-width: 0; padding: 16px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--surface); }
+.cd-match > * { min-width: 0; }
+.cd-match header { display: grid; gap: 4px; }
+.cd-match .table-frame { max-height: 420px; overflow: auto; }
+.cd-fixed { display: grid; gap: 10px; padding: 12px; border-radius: 10px; background: var(--brass-50); }
+@media (max-width: 560px) {
+  .cd-actions .btn, .cd-load-actions .btn, .cd-download, .cd-download .btn { width: 100%; }
+  .cd-body { padding: 14px; }
+  .cd-upload-head .cd-actions { width: 100%; }
+  .cd .link-btn { text-align: left; }
+  /* One record under another: what to fix, or which column it is, is never off to the side. */
+  .cd-stack thead { display: none; }
+  .cd-stack, .cd-stack tbody { display: block; }
+  .cd-stack tr { display: grid; gap: 4px; padding: 10px 12px; border-bottom: 1px solid var(--line-2); }
+  .cd-stack tr:last-child { border-bottom: 0; }
+  .table-frame .cd-stack td { position: static; display: block; min-width: 0; max-width: none; padding: 0; border: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+  .table-frame .cd-stack td:first-child { font-weight: 620; box-shadow: none; }
+  .cd-upload .cd-stack td.num { text-align: left; }
+  .table-frame .cd-stack td:empty { display: none; }
+  .cd-stack td[data-label]::before { content: attr(data-label) ": "; color: var(--ink-3); font-weight: 400; }
+  .cd-columns select { width: 100%; min-width: 0; }
+  .cd-upload .btn, .cd .link-btn { min-height: 40px; }
+}

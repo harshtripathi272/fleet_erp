@@ -2,6 +2,7 @@
 // the capacity and stop-gate policies; tariff matching. A company with one load and one drop sees what it saw before.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
+import { readFile } from '../src/core/export/readWorkbook.js';
 import { api, bearer, find, loadSample, resetDatabase, signUp, startDatabase, stopDatabase, userWithRole, type Session } from './helpers.js';
 import { matchTariff } from '../src/modules/freight/match.js';
 
@@ -661,7 +662,7 @@ describe('the consignment report (#135 Part 4)', () => {
     assert.equal(book.status, 200);
     assert.match(String(book.headers['content-type']), /spreadsheetml/);
     assert.equal((book.body as Buffer).subarray(0, 2).toString(), 'PK');
-    assert.ok((book.body as Buffer).includes(Buffer.from('Consignment no.')));
+    assert.match(JSON.stringify(readFile(book.body as Buffer, 'report.xlsx').sheets), /Consignment no\./);
     const sheet = await asFile('/consignments/report.csv');
     const text = (sheet.body as Buffer).toString('utf8');
     assert.ok(text.startsWith('﻿"Consignment no.","Loaded on","Delivered on","Hours on the road","Total","Currency"'));

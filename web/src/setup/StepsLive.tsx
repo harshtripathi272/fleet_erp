@@ -303,6 +303,7 @@ export function DataStep() {
             </table>
           </div>
         )}
+        {real && <p className="su-note">Easier for most: one Excel workbook for customers, places, trucks, drivers, routes and contracts together. You get it when the set-up is done, and any time under Masters, Company data. Use this step only for CSV files you already have.</p>}
         <div className="su-pad"><Button onClick={() => add()}><Plus size={15} /> Add a spreadsheet</Button></div>
       </SettingsSection>
     </div>
