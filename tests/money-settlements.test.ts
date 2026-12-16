@@ -130,11 +130,11 @@ describe('settlements', () => {
 
 describe('advances and approvals', () => {
   test('#257: the advance policy sets the most per advance, the cash a driver may already hold, and how it is paid', async () => {
-    // The sample's policy: at most 10,000 an advance, 2,000 held from earlier trips, paid in cash or Airtel Money.
+    // The sample's policy: at most 20,000 an advance, 2,000 held from earlier trips, paid in cash or Airtel Money.
     const trip = await newTrip();
-    const tooMuch = await as(ops).post('/fund-requests', { tripId: trip.id, kind: 'cash', amount: { amountMinor: 10_001_00, currencyId: ids.ZMW } });
+    const tooMuch = await as(ops).post('/fund-requests', { tripId: trip.id, kind: 'cash', amount: { amountMinor: 20_001_00, currencyId: ids.ZMW } });
     assert.equal(tooMuch.status, 422);
-    assert.match(message(tooMuch), /An advance is at most .*10,000.* \(Advance from route budget\)/);
+    assert.match(message(tooMuch), /An advance is at most .*20,000.* \(Advance from route budget\)/);
     const cash = ok(await as(ops).post('/fund-requests', { tripId: trip.id, kind: 'cash', amount: { amountMinor: 1_000_00, currencyId: ids.ZMW } }), 201);
     ok(await as(fin).post(`/fund-requests/${cash.id}/decide`, { approve: true }));
     const byDepot = await as(fin).post(`/fund-requests/${cash.id}/issue`, { paymentMethodId: ids.pmDepot, reference: 'DP-9' });
@@ -158,6 +158,12 @@ describe('advances and approvals', () => {
     const cash = ok(await as(ops).post('/fund-requests', { tripId: trip.id, kind: 'cash', amount: { amountMinor: 1_000_00, currencyId: ids.ZMW } }), 201);
     const decided = ok(await as(admin).post(`/fund-requests/${cash.id}/decide`, { approve: true }));
     assert.equal(decided.status, 'approved');
+
+    // What the company keeps for the Owner (advances from 10,000 here) stays the Owner's.
+    const large = ok(await as(ops).post('/fund-requests', { tripId: trip.id, kind: 'cash', amount: { amountMinor: 12_500_00, currencyId: ids.ZMW }, reason: 'Clearing fees' }), 201);
+    const byAdmin = await as(admin).post(`/fund-requests/${large.id}/decide`, { approve: true });
+    assert.ok(byAdmin.status >= 400 || byAdmin.body.data.status !== 'approved', 'an administrator does not decide for the Owner');
+    assert.equal(ok(await as(owner).post(`/fund-requests/${large.id}/decide`, { approve: true })).status, 'approved');
   });
 
   test('#255: a trip budget approval policy, which nothing would use, is refused with the reason', async () => {
