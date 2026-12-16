@@ -170,7 +170,8 @@ export async function sync(since: Date | undefined, viewer: Viewer, fromInput?: 
     read('nominations', async () => (await Nomination.find({ ...changed, $or: [{ status: { $in: ['draft', 'sent', 'accepted'] } }, { updatedAt: { $gte: from } }] }).lean()).map(present)),
     read('vehicle-states', async () => (await VehicleState.find(changed).lean()).map(present)),
     read('settlements', async () => (await DriverAccount.find(changed).lean()).map(present)),
-    read('messages', async () => (await Message.find({ ...changed, ...threadFilter(viewer) }).sort({ at: 1 }).limit(since ? 2000 : 1000).lean()).map(present)),
+    // The newest messages, oldest first for the threads: past the limit the old ones drop off, never the new (#287).
+    read('messages', async () => (await Message.find({ ...changed, ...threadFilter(viewer) }).sort({ at: -1, _id: -1 }).limit(since ? 2000 : 1000).lean()).reverse().map(present)),
     read('activity', async () => (await Activity.find(changed).sort({ at: -1 }).limit(since ? 2000 : 500).lean()).map(present)),
   ]);
   // Only on the first load: what's left out doesn't change once it's that old.

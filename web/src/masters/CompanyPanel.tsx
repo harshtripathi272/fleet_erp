@@ -17,7 +17,7 @@ import { ComingSoonRows, ComingSoonTag } from "../ui/comingSoon";
  */
 
 const REGIONAL_KEYS = ["timeFormat", "decimalSeparator", "thousandsSeparator", "firstDayOfWeek", "phoneCountryCode", "unitSystem", "numberFormat"];
-const NUMBER_FORMATS = [
+export const NUMBER_FORMATS = [
   { value: "dot-comma", label: "12,500.50", decimal: ".", thousands: "," },
   { value: "comma-dot", label: "12.500,50", decimal: ",", thousands: "." },
   { value: "comma-space", label: "12 500,50", decimal: ",", thousands: " " },
@@ -32,8 +32,8 @@ const regionalForm = (stored: Rec): Record<string, string> => ({
 export const CARGO_KINDS = [{ value: "volume", label: "Liquids corrected to 20 °C" }, { value: "weighed", label: "Weighed goods" }, { value: "counted", label: "Counted goods" }];
 export const OUTCOMES = [{ value: "return", label: "Return it to the consignor" }, { value: "transfer", label: "Move it to another truck" }, { value: "write_off", label: "Write it off" }];
 export const CARRIERS = [{ value: "driver", label: "The driver" }, { value: "company", label: "The company" }, { value: "insurance", label: "An insurance claim" }];
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const DATE_FORMATS = ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"];
+export const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+export const DATE_FORMATS = ["DD/MM/YYYY", "MM/DD/YYYY", "YYYY-MM-DD"];
 export const PERIODS: { value: string; label: string }[] = [{ value: "any", label: "Any time" }, { value: "weekly", label: "Weekly" }, { value: "fortnightly", label: "Fortnightly" }, { value: "monthly", label: "Monthly" }];
 const TIME_ZONES: string[] = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone") ?? ["UTC"];
 

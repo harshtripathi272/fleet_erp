@@ -10,11 +10,13 @@ import { Driver } from '../drivers/models/driver.model.js';
 import { Currency } from '../finance/models/currency.model.js';
 import { Role } from '../roles/role.model.js';
 import { onInbound, openConnection } from '../connections/connections.service.js';
-import type { MessageSender } from '../../core/connections/index.js';
+import type { InboundMessage, MessageSender } from '../../core/connections/index.js';
 import { upload } from '../files/files.service.js';
 import { noteReply } from '../messaging/whatsapp/service.js';
 import { User } from '../users/user.model.js';
-import { redeem, redeemByLabel } from './actionTokens.js';
+import { redeem, redeemByLabel, type Redeemed } from './actionTokens.js';
+import { sendWhatsApp } from './marichiTalks.js';
+import { phoneForms } from '../messaging/whatsapp/state.js';
 import { acknowledgeDocument, decideShortage, markDone, returnDocument, sendDocument } from './cargo.service.js';
 import { recordDelivery, recordLoading } from './consignments.service.js';
 import { decideExpense, recordExpense } from './expenses.service.js';
@@ -69,13 +71,12 @@ onInbound(async (kind, connection, result) => {
     // Any message opens the sender's 24 hours again (#112).
     await noteReply(m.from, m.at);
     const phones = phoneVariants(m.from);
+    // A tapped button is an answer first, whoever else the number belongs to: an approver who is also a driver
+    // still approves (#279). Its own token when the service sends it back, else its text and the message it answers (#276).
+    if (m.kind === 'button' && (await answerButton(m, phones))) continue;
     const driver = await Driver.findOne({ status: 'active', $or: [{ whatsapp: { $in: phones } }, { phone: { $in: phones } }] }).select('_id name').lean();
     if (!driver) {
-      // An approver's quick reply ("Approve", "Reject") runs the command its button was sent with, as that person.
-      const offered = m.kind === 'button' && m.text ? await redeemByLabel(m.text, phones) : null;
-      const ctx = offered ? await staffContext(offered.userId) : null;
-      if (offered && ctx) await executeCommand(offered.command, ctx);
-      else logger.info({ from: m.from }, 'WhatsApp reply from a number that is not a driver');
+      logger.info({ from: m.from }, 'WhatsApp reply from a number that is not a driver');
       continue;
     }
     if (m.media) {
@@ -93,6 +94,30 @@ onInbound(async (kind, connection, result) => {
     await fileDriverMessage(driver, { kind: 'other', text: m.text ?? 'Sent a message on WhatsApp' });
   }
 });
+
+/**
+ * Runs the command of a tapped approval button, as the person it was sent to. False when the tap is not one of
+ * those (a driver's "Send it now"), so it is handled as an ordinary message.
+ */
+async function answerButton(m: InboundMessage, phones: string[]): Promise<boolean> {
+  const offered = m.buttonRef && !/^(b\d|reply-\d)$/.test(m.buttonRef) ? await redeem(m.buttonRef, phones) : null;
+  const found: Redeemed = offered ?? (m.text ? await redeemByLabel(m.text, phones, m.replyTo) : null);
+  if (!found) return false;
+  if ('ambiguous' in found) {
+    // Two requests wait under the same button: deciding either could be the wrong one.
+    await sendWhatsApp({ to: m.from, text: `More than one request is waiting for your "${m.text}", and this reply does not say which. Please decide it in the app, or tap the button on the message itself.` });
+    return true;
+  }
+  const ctx = await staffContext(found.userId);
+  if (!ctx) return false;
+  try {
+    await executeCommand(found.command, ctx);
+  } catch (err) {
+    logger.warn({ err, from: m.from }, 'A WhatsApp button could not be carried out');
+    await sendWhatsApp({ to: m.from, text: `That could not be done: ${(err as Error).message}` });
+  }
+  return true;
+}
 
 /** Fetches a photo from the WhatsApp service and stores it like any upload, for the driver, in the owner's name. */
 async function keepPhoto(connection: Plain, driverId: unknown, media: { ref: string; mime?: string; filename?: string }) {
@@ -123,7 +148,8 @@ async function staffContext(userId: unknown): Promise<OpsContext | null> {
   return { actorId: String(user._id), name: user.name, desk: deskOf(roles.map((r) => r.key)), can: permissionChecker(permissions), roles: roles.map((r) => String(r.key)) };
 }
 
-const phoneVariants = (phone: string) => [phone, phone.replace(/^\+/, ''), `+${phone.replace(/^\+/, '')}`];
+/** Every form the number may be saved in, local ones included, so a driver saved as "0971…" is found from "+260971…" (#363). */
+const phoneVariants = (phone: string) => [...new Set([phone, phone.replace(/^\+/, ''), `+${phone.replace(/^\+/, '')}`, ...phoneForms(phone)])];
 
 const webhookSecret = () => {
   const tenant = currentTenant();
@@ -147,18 +173,18 @@ export async function inbound(secret: string | undefined, body: S.InboundInput) 
   if (!expected) throw new ServiceUnavailableError('The WhatsApp webhook is not configured');
   if (!sameSecret(secret ?? '', expected)) throw new ForbiddenError('Wrong webhook secret');
   const phones = phoneVariants(body.from);
-  const driver = await Driver.findOne({ status: 'active', $or: [{ whatsapp: { $in: phones } }, { phone: { $in: phones } }] }).select('_id name').lean();
-  if (driver) {
-    if (body.buttonToken) throw refuse('Drivers answer with a photo or a message.');
-    const doc = await fileDriverMessage(driver, { kind: body.kind ?? 'other', text: body.text, file: body.media });
-    return { handled: 'driver-document', id: doc.id };
-  }
   if (body.buttonToken) {
-    // Only a button the server sent to this number, unused and unexpired, runs, as the person it was sent to.
+    // A button first, whoever else the number belongs to (#279): only one the server sent to this number, unused and
+    // unexpired, runs, as the person it was sent to.
     const offered = await redeem(body.buttonToken, phones);
     const ctx = offered ? await staffContext(offered.userId) : null;
     if (!offered || !ctx) throw new ForbiddenError('This button is not valid for this number, or was already used');
     return { handled: 'command', result: await executeCommand(offered.command, ctx) };
+  }
+  const driver = await Driver.findOne({ status: 'active', $or: [{ whatsapp: { $in: phones } }, { phone: { $in: phones } }] }).select('_id name').lean();
+  if (driver) {
+    const doc = await fileDriverMessage(driver, { kind: body.kind ?? 'other', text: body.text, file: body.media });
+    return { handled: 'driver-document', id: doc.id };
   }
   logger.warn({ from: body.from }, 'WhatsApp message from an unknown number ignored');
   return { handled: 'ignored' };

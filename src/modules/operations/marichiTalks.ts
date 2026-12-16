@@ -18,11 +18,15 @@ export interface OutboundWhatsApp {
   use?: WaUse;
 }
 
-export interface Delivery { channel: 'whatsapp'; to: string; status: 'logged' | 'sent' | 'failed'; providerRef?: string; error?: string }
+export interface Delivery { channel: 'whatsapp'; to: string; status: 'logged' | 'sent' | 'failed'; providerRef?: string; error?: string; note?: string }
 
 let deliver = async (message: OutboundWhatsApp): Promise<Delivery> => {
-  const sent = await deliverWhatsApp({ to: message.to, title: message.title, text: message.text, buttons: message.buttons, use: message.use });
-  if (sent) return { channel: 'whatsapp', to: message.to, status: sent.status, providerRef: sent.status === 'sent' ? sent.providerRef : undefined, error: sent.status === 'failed' ? sent.error : undefined };
+  const sent = await deliverWhatsApp({ to: message.to, title: message.title, text: message.text, buttons: message.buttons, tokens: message.tokens, use: message.use });
+  if (sent) {
+    return sent.status === 'sent'
+      ? { channel: 'whatsapp', to: message.to, status: 'sent', providerRef: sent.providerRef, ...(sent.note ? { note: sent.note } : {}) }
+      : { channel: 'whatsapp', to: message.to, status: 'failed', error: sent.error };
+  }
   logger.info({ to: message.to, title: message.title, buttons: message.buttons }, 'WhatsApp message logged (no WhatsApp connection)');
   return { channel: 'whatsapp', to: message.to, status: 'logged' };
 };
