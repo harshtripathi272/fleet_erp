@@ -38,21 +38,45 @@ export const PERIODS: { value: string; label: string }[] = [{ value: "any", labe
 const TIME_ZONES: string[] = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone") ?? ["UTC"];
 
 /** Number settings under "operations", with their defaults (today's values for the first client) and when each is used. */
-export const NUMBERS: { key: string; title: string; description: string; unit: string; step: number; fallback: number }[] = [
-  { key: "roadDistanceFactor", title: "Road distance from a straight line", description: "When no route gives the distance, the straight-line distance is multiplied by this.", unit: "×", step: 0.01, fallback: 1.28 },
-  { key: "averageSpeedKmh", title: "Average speed", description: "Used to estimate how long a leg takes and when a truck arrives.", unit: "km/h", step: 1, fallback: 62 },
-  { key: "defaultFuelReservePercent", title: "Fuel reserve", description: "Extra fuel added to a trip's budget when no fuel norm sets a reserve.", unit: "%", step: 0.5, fallback: 6 },
-  { key: "defaultShortageAllowancePercent", title: "Shortage allowance", description: "How much of a load may go missing before it counts as a shortage, when no shortage policy or product sets it.", unit: "%", step: 0.01, fallback: 0.3 },
-  { key: "deliveredOverLoadedPercent", title: "Delivered above loaded", description: "A delivery may show up to this much more than was loaded (both at 20 °C) before it is questioned.", unit: "%", step: 0.1, fallback: 2 },
+export interface NumberSetting { key: string; title: string; description: string; unit: string; step: number; fallback: number; min: number; max: number }
+export const NUMBERS: NumberSetting[] = [
+  { key: "roadDistanceFactor", title: "Road distance from a straight line", description: "When no route gives the distance, the straight-line distance is multiplied by this.", unit: "×", step: 0.01, fallback: 1.28, min: 1, max: 3 },
+  { key: "averageSpeedKmh", title: "Average speed", description: "Used to estimate how long a leg takes and when a truck arrives.", unit: "km/h", step: 1, fallback: 62, min: 10, max: 120 },
+  { key: "defaultFuelReservePercent", title: "Fuel reserve", description: "Extra fuel added to a trip's budget when no fuel norm sets a reserve.", unit: "%", step: 0.5, fallback: 6, min: 0, max: 50 },
+  { key: "defaultShortageAllowancePercent", title: "Shortage allowance", description: "How much of a load may go missing before it counts as a shortage, when no shortage policy or product sets it.", unit: "%", step: 0.01, fallback: 0.3, min: 0, max: 10 },
+  { key: "deliveredOverLoadedPercent", title: "Delivered above loaded", description: "A delivery may show up to this much more than was loaded (both at 20 °C) before it is questioned.", unit: "%", step: 0.1, fallback: 2, min: 0, max: 20 },
 ];
 /** How close a service is before the Maintenance desk shows it as due. */
-export const DUE_SOON = [
-  { key: "dueSoonKm", title: "Due soon, by distance", description: "A service shows as due when the truck is this close to its km, and a reminder goes out.", unit: "km", step: 100, fallback: 1000 },
-  { key: "dueSoonDays", title: "Due soon, by date", description: "The same for a service counted in days.", unit: "days", step: 1, fallback: 14 },
-  { key: "dueSoonHours", title: "Due soon, by engine hours", description: "The same for a service counted in engine hours.", unit: "hours", step: 5, fallback: 50 },
+export const DUE_SOON: NumberSetting[] = [
+  { key: "dueSoonKm", title: "Due soon, by distance", description: "A service shows as due when the truck is this close to its km, and a reminder goes out.", unit: "km", step: 100, fallback: 1000, min: 0, max: 100_000 },
+  { key: "dueSoonDays", title: "Due soon, by date", description: "The same for a service counted in days.", unit: "days", step: 1, fallback: 14, min: 0, max: 365 },
+  { key: "dueSoonHours", title: "Due soon, by engine hours", description: "The same for a service counted in engine hours.", unit: "hours", step: 5, fallback: 50, min: 0, max: 10_000 },
 ];
-const DENSITY = { min: { key: "densityMinKgM3", fallback: 600 }, max: { key: "densityMaxKgM3", fallback: 1000 } };
-const ALL_NUMBERS = [...NUMBERS.map((n) => ({ key: n.key, fallback: n.fallback })), DENSITY.min, DENSITY.max];
+const DENSITY = {
+  min: { key: "densityMinKgM3", title: "Lowest believable density", unit: "kg/m³", fallback: 600, min: 0, max: 2000 },
+  max: { key: "densityMaxKgM3", title: "Highest believable density", unit: "kg/m³", fallback: 1000, min: 0, max: 2000 },
+};
+const MARK = { strength: { title: "Strength", unit: "%", fallback: 8, min: 3, max: 50 }, angle: { title: "Angle", unit: "°", fallback: 35, min: -90, max: 90 } };
+type Range = Pick<NumberSetting, "title" | "unit" | "fallback" | "min" | "max">;
+/** What's wrong with a number box, or undefined. An empty one is never wrong: it uses the usual value (#305). */
+export const numberProblem = (n: Range, value: unknown) => {
+  const text = String(value ?? "").trim();
+  if (!text) return undefined;
+  const typed = Number(text);
+  return Number.isFinite(typed) && typed >= n.min && typed <= n.max ? undefined : `Use a number from ${n.min.toLocaleString()} to ${n.max.toLocaleString()}, or leave it empty for the usual ${n.fallback.toLocaleString()}.`;
+};
+const numberOr = (value: unknown, fallback: number) => (String(value ?? "").trim() ? Number(value) : fallback);
+
+/** A number setting: empty shows and uses the usual value, and one out of range says so beside it. */
+export function NumberRow({ setting: n, value, onChange }: { setting: NumberSetting; value: unknown; onChange: (v: string) => void }) {
+  const problem = numberProblem(n, value);
+  return (
+    <SettingRow title={n.title} description={<>{n.description}{problem && <span className="setting-problem" role="alert">{problem}</span>}</>}>
+      <UnitInput label={n.title} unit={n.unit} step={n.step} value={String(value ?? "")} placeholder={String(n.fallback)} invalid={Boolean(problem)} onChange={onChange} />
+    </SettingRow>
+  );
+}
+const ALL_NUMBERS = [...NUMBERS, DENSITY.min, DENSITY.max];
 
 type Form = Record<string, unknown> & { operations: Record<string, unknown>; maintenance: Record<string, unknown>; modules: string[]; regional: Record<string, string>; brand: Record<string, string>; watermark: Record<string, unknown> };
 const BRAND_KEYS = ["productName", "shortName", "accent", "emailSenderName", "signature", "logoFileId", "logoDarkFileId", "iconFileId", "logoPdfFileId"] as const;
@@ -78,7 +102,8 @@ function formFrom(company: Rec | null): Form {
     modules: company?.modules ?? ["masters", "trips", "finance", "tracking", "driver-app"],
     regional: regionalForm((company?.regional ?? {}) as Rec),
     brand: Object.fromEntries(BRAND_KEYS.map((k) => [k, String(company?.brand?.[k] ?? "")])),
-    watermark: { mode: "off", text: "", opacity: 0.08, angle: 35, tripSheet: true, statement: true, invoice: true, screens: false, ...(company?.watermark ?? {}) },
+    // The strength is kept as a fraction and typed as a percentage, so it can be cleared and typed again.
+    watermark: { mode: "off", text: "", angle: 35, tripSheet: true, statement: true, invoice: true, screens: false, ...(company?.watermark ?? {}), opacity: Math.round(Number(company?.watermark?.opacity ?? 0.08) * 100) },
     operations: {
       tripStartsFromTruck: ops.tripStartsFromTruck ?? true,
       stopBeforeLoading: ops.stopBeforeLoading ?? true,
@@ -129,10 +154,26 @@ export function CompanyPanel() {
 
   if (company.isLoading) return <p className="muted">Loading the company…</p>;
 
+  const has = (key: string) => form.modules.includes(key);
+  const densityProblem = numberProblem(DENSITY.min, form.operations[DENSITY.min.key]) ?? numberProblem(DENSITY.max, form.operations[DENSITY.max.key])
+    ?? (numberOr(form.operations[DENSITY.min.key], DENSITY.min.fallback) >= numberOr(form.operations[DENSITY.max.key], DENSITY.max.fallback) ? "The lowest must be below the highest." : undefined);
+
   const save = async () => {
     const accent = form.brand.accent;
     if (accent && contrastWithWhite(accent) < 4.5) {
       toast(`White text on ${accent} is hard to read (${contrastWithWhite(accent).toFixed(1)}:1). Pick a darker accent colour.`, "error");
+      return;
+    }
+    const density = [DENSITY.min, DENSITY.max].map((n) => numberOr(form.operations[n.key], n.fallback)) as [number, number];
+    const wrong = [
+      ...ALL_NUMBERS.filter((n) => numberProblem(n, form.operations[n.key])).map((n) => n.title),
+      ...(has("maintenance") ? DUE_SOON.filter((n) => numberProblem(n, form.maintenance[n.key])).map((n) => n.title) : []),
+      ...(form.watermark.mode === "off" ? [] : [numberProblem(MARK.strength, form.watermark.opacity) && MARK.strength.title, numberProblem(MARK.angle, form.watermark.angle) && MARK.angle.title].filter(Boolean)),
+      ...(density[0] >= density[1] ? ["Believable density"] : []),
+    ];
+    if (wrong.length) {
+      toast(`Not saved yet. Check ${wrong.join(", ")}: what's wrong is said beside it.`, "error");
+      requestAnimationFrame(() => document.querySelector(".company-form .setting-problem")?.scrollIntoView({ block: "center", behavior: "smooth" }));
       return;
     }
     setBusy(true);
@@ -147,10 +188,10 @@ export function CompanyPanel() {
         regional: Object.fromEntries(REGIONAL_KEYS.map((k) => [k, k === "thousandsSeparator" ? (form.regional.numberFormat ? NUMBER_FORMATS.find((n) => n.value === form.regional.numberFormat)?.thousands ?? null : null) : k === "decimalSeparator" ? (form.regional.numberFormat ? NUMBER_FORMATS.find((n) => n.value === form.regional.numberFormat)?.decimal ?? null : null) : form.regional[k] || null]).filter(([k]) => k !== "numberFormat")),
         phone: textOrNull(form.phone), email: textOrNull(form.email), website: textOrNull(form.website),
         allowSelfRegistration: form.allowSelfRegistration, modules: form.modules,
-        operations: { ...form.operations, ...Object.fromEntries(ALL_NUMBERS.map((n) => [n.key, Number(form.operations[n.key])])) },
-        maintenance: { ...form.maintenance, ...Object.fromEntries(DUE_SOON.map((n) => [n.key, Number(form.maintenance[n.key])])) },
+        operations: { ...form.operations, ...Object.fromEntries(ALL_NUMBERS.map((n) => [n.key, numberOr(form.operations[n.key], n.fallback)])) },
+        maintenance: { ...form.maintenance, ...Object.fromEntries(DUE_SOON.map((n) => [n.key, numberProblem(n, form.maintenance[n.key]) ? n.fallback : numberOr(form.maintenance[n.key], n.fallback)])) },
         brand: Object.fromEntries(BRAND_KEYS.map((k) => [k, textOrNull(form.brand[k])])),
-        watermark: { ...form.watermark, text: textOrNull(form.watermark.text), opacity: Number(form.watermark.opacity), angle: Number(form.watermark.angle) },
+        watermark: { ...form.watermark, text: textOrNull(form.watermark.text), opacity: (numberProblem(MARK.strength, form.watermark.opacity) ? MARK.strength.fallback : numberOr(form.watermark.opacity, MARK.strength.fallback)) / 100, angle: numberProblem(MARK.angle, form.watermark.angle) ? MARK.angle.fallback : numberOr(form.watermark.angle, MARK.angle.fallback) },
       };
       await api("/company", { method: "PUT", body });
       toast("Company saved.");
@@ -166,7 +207,6 @@ export function CompanyPanel() {
     }
   };
 
-  const has = (key: string) => form.modules.includes(key);
   const toggleModule = (key: string, on: boolean) => set("modules", on ? [...new Set([...form.modules, key])] : form.modules.filter((m) => m !== key));
   return (
     <div className="desk">
@@ -239,12 +279,8 @@ export function CompanyPanel() {
           )}
           {form.watermark.mode !== "off" && (
             <>
-              <SettingRow title="Strength" description="How visible it is: 3% is barely there, 15% is clearly seen behind the text.">
-                <UnitInput label="Watermark strength" unit="%" step={1} value={Math.round(Number(form.watermark.opacity) * 100)} onChange={(v) => setMark("opacity", Math.min(0.5, Math.max(0.03, Number(v) / 100)))} />
-              </SettingRow>
-              <SettingRow title="Angle" description="Degrees from level. 35 runs corner to corner on a page.">
-                <UnitInput label="Watermark angle" unit="°" step={5} value={Number(form.watermark.angle)} onChange={(v) => setMark("angle", Math.max(-90, Math.min(90, Number(v))))} />
-              </SettingRow>
+              <NumberRow setting={{ ...MARK.strength, key: "opacity", step: 1, description: "How visible it is: 3% is barely there, 15% is clearly seen behind the text." }} value={form.watermark.opacity} onChange={(v) => setMark("opacity", v)} />
+              <NumberRow setting={{ ...MARK.angle, key: "angle", step: 5, description: "Degrees from level. 35 runs corner to corner on a page." }} value={form.watermark.angle} onChange={(v) => setMark("angle", v)} />
               {([["tripSheet", "Trip sheets"], ["statement", "Driver statements"], ["invoice", "Invoices"], ["screens", "Previews on screen"]] as const).map(([key, title]) => (
                 <SettingRow key={key} title={title}>
                   <Switch label={`Watermark on ${title.toLowerCase()}`} checked={Boolean(form.watermark[key])} onChange={(on) => setMark(key, on)} />
@@ -255,7 +291,7 @@ export function CompanyPanel() {
         </SettingsSection>
 
         <SettingsSection title="Money and time">
-          <SettingRow title="Base currency" description="Budgets, balances and settlements are kept in it. Amounts in other currencies are converted to it." htmlFor="co-currency">
+          <SettingRow title="Base currency" description={<>Budgets, balances and settlements are kept in it. Amounts in other currencies are converted to it.{currencies.data?.length === 0 && <> No currencies have been added yet. <button type="button" className="link-btn" onClick={() => { location.hash = "#set-up/region"; }}>Choose the country and currency in the set-up</button>, which adds them.</>}</>} htmlFor="co-currency">
             <select id="co-currency" className="input" value={String(form.baseCurrencyId)} onChange={(e) => set("baseCurrencyId", e.target.value)}>
               <option value="">—</option>
               {(currencies.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.code} · {c.name}</option>)}
@@ -331,7 +367,9 @@ export function CompanyPanel() {
             <ChoiceChips label="A loaded trip that can't deliver may" options={OUTCOMES} value={form.operations.loadedTripOutcomes as string[]} onChange={(v) => setOp("loadedTripOutcomes", v)} />
           </SettingRow>
           <SettingRow title="Who may carry a write-off" description="A driver's share goes on their account and comes off at settlement. An insurance claim names the insurer.">
-            <ChoiceChips label="Who may carry a write-off" options={CARRIERS} value={form.operations.writeOffCarriers as string[]} onChange={(v) => setOp("writeOffCarriers", v)} />
+            {/* Someone always carries it, and the one chosen first is always one of them (#304). */}
+            <ChoiceChips label="Who may carry a write-off" options={CARRIERS} value={form.operations.writeOffCarriers as string[]}
+              onChange={(v) => { if (!v.length) return; setOp("writeOffCarriers", v); if (!v.includes(String(form.operations.writeOffDefaultCarrier))) setOp("writeOffDefaultCarrier", CARRIERS.find((c) => v.includes(c.value))!.value); }} />
           </SettingRow>
           <SettingRow title="Who carries it unless someone says otherwise" description="Chosen first when someone writes off a load." htmlFor="co-carrier">
             <select id="co-carrier" className="input" value={String(form.operations.writeOffDefaultCarrier)} onChange={(e) => setOp("writeOffDefaultCarrier", e.target.value)}>
@@ -345,15 +383,13 @@ export function CompanyPanel() {
             <Switch label="A write-off needs the owner's approval" checked={Boolean(form.operations.writeOffNeedsOwner)} onChange={(on) => setOp("writeOffNeedsOwner", on)} />
           </SettingRow>
           {NUMBERS.map((n) => (
-            <SettingRow key={n.key} title={n.title} description={n.description}>
-              <UnitInput label={n.title} unit={n.unit} step={n.step} value={String(form.operations[n.key] ?? "")} onChange={(v) => setOp(n.key, v)} />
-            </SettingRow>
+            <NumberRow key={n.key} setting={n} value={form.operations[n.key]} onChange={(v) => setOp(n.key, v)} />
           ))}
-          <SettingRow title="Believable density" description="A loading or delivery reading outside this range is questioned as a likely typing mistake.">
+          <SettingRow title="Believable density" description={<>A loading or delivery reading outside this range is questioned as a likely typing mistake.{densityProblem && <span className="setting-problem" role="alert">{densityProblem}</span>}</>}>
             <span className="range-inputs">
-              <UnitInput label="Lowest believable density" unit="kg/m³" step={1} value={String(form.operations[DENSITY.min.key] ?? "")} onChange={(v) => setOp(DENSITY.min.key, v)} />
+              <UnitInput label="Lowest believable density" unit="kg/m³" step={1} placeholder={String(DENSITY.min.fallback)} invalid={Boolean(densityProblem)} value={String(form.operations[DENSITY.min.key] ?? "")} onChange={(v) => setOp(DENSITY.min.key, v)} />
               <span aria-hidden>to</span>
-              <UnitInput label="Highest believable density" unit="kg/m³" step={1} value={String(form.operations[DENSITY.max.key] ?? "")} onChange={(v) => setOp(DENSITY.max.key, v)} />
+              <UnitInput label="Highest believable density" unit="kg/m³" step={1} placeholder={String(DENSITY.max.fallback)} invalid={Boolean(densityProblem)} value={String(form.operations[DENSITY.max.key] ?? "")} onChange={(v) => setOp(DENSITY.max.key, v)} />
             </span>
           </SettingRow>
           <SettingRow title="How often drivers are settled" description="Any time: Finance settles a driver whenever it chooses. Otherwise settlements follow the period.">
@@ -369,9 +405,7 @@ export function CompanyPanel() {
               <Switch label="A defect the driver reports stops the truck" checked={Boolean(form.maintenance.defectStopsTruck)} onChange={(on) => setUpkeep("defectStopsTruck", on)} />
             </SettingRow>
             {DUE_SOON.map((n) => (
-              <SettingRow key={n.key} title={n.title} description={n.description}>
-                <UnitInput label={n.title} value={Number(form.maintenance[n.key])} unit={n.unit} step={n.step} onChange={(v) => setUpkeep(n.key, v)} />
-              </SettingRow>
+              <NumberRow key={n.key} setting={n} value={form.maintenance[n.key]} onChange={(v) => setUpkeep(n.key, v)} />
             ))}
           </SettingsSection>
         )}

@@ -3,11 +3,11 @@ import { useQuery } from "@tanstack/react-query";
 import { Plus } from "lucide-react";
 import { api } from "../api/client";
 import type { Rec } from "../api/adapter";
-import { CARGO_KINDS, DUE_SOON, NUMBERS, OUTCOMES, PERIODS } from "../masters/CompanyPanel";
+import { CARGO_KINDS, DUE_SOON, NUMBERS, NumberRow, OUTCOMES, PERIODS } from "../masters/CompanyPanel";
 import { DesksEditor, type DeskSetup } from "../masters/DesksEditor";
 import { PermissionMatrix } from "../masters/PermissionMatrix";
-import { Button, ChoiceChips, Drawer, Field, FieldGroup, Segmented, SettingRow, SettingsSection, Switch, UnitInput } from "../ui/kit";
-import { useSetUp, withValue } from "./context";
+import { Button, ChoiceChips, Drawer, Field, FieldGroup, Segmented, SettingRow, SettingsSection, Switch } from "../ui/kit";
+import { LockedNote, RemoveButton, useSetUp, withValue } from "./context";
 
 /* ---------- How you work ---------- */
 
@@ -37,7 +37,7 @@ interface Workspace {
 }
 
 export function WorkStep() {
-  const { file, set, replace } = useSetUp();
+  const { file, set, replace, info } = useSetUp();
   const ws = useQuery({ queryKey: ["workspace"], queryFn: () => api<Workspace>("/meta/workspace") });
   const roles = useQuery({ queryKey: ["workspace-roles"], queryFn: () => api<Rec[]>("/roles", { query: { limit: 100 } }) });
   const words = (file.workspace?.vocabulary ?? {}) as Record<string, { singular?: string; plural?: string }>;
@@ -55,6 +55,7 @@ export function WorkStep() {
     if (!filled.singular && !filled.plural) { replace(withValue(file, `workspace.vocabulary.${term}`, undefined)); return; }
     // The other form follows the one typed until it's changed, so renaming takes one box, not two.
     if (form === "singular" && (!words[term]?.plural || words[term]?.plural === `${words[term]?.singular}s`)) filled.plural = value ? `${value}s` : "";
+    if (!filled.singular && !filled.plural) { replace(withValue(file, `workspace.vocabulary.${term}`, undefined)); return; }
     replace(withValue(file, `workspace.vocabulary.${term}`, { singular: filled.singular || defaults.singular, plural: filled.plural || defaults.plural }));
   };
   const setStage = (key: string, change: { name?: string; off?: boolean }) => {
@@ -63,10 +64,13 @@ export function WorkStep() {
     if (!next.off) delete next.off;
     replace(withValue(file, `workspace.stages.${key}`, Object.keys(next).length ? next : undefined));
   };
+  if (ws.error) return <div className="su-note bad">Couldn't load this step. {(ws.error as Error).message} <button type="button" className="link-btn" onClick={() => void ws.refetch()}>Try again</button></div>;
   if (ws.isLoading || !ws.data) return <p className="muted">Loading…</p>;
+  const locked = info.locked.includes("workspace");
 
   return (
     <div className="su-stack">
+      {locked ? <LockedNote what="Its words, trip stages and desks are" /> : <>
       <SettingsSection title="The company's words" description="What screens, documents and messages call things. A company that says job for trip, or float for cash advance, types it here. Leave a row empty to keep the usual word.">
         <div className="cust-table-wrap su-table">
           <table className="cust-table">
@@ -103,6 +107,8 @@ export function WorkStep() {
         </div>
       </SettingsSection>
 
+      </>}
+
       <SettingsSection title="Trips" description="Rules the desks follow. Masters such as fuel norms and routes take precedence where they set a value.">
         <SettingRow title="Start a trip from the truck" description="Picking a truck fills in its trailer and usual driver. Off: each is chosen on its own.">
           <Switch label="Start a trip from the truck" checked={ops.tripStartsFromTruck ?? true} onChange={(v) => set("operations.tripStartsFromTruck", v)} />
@@ -120,9 +126,7 @@ export function WorkStep() {
           <Switch label="A write-off needs the owner's approval" checked={ops.writeOffNeedsOwner ?? true} onChange={(v) => set("operations.writeOffNeedsOwner", v)} />
         </SettingRow>
         {NUMBERS.map((n) => (
-          <SettingRow key={n.key} title={n.title} description={n.description}>
-            <UnitInput label={n.title} unit={n.unit} step={n.step} value={(ops[n.key] as number | undefined) ?? n.fallback} onChange={(v) => set(`operations.${n.key}`, v === "" ? undefined : Number(v))} />
-          </SettingRow>
+          <NumberRow key={n.key} setting={n} value={ops[n.key]} onChange={(v) => set(`operations.${n.key}`, v === "" ? undefined : Number(v))} />
         ))}
       </SettingsSection>
 
@@ -140,14 +144,12 @@ export function WorkStep() {
             <Switch label="A work order stops the truck" checked={maintenance.workOrderStopsTruck ?? true} onChange={(v) => set("maintenance.workOrderStopsTruck", v)} />
           </SettingRow>
           {DUE_SOON.map((n) => (
-            <SettingRow key={n.key} title={n.title} description={n.description}>
-              <UnitInput label={n.title} unit={n.unit} step={n.step} value={(maintenance[n.key] as number | undefined) ?? n.fallback} onChange={(v) => set(`maintenance.${n.key}`, v === "" ? undefined : Number(v))} />
-            </SettingRow>
+            <NumberRow key={n.key} setting={n} value={maintenance[n.key]} onChange={(v) => set(`maintenance.${n.key}`, v === "" ? undefined : Number(v))} />
           ))}
         </SettingsSection>
       )}
 
-      <DesksEditor
+      {!locked && <DesksEditor
         desks={(file.workspace?.desks as DeskSetup[] | undefined) ?? ws.data.defaultDesks}
         onChange={(desks) => replace(withValue(file, "workspace.desks", desks))}
         views={ws.data.views.map((v) => (v.area && Array.isArray(file.areas) ? { ...v, on: (file.areas as string[]).includes(v.area) } : v))}
@@ -156,7 +158,7 @@ export function WorkStep() {
         savedKeys={ws.data.defaultDesks.map((d) => d.key)}
         viewName={(key) => (key === "trips" ? words.trip?.plural || ws.data!.terms.trip?.plural || "Trips" : key === "nominations" ? words.nomination?.plural || ws.data!.terms.nomination?.plural || "Nominations" : ws.data!.views.find((v) => v.key === key)?.name ?? key)}
         roleOptions={[...(roles.data ?? []).map((r) => ({ value: String(r.key), label: String(r.name ?? r.key) })), ...((file.roles ?? []) as Rec[]).map((r) => ({ value: String(r.key), label: String(r.name) }))]}
-      />
+      />}
     </div>
   );
 }
@@ -164,9 +166,17 @@ export function WorkStep() {
 /* ---------- People and roles ---------- */
 
 const emailLike = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
+/** A key for a name, also one written in another script: that gets the next free number instead. */
+const roleKeyOf = (name: string, taken: string[]) => {
+  const key = name.trim().toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  if (/^[a-z][a-z0-9-]{1,39}$/.test(key) || !name.trim()) return key;
+  let n = 1;
+  while (taken.includes(`role-${n}`)) n += 1;
+  return `role-${n}`;
+};
 
 export function PeopleStep() {
-  const { file, set, replace, err, me } = useSetUp();
+  const { file, set, replace, err, me, info } = useSetUp();
   const roles = useQuery({ queryKey: ["roles", "all"], queryFn: () => api<Rec[]>("/roles", { query: { limit: 100 } }) });
   const masters = useQuery({ queryKey: ["meta-masters"], queryFn: () => api<Rec[]>("/meta/masters"), staleTime: 60_000 });
   const staff = (file.staff ?? []) as Rec[];
@@ -178,32 +188,63 @@ export function PeopleStep() {
     ...(roles.data ?? []).filter((r) => r.key !== "owner" && r.status === "active" && !custom.some((c) => c.key === r.key)).map((r) => ({ value: String(r.key), label: String(r.name) })),
     ...custom.map((r) => ({ value: String(r.key), label: String(r.name) })),
   ], [roles.data, custom]);
+  const rolesLocked = info.locked.includes("roles");
+  // What happens once they're set up depends on whether anything can send e-mail by then.
+  const emailChosen = ((file.connections ?? []) as Rec[]).some((c) => c.kind === "email" && c.enabled);
+  const invited = info.emails || emailChosen ? "Each gets an e-mail to choose a password." : "With no e-mail service yet, each gets a first password at the end, for you to pass on.";
+  const loadedTripRoles = (file.operations?.loadedTripRoles ?? []) as string[];
+  const desks = (file.workspace?.desks ?? []) as { name: string; kind?: string; roleKeys?: string[] }[];
+  /** Takes a role away from everyone and every desk that has it, so nothing is left pointing at a role that isn't there (#329). */
+  const dropRole = (key: string) => {
+    const without = (list: string[]) => list.filter((r) => r !== key);
+    replace({
+      ...file,
+      roles: custom.filter((r) => r.key !== key),
+      staff: staff.map((p) => ({ ...p, roles: without((p.roles ?? []) as string[]) })),
+      ...(desks.some((d) => d.roleKeys?.includes(key)) ? { workspace: { ...file.workspace, desks: desks.map((d) => (d.roleKeys ? { ...d, roleKeys: without(d.roleKeys) } : d)) } } : {}),
+      ...(loadedTripRoles.includes(key) ? { operations: { ...file.operations, loadedTripRoles: without(loadedTripRoles) } } : {}),
+    });
+  };
+  const roleLoss = (r: Rec) => {
+    const people = staff.filter((p) => ((p.roles ?? []) as string[]).includes(String(r.key))).length;
+    const on = desks.filter((d) => d.roleKeys?.includes(String(r.key))).map((d) => d.name);
+    const there = ((info.file.roles ?? []) as Rec[]).some((x) => x.key === r.key);
+    return [
+      people ? `${people === 1 ? "1 person here has" : `${people} people here have`} this role and will lose it.` : "Nobody here has this role.",
+      on.length ? `${on.join(" and ")} ${on.length === 1 ? "opens" : "open"} for it.` : "",
+      there ? "The company already has it, so it stays under Masters, Roles until it's removed there." : "",
+    ].filter(Boolean).join(" ");
+  };
   const setPerson = (i: number, change: Rec) => set("staff", staff.map((p, j) => (j === i ? { ...p, ...change } : p)));
 
   return (
     <div className="su-stack">
-      <SettingsSection title="The owner" description="Full access to everything. On a new copy they get an e-mail to choose a password. You can add others, or be the owner yourself.">
+      <SettingsSection title="The owner" description={file.owner?.email === me.email ? "Full access to everything. More owners can be added later under Masters, Users." : "Full access to everything. If they have no sign-in yet, they get an e-mail to choose a password."}>
         <div className="su-pad grid-2">
           <Field label="Name"><input className="input" value={String(file.owner?.name ?? "")} onChange={(e) => set("owner.name", e.target.value)} /></Field>
           <Field label="E-mail *" hint={err("owner.email") ?? (file.owner?.email === me.email ? "That's you, signed in now." : undefined)}><input className="input" type="email" value={String(file.owner?.email ?? "")} onChange={(e) => set("owner.email", e.target.value.trim().toLowerCase())} /></Field>
         </div>
       </SettingsSection>
 
-      <SettingsSection title="Staff" description={err("staff") ?? "Everyone else who works at a desk. Each gets an e-mail to choose a password, once. Drivers are added under Data, as records, not here."}>
+      <SettingsSection title="Staff" description={<>{`Everyone else who works at a desk. ${invited} Drivers aren't added here: they're records of their own, added once the set-up is done.`}{err("staff", true) && <span className="su-bad-text">{err("staff", true)}</span>}</>}>
         {staff.length > 0 && (
           <div className="cust-table-wrap su-table">
             <table className="cust-table su-people">
               <thead><tr><th>Name</th><th>E-mail</th><th>Phone</th><th>Roles</th><th aria-label="Remove" /></tr></thead>
               <tbody>
                 {staff.map((p, i) => {
-                  const bad = err(`staff.${i}.email`) || (p.email && !emailLike.test(String(p.email)));
+                  const email = String(p.email ?? "");
+                  const twice = email && (email === file.owner?.email ? "That's the owner, above." : staff.findIndex((x) => x.email === email) < i ? "Already in this list." : "");
+                  const badEmail = err(`staff.${i}.email`) ?? (twice || (email && !emailLike.test(email) && "Not a full e-mail address yet."));
+                  const badPhone = err(`staff.${i}.phone`);
+                  const noRole = !((p.roles ?? []) as string[]).length;
                   return (
                     <tr key={i}>
                       <td><input className="input" aria-label={`Name of person ${i + 1}`} value={String(p.name ?? "")} onChange={(e) => setPerson(i, { name: e.target.value })} /></td>
-                      <td><input className={`input ${bad ? "su-bad" : ""}`} aria-label={`E-mail of person ${i + 1}`} type="email" value={String(p.email ?? "")} onChange={(e) => setPerson(i, { email: e.target.value.trim().toLowerCase() })} /></td>
-                      <td><input className="input" aria-label={`Phone of person ${i + 1}`} value={String(p.phone ?? "")} placeholder="+260…" onChange={(e) => setPerson(i, { phone: e.target.value.replace(/[\s()-]/g, "") || undefined })} /></td>
-                      <td><ChoiceChips label={`Roles of person ${i + 1}`} options={options} value={(p.roles ?? []) as string[]} onChange={(next) => setPerson(i, { roles: next })} /></td>
-                      <td><Button size="sm" tone="quiet" onClick={() => set("staff", staff.filter((_, j) => j !== i))}>Remove</Button></td>
+                      <td><input className={`input ${badEmail ? "su-bad" : ""}`} aria-label={`E-mail of person ${i + 1}`} aria-invalid={Boolean(badEmail)} type="email" value={email} onChange={(e) => setPerson(i, { email: e.target.value.trim().toLowerCase() })} />{badEmail && <span className="su-bad-text">{badEmail}</span>}</td>
+                      <td><input className={`input ${badPhone ? "su-bad" : ""}`} aria-label={`Phone of person ${i + 1}`} aria-invalid={Boolean(badPhone)} value={String(p.phone ?? "")} placeholder={`${String(file.regional?.style?.phoneCountryCode ?? "+260")}…`} onChange={(e) => setPerson(i, { phone: e.target.value.replace(/[\s()-]/g, "") || undefined })} />{badPhone && <span className="su-bad-text">{badPhone}</span>}</td>
+                      <td><ChoiceChips label={`Roles of person ${i + 1}`} options={options} value={(p.roles ?? []) as string[]} onChange={(next) => setPerson(i, { roles: next })} />{noRole && <span className="muted small">With no role, they can sign in but not see or do anything.</span>}</td>
+                      <td><Button size="sm" tone="quiet" aria-label={`Remove ${String(p.name || p.email || `person ${i + 1}`)}`} onClick={() => set("staff", staff.filter((_, j) => j !== i))}>Remove</Button></td>
                     </tr>
                   );
                 })}
@@ -218,18 +259,19 @@ export function PeopleStep() {
       </SettingsSection>
 
       <SettingsSection title="Roles" description="Owner, Administrator, Operations, Finance and Viewer come with every copy. Add one when someone's job doesn't fit them, like a workshop manager.">
+        {rolesLocked && <p className="su-note">The company's own roles are set by whoever runs the app for it, so none can be added here. Ask them for a change.</p>}
         {(roles.data ?? []).filter((r) => r.isSystem).map((r) => (
           <SettingRow key={String(r.key)} title={String(r.name)} description={String(r.description ?? "")}><span className="setting-fixed">Built in</span></SettingRow>
         ))}
         {custom.map((r, i) => (
-          <SettingRow key={String(r.key)} title={String(r.name)} description={err(`roles.${i}`) ?? `${(r.permissions ?? []).length} areas${r.description ? ` · ${String(r.description)}` : ""}`}>
-            <span className="su-actions">
+          <SettingRow key={String(r.key)} title={String(r.name)} description={err(`roles.${i}`) ?? `Can use ${(r.permissions ?? []).length} ${(r.permissions ?? []).length === 1 ? "kind" : "kinds"} of record${r.description ? ` · ${String(r.description)}` : ""}`}>
+            {!rolesLocked && <span className="su-actions">
               <Button size="sm" onClick={() => setEditingRole(i)}>Change</Button>
-              <Button size="sm" tone="quiet" onClick={() => set("roles", custom.filter((_, j) => j !== i))}>Remove</Button>
-            </span>
+              <RemoveButton what={String(r.name)} detail={roleLoss(r)} onRemove={() => dropRole(String(r.key))} />
+            </span>}
           </SettingRow>
         ))}
-        <div className="su-pad"><Button onClick={() => setEditingRole("new")}><Plus size={15} /> Add a role</Button></div>
+        {!rolesLocked && <div className="su-pad"><Button onClick={() => setEditingRole("new")}><Plus size={15} /> Add a role</Button></div>}
       </SettingsSection>
 
       <SettingsSection title="Signing up">
@@ -249,6 +291,7 @@ export function PeopleStep() {
 
 function PasteList({ options, existing, onClose, onAdd }: { options: { value: string; label: string }[]; existing: string[]; onClose: () => void; onAdd: (people: Rec[]) => void }) {
   const [text, setText] = useState("");
+  const seen = new Set<string>();
   const parsed = useMemo(() => text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((line) => {
     const parts = line.split(/\t|,|;/).map((p) => p.trim());
     const email = parts.find((p) => emailLike.test(p))?.toLowerCase();
@@ -257,7 +300,13 @@ function PasteList({ options, existing, onClose, onAdd }: { options: { value: st
     const name = others.find((p) => p.toLowerCase() !== role?.label.toLowerCase() && p.toLowerCase() !== role?.value);
     return { line, email, name, role };
   }), [text, options]);
-  const usable = parsed.filter((p) => p.email && !existing.includes(p.email));
+  // Someone on two lines is added once, from the first (#330).
+  const rows = parsed.map((p) => {
+    const problem = !p.email ? `No e-mail in "${p.line}"` : existing.includes(p.email) ? "Already listed" : seen.has(p.email) ? "Twice in this list" : "";
+    if (p.email) seen.add(p.email);
+    return { ...p, problem };
+  });
+  const usable = rows.filter((p) => !p.problem);
   return (
     <Drawer open title="Paste a list of people" onClose={onClose} width={620}
       footer={<><Button tone="quiet" onClick={onClose}>Cancel</Button><Button tone="primary" disabled={!usable.length} onClick={() => onAdd(usable.map((p) => ({ name: p.name ?? "", email: p.email!, roles: p.role ? [p.role.value] : [] })))}>Add {usable.length || ""} {usable.length === 1 ? "person" : "people"}</Button></>}>
@@ -269,10 +318,10 @@ function PasteList({ options, existing, onClose, onAdd }: { options: { value: st
           <div className="cust-table-wrap">
             <table className="cust-table">
               <thead><tr><th>Name</th><th>E-mail</th><th>Role</th></tr></thead>
-              <tbody>{parsed.map((p, i) => (
+              <tbody>{rows.map((p, i) => (
                 <tr key={i}>
                   <td>{p.name ?? "—"}</td>
-                  <td>{p.email ? (existing.includes(p.email) ? <>{p.email} <span className="muted">· already listed</span></> : p.email) : <span className="su-bad-text">No e-mail in "{p.line}"</span>}</td>
+                  <td>{p.email ?? <span className="su-bad-text">{p.problem}</span>}{p.email && p.problem && <span className="muted"> · {p.problem.toLowerCase()}, left out</span>}</td>
                   <td>{p.role?.label ?? <span className="muted">Choose after</span>}</td>
                 </tr>
               ))}</tbody>
@@ -288,11 +337,12 @@ function RoleDrawer({ role, defs, taken, onClose, onSave }: { role?: Rec; defs: 
   const [name, setName] = useState(String(role?.name ?? ""));
   const [description, setDescription] = useState(String(role?.description ?? ""));
   const [permissions, setPermissions] = useState<{ resource: string; actions: string[] }[]>((role?.permissions ?? []) as { resource: string; actions: string[] }[]);
-  const key = role ? String(role.key) : name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  const key = role ? String(role.key) : roleKeyOf(name, taken);
   const clash = !role && taken.includes(key);
+  const missing = !name.trim() ? "Give the role a name." : clash ? "A role with this name already exists." : !permissions.length ? "Choose what they can do." : "";
   return (
     <Drawer open title={role ? `Change ${String(role.name)}` : "Add a role"} onClose={onClose} width={860}
-      footer={<><Button tone="quiet" onClick={onClose}>Cancel</Button><Button tone="primary" disabled={!/^[a-z][a-z0-9_-]{1,39}$/.test(key) || clash} onClick={() => onSave({ key, name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}), permissions })}>{role ? "Save role" : "Add role"}</Button></>}>
+      footer={<><span className="su-drawer-problem">{missing}</span><Button tone="quiet" onClick={onClose}>Cancel</Button><Button tone="primary" disabled={Boolean(missing)} onClick={() => onSave({ key, name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}), permissions })}>{role ? "Save role" : "Add role"}</Button></>}>
       <div className="su-stack">
         <div className="grid-2">
           <Field label="Name *" hint={clash ? "A role with this name already exists." : undefined}><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Workshop manager" /></Field>

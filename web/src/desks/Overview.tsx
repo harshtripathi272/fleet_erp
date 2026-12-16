@@ -14,18 +14,20 @@ import { ago, L, inBase } from "../ui/format";
 import { wl } from "../domain/words";
 import { Card } from "./stages";
 import { Approval } from "./Finance";
-import { FirstTripSteps } from "./firstTrip";
+import { FirstTripSteps, useFirstTrip } from "./firstTrip";
 
 /** Until the company has been through the set-up, a line says so to whoever can do it. */
 function SetUpPrompt() {
   const { me } = useApp();
-  const allowed = can(me, "company", "update");
+  // Only an owner can finish the set-up, so only an owner is asked to.
+  const allowed = can(me, "company", "update") && me.roles.includes("owner");
+  const ready = useFirstTrip();
   const status = useQuery({ queryKey: ["setup-status"], enabled: allowed, staleTime: 60_000, retry: false, queryFn: () => api<{ finished: boolean; started: boolean }>("/setup-kit/status") });
   if (!allowed || !status.data || status.data.finished) return null;
   return (
     <div className="set-up-prompt">
-      <span>{status.data.started ? "The company's set-up isn't finished." : "This company hasn't been set up yet: its name, brand, people and services."}</span>
-      <Button onClick={() => { location.hash = "#set-up"; }}>{status.data.started ? "Carry on setting up" : "Set up a company"}</Button>
+      <span>{status.data.started ? "The company's set-up isn't finished. Your answers are saved." : "This company hasn't been set up yet: its country and currency, name, brand, people and services."}{ready.data?.needsSetUp && " Trips and money need a currency, which it adds."}</span>
+      <Button tone="primary" onClick={() => { location.hash = "#set-up"; }}>{status.data.started ? "Carry on setting up" : "Set up the company"}</Button>
     </div>
   );
 }
@@ -57,7 +59,7 @@ export function Overview() {
   return (
     <div className="desk overview">
       <SetUpPrompt />
-      <FirstTripSteps />
+      <FirstTripSteps setUpAbove />
       <div className="kpis">
         <div className="kpi">
           <span>On the road</span>

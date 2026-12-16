@@ -14,6 +14,7 @@ import { Connection } from '../connections/connection.model.js';
 import { connectionRules, using } from '../connections/connections.service.js';
 import { RecordLayout } from '../../core/masters/layout.js';
 import { contextFor, providerFor, type Provider } from '../../core/connections/index.js';
+import { companyPrefix } from '../../core/connections/registry.js';
 import { CustomMaster, FieldDefinition, List } from '../configuration/models/configuration.model.js';
 import { Driver } from '../drivers/models/driver.model.js';
 import { StoredFile } from '../files/file.model.js';
@@ -146,6 +147,8 @@ export async function kitOptions() {
     /** What the platform keeps for itself: shown as set, never asked. */
     locked: LOCK_KEYS.filter((k) => lockedForCompany(k)),
     allowedAreas: currentTenant().allowedAreas ?? null,
+    /** What this company's own key names start with, after CONNECTION_: the server reads no others for it. */
+    secretPrefix: companyPrefix(),
     /** Whether this copy may be cleared from the screen: never a real company's, once it is live. */
     canClear: await mayClear(),
   };

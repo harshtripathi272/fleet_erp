@@ -239,7 +239,7 @@ export function SignIn({ company, onSignedIn }: { company?: string; onSignedIn: 
         <form className="signin" onSubmit={submit}>
           {mode !== "reset" && (
             <Field label="Company code" hint="Your company's short code, from whoever set up your account. Leave it empty for this server's first company.">
-              <input value={code} onChange={(e) => setCode(e.target.value.toLowerCase())} autoComplete="organization" autoCapitalize="none" spellCheck={false} pattern="[a-z0-9][a-z0-9-]{1,29}" />
+              <input value={code} onChange={(e) => setCode(e.target.value.toLowerCase())} autoComplete="organization" autoCapitalize="none" spellCheck={false} pattern="[a-z0-9][a-z0-9\-]{1,29}" />
             </Field>
           )}
           {mode === "up" && (

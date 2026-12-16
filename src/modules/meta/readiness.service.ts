@@ -49,7 +49,7 @@ export async function readiness() {
     key: 'company', label: 'Company details', why: 'Name, base currency and time zone: money and dates depend on them.', master: undefined, required: true,
     count: companyDone ? 1 : 0, min: 1, done: companyDone, ...(needsSetUp ? { setUp: true } : {}),
   });
-  for (const c of CHECKS) { const n = await count(c); checks.push({ key: c.key, label: c.label, why: c.why, master: c.master, required: c.required, count: n, min: c.min, done: n >= c.min, ...(c.usual ? { usual: true, ...(needsSetUp && n < c.min ? { setUp: true } : {}) } : {}) }); }
+  for (const c of CHECKS) { const n = await count(c); checks.push({ key: c.key, label: c.label, why: c.why, master: c.master, required: c.required, count: n, min: c.min, done: n >= c.min, ...(c.usual ? { usual: true } : {}), ...((c.usual || c.key === 'countries') && needsSetUp && n < c.min ? { setUp: true } : {}) }); }
   const missing = checks.filter((c) => c.required && !c.done);
   return { ready: missing.length === 0, missing: missing.map((c) => c.label), checks, usualListsMissing: checks.some((c) => c.usual && !c.done), needsSetUp };
 }

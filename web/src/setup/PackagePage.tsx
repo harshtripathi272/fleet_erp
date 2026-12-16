@@ -5,7 +5,7 @@ import { api, authorizedFetch } from "../api/client";
 import type { Rec } from "../api/adapter";
 import type { Me } from "../api/session";
 import { Button, Empty, Segmented, SettingRow, SettingsSection, Switch } from "../ui/kit";
-import { SetUpProvider, saveBlob, withValue, type Attachment, type Finish, type KitInfo, type Problem, type SetUpContext } from "./context";
+import { SetUpProvider, saveBlob, useCheck, withValue, type Attachment, type Finish, type KitInfo, type SetUpContext } from "./context";
 import { DeployGuide } from "./StepGuide";
 import { WhereStep } from "./StepsLive";
 import "./setup.css";
@@ -23,7 +23,8 @@ const bytes = (n: number) => (n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `
 export default function PackagePage({ me, onLeave }: { me: Me; onLeave: () => void }) {
   const info = useQuery({ queryKey: ["setup-kit", "fresh"], queryFn: () => api<KitInfo & { capture: { masters: number; everything: number; files: number; fileBytes: number } }>("/setup-kit"), staleTime: 0, gcTime: 0 });
   const [file, setFile] = useState<Rec | null>(null);
-  const [problems, setProblems] = useState<Problem[]>([]);
+  const attachments = info.data?.attachments;
+  const { problems, check } = useCheck(file, "package", attachments, { attachments: attachments ?? [] });
   const [records, setRecords] = useState<"none" | "masters" | "everything">("masters");
   const [withFiles, setWithFiles] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -38,18 +39,16 @@ export default function PackagePage({ me, onLeave }: { me: Me; onLeave: () => vo
   useEffect(() => {
     if (!file) return;
     try { localStorage.setItem(SAVED, JSON.stringify(file.deploy)); } catch { /* only a convenience */ }
-    const t = setTimeout(() => { api<{ problems: Problem[] }>("/setup-kit/check", { method: "POST", body: { file, attachments: info.data?.attachments ?? [], finish: "package" } }).then((r) => setProblems(r.problems)).catch(() => undefined); }, 400);
-    return () => clearTimeout(t);
-  }, [file, info.data]);
+  }, [file]);
 
   const ctx: SetUpContext | null = useMemo(() => (file && info.data ? {
-    file, info: info.data, me, attachments: info.data.attachments as Attachment[], putFile: async () => undefined, removeFile: () => undefined,
-    err: (path) => problems.filter((p) => p.path === path || p.path.startsWith(`${path}.`)).map((p) => p.message).join(" ") || undefined,
+    file, info: info.data, me, attachments: info.data.attachments as Attachment[], putFile: async () => false, fileErrors: {}, removeFile: () => undefined, check,
+    err: (path, exact) => problems.filter((p) => p.path === path || (!exact && p.path.startsWith(`${path}.`))).map((p) => p.message).join(" ") || undefined,
     problems, finish: "package" as Finish, setFinish: () => undefined, go: () => undefined,
-    set: (path, value) => setFile((f) => withValue(f!, path, value)), replace: setFile as (r: Rec) => void,
-  } : null), [file, info.data, me, problems]);
+    set: (path, value) => setFile((f) => withValue(f!, path, value)), replace: setFile as (r: Rec) => void, startFrom: setFile as (r: Rec) => void,
+  } : null), [file, info.data, me, problems, check]);
 
-  if (info.error) return <div className="su-wait"><Empty title="Could not read this copy">{(info.error as Error).message}</Empty><Button onClick={onLeave}>Back to the app</Button></div>;
+  if (info.error) return <div className="su-wait"><Empty title="Could not read this copy">{(info.error as Error).message}</Empty><span className="su-actions"><Button onClick={onLeave}>Back to the app</Button><Button tone="primary" busy={info.isFetching} onClick={() => void info.refetch()}>Try again</Button></span></div>;
   if (!ctx || !file || !info.data) return <div className="su-wait"><span className="spinner" aria-hidden /> Reading this company…</div>;
   if (!info.data.packages) return <div className="su-wait"><Empty title="This copy doesn't make packages">It's a real company's own copy. Its server setting SETUP_PACKAGES turns packages off.</Empty><Button onClick={onLeave}>Back to the app</Button></div>;
 
@@ -112,6 +111,7 @@ export default function PackagePage({ me, onLeave }: { me: Me; onLeave: () => vo
             <DeployGuide />
 
             {error && <p className="su-note bad" role="alert">{error}</p>}
+            {check.state === "failed" && <div className="su-note bad" role="alert">Couldn't check the package, so it can't be downloaded yet. <button type="button" className="link-btn" onClick={check.retry}>Try again</button></div>}
             {blockers.length > 0 && (
               <div className="su-note bad">
                 To fix first:
@@ -122,10 +122,10 @@ export default function PackagePage({ me, onLeave }: { me: Me; onLeave: () => vo
         </main>
         <footer className="su-foot">
           <div className="su-foot-in su-foot-package">
-            <span className="su-saved">{done ? `${done} downloaded` : blockers.length ? `${blockers.length} to fix first` : "Ready"}</span>
+            <span className="su-saved">{done ? `${done} downloaded` : check.state === "failed" ? "Not checked" : check.state === "checking" ? "Checking…" : blockers.length ? `${blockers.length} to fix first` : "Ready"}</span>
             <span className="su-actions">
               <Button onClick={() => saveBlob(new Blob([`${JSON.stringify(file, null, 2)}\n`], { type: "application/json" }), `${String(file.company?.key || "company")}.json`)}><FileJson size={15} /> Company file</Button>
-              <Button tone="primary" busy={busy} disabled={blockers.length > 0 || busy} onClick={() => void download()}><Download size={16} /> Download the package</Button>
+              <Button tone="primary" busy={busy} disabled={check.state !== "ok" || blockers.length > 0 || busy} onClick={() => void download()}><Download size={16} /> Download the package</Button>
             </span>
           </div>
         </footer>

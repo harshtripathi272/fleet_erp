@@ -14,7 +14,6 @@ const YEAR_FIRST = ["CN", "JP", "KR", "TW", "HU", "LT", "MN", "SE", "CA", "IR", 
 const TWELVE_HOUR = "AU BD CA CO EG IN JO KE MX MY NZ PH PK SA SG US".split(" ");
 const WEEK_SUNDAY = "AU BR BZ CA CN CO DO ET GT HK HN ID IL IN JM JP KE KH LA MM MX MZ NP PA PE PH PK PT PY SA SG SV TH TT TW US VE ZA ZW".split(" ");
 const WEEK_SATURDAY = "AE AF BH DJ DZ EG IQ IR JO KW LY OM QA SD SY".split(" ");
-const IMPERIAL = ["US", "LR", "MM"];
 /** Where the financial year doesn't start in January. */
 const YEAR_START: Record<string, number> = { AU: 7, BD: 7, BW: 4, CA: 4, EG: 7, GB: 4, HK: 4, IN: 4, JP: 4, KE: 7, LS: 4, MW: 4, NA: 3, NG: 1, NP: 7, NZ: 4, PK: 7, SG: 4, SZ: 4, TZ: 7, UG: 7, US: 1, ZA: 3, ZM: 1 };
 
@@ -44,10 +43,21 @@ export const COUNTRIES: CountryDefaults[] = TABLE.split("|").map((row) => {
       thousandsSeparator: SPACE_THOUSANDS.includes(code) ? " " : decimal === "," ? "." : ",",
       firstDayOfWeek: WEEK_SUNDAY.includes(code) ? "sunday" : WEEK_SATURDAY.includes(code) ? "saturday" : "monday",
       phoneCountryCode: `+${dial}`,
-      unitSystem: (IMPERIAL.includes(code) ? "imperial" : "metric") as "imperial" | "metric",
+      // Miles and gallons aren't built yet, so everywhere starts metric.
+      unitSystem: "metric" as "imperial" | "metric",
     },
   };
 }).sort((a, b) => a.name.localeCompare(b.name));
+
+/** The country this computer's clock says it is in, when just one country uses that time zone: a first guess, shown and easy to change. */
+export function guessCountry() {
+  try {
+    const zone = (timeZone?: string) => new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone;
+    const here = zone();
+    const same = COUNTRIES.filter((c) => { try { return c.timezone === here || zone(c.timezone) === here; } catch { return false; } });
+    return same.length === 1 ? same[0] : undefined;
+  } catch { return undefined; }
+}
 
 export const countryOf = (code: unknown) => COUNTRIES.find((c) => c.code === code);
 

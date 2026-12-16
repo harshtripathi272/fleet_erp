@@ -6,7 +6,8 @@ import type { Rec } from "../api/adapter";
 import { SettingField } from "../settings/ConnectionsSettings";
 import { COMING_SOON } from "../ui/comingSoon";
 import { Button, ChoiceChips, Field, FieldGroup, Segmented, SettingRow, SettingsSection, Status, Switch } from "../ui/kit";
-import { FileDrop, saveBlob, useSetUp, type MasterOption, type TargetField } from "./context";
+import { countryOf } from "./countries";
+import { FileDrop, LockedNote, saveBlob, useSetUp, type MasterOption, type TargetField } from "./context";
 
 /* ---------- Connections ---------- */
 
@@ -17,16 +18,19 @@ interface ProviderInfo { key: string; label: string; description?: string; simul
 interface KindState { kind: string; label: string; description: string; whenNone: string; providers: ProviderInfo[] }
 
 /** The server's own naming (secretEnvName), so the connection screens and the set-up say the same name. */
-const envName = (code: string, key: string) => {
+const envName = (prefix: string, code: string, key: string) => {
   const part = (x: string) => x.replace(/([a-z0-9])([A-Z])/g, "$1_$2").toUpperCase().replace(/[^A-Z0-9]+/g, "_").replace(/^_+|_+$/g, "");
-  return `CONNECTION_${`${part(code) || "X"}_${part(key)}`.slice(0, 50).replace(/_+$/, "")}`;
+  return `CONNECTION_${`${prefix}${part(code) || "X"}_${part(key)}`.slice(0, 50).replace(/_+$/, "")}`;
 };
 /** E-mail, then WhatsApp and SMS, and the rest in the server's order. */
 const FIRST = ["email", "whatsapp", "sms", "storage"];
 
 export function ConnectionsStep() {
+  const { info } = useSetUp();
   const kinds = useQuery({ queryKey: ["connection-kinds"], queryFn: () => api<KindState[]>("/connection-kinds") });
   const [open, setOpen] = useState<string | null>("email");
+  if (info.locked.includes("connections")) return <LockedNote what="Its e-mail, messages and other services are" />;
+  if (kinds.error) return <div className="su-note bad">Couldn't load the services. {(kinds.error as Error).message} <button type="button" className="link-btn" onClick={() => void kinds.refetch()}>Try again</button></div>;
   if (kinds.isLoading) return <p className="muted">Loading the services…</p>;
   const sorted = [...(kinds.data ?? [])].sort((a, b) => (FIRST.indexOf(a.kind) + 1 || 99) - (FIRST.indexOf(b.kind) + 1 || 99));
   return (
@@ -40,7 +44,7 @@ export function ConnectionsStep() {
 }
 
 function KindRow({ kind: k, open, onToggle }: { kind: KindState; open: boolean; onToggle: () => void }) {
-  const { file, set, err, finish } = useSetUp();
+  const { file, set, err, finish, info } = useSetUp();
   const list = (file.connections ?? []) as Rec[];
   const at = list.findIndex((c) => c.kind === k.kind);
   const chosen = at >= 0 ? list[at] : undefined;
@@ -65,8 +69,8 @@ function KindRow({ kind: k, open, onToggle }: { kind: KindState; open: boolean; 
     const settings = Object.fromEntries(p.fields.filter((f) => f.default !== undefined).map((f) => [f.key, f.default]));
     const next: Rec = {
       code: k.kind.toUpperCase(), name: p.label, kind: k.kind, provider: p.key, enabled: true, settings,
-      secrets: Object.fromEntries(p.secrets.map((s) => [s.key, envName(k.kind, s.key)])),
-      ...(p.inbound && !p.ownSignature ? { webhookSecretEnv: envName(k.kind, "signingSecret") } : {}),
+      secrets: Object.fromEntries(p.secrets.map((s) => [s.key, envName(info.secretPrefix, k.kind, s.key)])),
+      ...(p.inbound && !p.ownSignature ? { webhookSecretEnv: envName(info.secretPrefix, k.kind, "signingSecret") } : {}),
     };
     set("connections", at >= 0 ? list.map((c, i) => (i === at ? next : c)) : [...list, next]);
   };
@@ -128,7 +132,8 @@ function KindRow({ kind: k, open, onToggle }: { kind: KindState; open: boolean; 
                   <strong>Keys</strong>
                   <p>{finish === "package"
                     ? "Keys never go in the company file. The package's settings file asks for each of these, to fill in when you deploy."
-                    : "Keys never go in the company file. Add these to this server's settings file, then restart it."}</p>
+                    : info.packages ? "Keys never go in the company file. Add these to this server's settings file, then restart it."
+                    : "Keys are never typed into the app. Give each of these to whoever runs the app for you, with its value. The service starts working once they've added them; until then nothing is sent through it."}</p>
                   <ul>{secretNames.map((s) => <li key={s.name}><code>{s.name}=</code><span>{s.label}</span></li>)}</ul>
                 </div>
               )}
@@ -138,7 +143,8 @@ function KindRow({ kind: k, open, onToggle }: { kind: KindState; open: boolean; 
               </SettingRow>
             </>
           )}
-          <CompanyChoice kind={k} chosenProvider={chosen?.provider as string | undefined} />
+          {/* For whoever sets a company up for someone else: a company doesn't limit itself. */}
+          {info.packages && <CompanyChoice kind={k} chosenProvider={chosen?.provider as string | undefined} />}
         </div>
       )}
     </article>
@@ -182,6 +188,7 @@ function CompanyChoice({ kind: k, chosenProvider }: { kind: KindState; chosenPro
 
 /** Tries the values on the form before anything is saved. It needs the keys set on this server, and says which aren't. */
 function DraftTest({ kind, provider, chosen }: { kind: string; provider: ProviderInfo; chosen: Rec }) {
+  const { info } = useSetUp();
   const [to, setTo] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<{ ok: boolean; message: string; missing?: string[] } | null>(null);
@@ -200,7 +207,7 @@ function DraftTest({ kind, provider, chosen }: { kind: string; provider: Provide
         <Button busy={busy} disabled={message && !to} onClick={() => void run()}>{message ? "Send a test message" : "Test it"}</Button>
       </span>
       {result && (result.missing?.length
-        ? <p className="muted">Not tested yet: its keys aren't on this server. That's fine if it will run somewhere else, where they'll be set.</p>
+        ? <p className="muted">Not tested yet: its keys aren't on the server. {info.packages ? "That's fine if it will run somewhere else, where they'll be set." : "Test it again under Masters, Connections, once they've been added."}</p>
         : <p>{result.ok ? <Status tone="ok">Works</Status> : <Status tone="bad">Didn't work</Status>} {result.message}</p>)}
     </div>
   );
@@ -226,10 +233,9 @@ function inOrder(files: Rec[], masters: MasterOption[]) {
 }
 /** The likeliest order to add them in, for a company starting from spreadsheets. */
 const COMMON = ["currencies", "countries", "provinces", "cities", "places", "vehicles", "trailers", "drivers", "customers", "suppliers", "products", "routes"];
-const rowsIn = (base64: string | undefined) => (base64 ? Math.max(0, atob(base64).split(/\r?\n/).filter(Boolean).length - 1) : 0);
 
 export function DataStep() {
-  const { file, set, info, attachments, putFile, removeFile, err } = useSetUp();
+  const { file, set, info, attachments, putFile, fileErrors, removeFile, err } = useSetUp();
   const masters = info.masters;
   const data = (file.data ?? {}) as Rec;
   const files = (data.files ?? []) as Rec[];
@@ -244,11 +250,26 @@ export function DataStep() {
     const old = String(files[i]!.file);
     const path = `data/${master}.csv`;
     const body = attachments.find((a) => a.path === old);
-    if (body) { removeFile(old); void putFile(path, new Blob([Uint8Array.from(atob(body.data), (c) => c.charCodeAt(0))])); }
+    if (body) void putFile(path, new Blob([Uint8Array.from(atob(body.data), (c) => c.charCodeAt(0))])).then((kept) => { if (kept) removeFile(old); });
     save(files.map((f, j) => (j === i ? { master, file: path } : f)));
   };
   const remove = (i: number) => { removeFile(String(files[i]!.file)); save(files.filter((_, j) => j !== i)); };
-  const template = async (master: string) => saveBlob(await (await authorizedFetch(`/meta/import/${master}/template`)).blob(), `${master}-template.csv`);
+  /** What went wrong with a row's template or spreadsheet, said in that row (#334). */
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({});
+  const say = (master: string, text: string) => setRowErrors((was) => ({ ...was, [master]: text }));
+  const template = async (master: string) => {
+    say(master, "");
+    try { saveBlob(await (await authorizedFetch(`/meta/import/${master}/template`)).blob(), `${master}-template.csv`); } catch (e) { say(master, `The template didn't download. ${(e as Error).message}`); }
+  };
+  const attach = async (f: Rec, chosen: File) => {
+    const master = String(f.master);
+    if (/\.(xlsx?|xlsm|ods|numbers)$/i.test(chosen.name)) return say(master, `${chosen.name} is a spreadsheet, not a CSV. In it, choose Save as, then CSV; or finish the set-up and send the whole workbook under Masters, Company data.`);
+    if (!/\.(csv|txt|tsv)$/i.test(chosen.name)) return say(master, `${chosen.name} isn't a CSV file.`);
+    if (chosen.size > 10 * 1024 * 1024) return say(master, `${chosen.name} is ${(chosen.size / 1048576).toFixed(0)} MB. The limit is 10 MB: split it, or send it under Masters, Company data.`);
+    if (!chosen.size) return say(master, `${chosen.name} is empty.`);
+    say(master, "");
+    await putFile(String(f.file), chosen);
+  };
   const nameOf = (key: string) => masters.find((m) => m.key === key)?.label ?? key;
 
   return (
@@ -288,7 +309,7 @@ export function DataStep() {
                         {err(`data.files.${i}`) && <span className="su-bad-text">{err(`data.files.${i}`)}</span>}
                       </td>
                       <td>
-                        <FileDrop accept=".csv,text/csv" label="Drop a CSV or choose one" onFile={(chosen) => void putFile(String(f.file), chosen)} chosen={body ? <span className="su-file-name">{String(f.file).split("/").pop()}</span> : undefined} />
+                        <FileDrop accept=".csv,text/csv" label="Drop a CSV or choose one" error={rowErrors[String(f.master)] || fileErrors[String(f.file)]} onFile={(chosen) => void attach(f, chosen)} chosen={body ? <span className="su-file-name">{String(f.file).split("/").pop()}</span> : undefined} />
                       </td>
                       <td className="su-sheet-state">{body ? <SheetCheck master={String(f.master)} path={String(f.file)} body={body.data} others={files.filter((x) => x !== f).map((x) => String(x.master))} /> : "—"}</td>
                       <td>{needs.length ? <span className="muted">{needs.slice(0, 3).map(nameOf).join(", ")}{needs.length > 3 ? "…" : ""}</span> : <span className="muted">Nothing else</span>}</td>
@@ -310,13 +331,14 @@ export function DataStep() {
   );
 }
 
-interface SheetResult { rows: number; ready: number; exists: number; problems: { row: number; column: string; message: string }[]; problemCount?: number }
+interface SheetResult { rows: number; ready: number; exists: number; warnings?: string[]; problems: { row: number; column: string; message: string }[]; problemCount?: number }
 
 /** Checks a spreadsheet as soon as it's added, so a bad row is found here and not at the finish. */
 function SheetCheck({ master, path, body, others }: { master: string; path: string; body: string; others: string[] }) {
   const [result, setResult] = useState<SheetResult | null>(null);
   const [failed, setFailed] = useState("");
   const [open, setOpen] = useState(false);
+  const [again, setAgain] = useState(0);
   const othersKey = others.join(",");
   useEffect(() => {
     let stale = false;
@@ -330,11 +352,18 @@ function SheetCheck({ master, path, body, others }: { master: string; path: stri
     }, 500);
     return () => { stale = true; clearTimeout(t); };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- othersKey is `others` as a value
-  }, [master, path, body, othersKey]);
-  if (failed) return <span className="su-bad-text">{failed}</span>;
+  }, [master, path, body, othersKey, again]);
+  if (failed) return <span className="su-bad-text">{failed} <button type="button" className="link-btn" onClick={() => setAgain((n) => n + 1)}>Check again</button></span>;
   if (!result) return <span className="muted">Checking…</span>;
   const count = result.problemCount ?? result.problems.length;
-  if (!count) return <Status tone="ok">{result.rows.toLocaleString()} {result.rows === 1 ? "row" : "rows"} fine</Status>;
+  if (!result.rows) return <span className="su-bad-text">No rows in it. The first line names the columns, and each line after it is one record.</span>;
+  // What was read differently from how it was typed, and rows the company already has (#223, #240).
+  const notes = [
+    ...(result.exists ? [`${result.exists.toLocaleString()} already there, left as ${result.exists === 1 ? "it is" : "they are"}.`] : []),
+    ...(result.warnings ?? []),
+  ];
+  const noted = notes.length > 0 && <small className="su-sheet-notes">{notes.slice(0, 5).map((n, i) => <span key={i}>{n}</span>)}{notes.length > 5 && <span>And {notes.length - 5} more.</span>}</small>;
+  if (!count) return <><Status tone="ok">{result.ready === result.rows ? `${result.rows.toLocaleString()} ${result.rows === 1 ? "row" : "rows"} fine` : `${result.ready.toLocaleString()} to add`}</Status>{noted}</>;
   return (
     <span className="su-sheet-bad">
       <button type="button" className="su-more" aria-expanded={open} onClick={() => setOpen(!open)}><Status tone="bad">{count} to fix, of {result.rows} {result.rows === 1 ? "row" : "rows"}</Status>{open ? <ChevronUp size={14} aria-hidden /> : <ChevronDown size={14} aria-hidden />}</button>
@@ -344,6 +373,7 @@ function SheetCheck({ master, path, body, others }: { master: string; path: stri
           {count > 30 && <li>And {count - 30} more.</li>}
         </ul>
       )}
+      {noted}
     </span>
   );
 }
@@ -430,7 +460,7 @@ export function WhereStep({ packageOnly }: { packageOnly?: boolean }) {
             <SettingsSection title="E-mail server" description={err("deploy.smtp") ?? "Optional. With one, people get invitations and password resets by e-mail. Without one, the owner signs in with a password you set in OWNER_PASSWORD, and sets everyone else's under Users."}>
               <div className="su-pad grid-2">
                 <Field label="Server"><input className="input su-mono" value={String(smtp.host ?? "")} onChange={(e) => set("deploy.smtp", e.target.value ? { port: 587, ...smtp, host: e.target.value.trim() } : undefined)} placeholder="smtp.example.com" /></Field>
-                <Field label="Port"><input className="input" type="number" disabled={!smtp.host} value={String(smtp.port ?? 587)} onChange={(e) => set("deploy.smtp.port", Number(e.target.value))} /></Field>
+                <Field label="Port" hint={err("deploy.smtp.port") ?? (smtp.port !== undefined && !(Number.isInteger(smtp.port) && smtp.port >= 1 && smtp.port <= 65535) ? "A whole number from 1 to 65535." : "Usually 587. Leave it empty for that.")}><input className="input" type="number" min={1} max={65535} disabled={!smtp.host} value={String(smtp.port ?? "")} placeholder="587" onChange={(e) => set("deploy.smtp.port", e.target.value === "" ? undefined : Number(e.target.value))} /></Field>
                 <Field label="E-mails come from" hint={err("deploy.smtp.from")}><input className="input" disabled={!smtp.host} value={String(smtp.from ?? "")} onChange={(e) => set("deploy.smtp.from", e.target.value)} placeholder="Acme Fleet <fleet@acme.example>" /></Field>
                 <Field label="Account" hint="Its password is one of the secrets in the next step."><input className="input" disabled={!smtp.host} value={String(smtp.user ?? "")} onChange={(e) => set("deploy.smtp.user", e.target.value.trim())} /></Field>
               </div>
@@ -490,28 +520,31 @@ export function useSummaries(): Record<string, string> {
     // How it works (#102): every setting the person changed counts, the kinds of cargo by name.
     const cargo = (file.operations?.cargoKinds as string[] | undefined) ?? [];
     const CARGO_WORD: Record<string, string> = { volume: "liquids", weighed: "weighed loads", counted: "counted goods" };
-    const settingsChanged = [file.operations, file.maintenance].flatMap((part) => Object.entries((part ?? {}) as Rec).filter(([k, v]) => v !== undefined && k !== "cargoKinds")).length
-      + (Array.isArray(file.workspace?.desks) ? 1 : 0);
+    // Changed from what the company has now, so a set-up nobody has touched says so.
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    const settingsChanged = (["operations", "maintenance"] as const).flatMap((part) => Object.entries((file[part] ?? {}) as Rec).filter(([k, v]) => v !== undefined && k !== "cargoKinds" && !same(v, info.file[part]?.[k]))).length
+      + (Array.isArray(file.workspace?.desks) && !same(file.workspace.desks, info.file.workspace?.desks) ? 1 : 0);
+    const asIs = info.lastApplied ? "As it is now" : "The usual";
     const locks = Object.values((file.connectionRules ?? {}) as Record<string, { locked?: boolean }>).filter((r) => r.locked).length;
     const target = info.targets.find((t) => t.key === file.deploy?.target)?.label;
     const masterChanges = new Set([...((file.masters?.layouts ?? []) as Rec[]).map((l) => String(l.entity)), ...((file.masters?.fields ?? []) as Rec[]).map((f) => String(f.entity))]).size + ((file.masters?.customMasters ?? []) as Rec[]).length;
     return {
-      start: file.purpose === "demo" ? "A demonstration" : "A real company",
+      start: info.purpose !== "demo" ? "Name, country and currency" : file.purpose === "demo" ? "A demonstration" : "A real company",
       company: String(c.tradingName || c.legalName || ""),
       masters: masterChanges ? `${masterChanges} changed` : "The usual",
-      region: [r.country, r.baseCurrency].filter(Boolean).join(" · "),
+      region: [countryOf(r.country)?.name ?? r.country, r.baseCurrency].filter(Boolean).join(" · "),
       brand: [b.files?.logo ? "Logo" : "", b.accent ? String(b.accent) : ""].filter(Boolean).join(" · "),
       areas: areas ? `${areas.length} switched on` : "The usual",
       work: [
         cargo.length && cargo.length < 3 ? `Carries ${cargo.map((k) => CARGO_WORD[k] ?? k).join(" and ")}` : "",
         settingsChanged ? `${settingsChanged} ${settingsChanged === 1 ? "setting" : "settings"} changed` : "",
         words ? `${words} ${words === 1 ? "word" : "words"} changed` : "",
-      ].filter(Boolean).join(" · ") || "The usual",
+      ].filter(Boolean).join(" · ") || asIs,
       people: `Owner${staff ? ` and ${staff} ${staff === 1 ? "person" : "people"}` : ""}`,
       connections: `${connected.length ? connected.join(", ") : "All simulated"}${locks ? ` · ${locks} locked` : ""}`,
-      data: [file.data?.sample === "starter" ? "The usual lists" : file.data?.sample === "small" || file.data?.sample === "full" ? `${String(file.data.sample) === "full" ? "Full" : "Small"} sample` : "", spreadsheets ? `${spreadsheets} spreadsheet${spreadsheets === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") || "Empty",
+      data: [file.data?.sample === "starter" ? "The usual lists" : file.data?.sample === "small" || file.data?.sample === "full" ? `${String(file.data.sample) === "full" ? "Full" : "Small"} sample` : "", spreadsheets ? `${spreadsheets} spreadsheet${spreadsheets === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") || (info.lastApplied ? "Nothing to add" : "Starts empty"),
       where: finish === "here" ? "This copy" : target ?? "",
       guide: "Secrets and steps",
     };
-  }, [file, finish, info.targets]);
+  }, [file, finish, info]);
 }

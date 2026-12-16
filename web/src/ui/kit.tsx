@@ -437,10 +437,10 @@ export function FieldGroup({ label, hint, children, wide }: { label: string; hin
 }
 
 /** A number with its unit inside the box ("62 km/h"), so a row of them lines up. */
-export function UnitInput({ value, onChange, unit, step, disabled, label }: { value: number | string | undefined; onChange: (v: string) => void; unit: string; step?: number; disabled?: boolean; label?: string }) {
+export function UnitInput({ value, onChange, unit, step, disabled, label, placeholder, invalid }: { value: number | string | undefined; onChange: (v: string) => void; unit: string; step?: number; disabled?: boolean; label?: string; placeholder?: string; invalid?: boolean }) {
   return (
     <span className="unit-box">
-      <input className="input" type="number" inputMode="decimal" step={step ?? "any"} aria-label={label} disabled={disabled} value={value ?? ""} onChange={(e) => onChange(e.target.value)} />
+      <input className="input" type="number" inputMode="decimal" step={step ?? "any"} aria-label={label} aria-invalid={invalid || undefined} placeholder={placeholder} disabled={disabled} value={value ?? ""} onChange={(e) => onChange(e.target.value)} />
       <span className="unit-box-unit" aria-hidden>{unit}</span>
     </span>
   );

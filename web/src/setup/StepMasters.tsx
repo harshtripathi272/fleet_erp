@@ -1,6 +1,6 @@
 import { Fragment, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, ChevronDown, ChevronUp, GripVertical, Plus, Search, Undo2 } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, ChevronDown, ChevronUp, GripVertical, Plus, Search, Undo2 } from "lucide-react";
 import { api } from "../api/client";
 import type { Rec } from "../api/adapter";
 import { FieldEditor, type FieldSpec } from "../masters/FieldEditor";
@@ -8,7 +8,7 @@ import { fieldType } from "../masters/fieldTypes";
 import { label as wordsFor } from "../masters/history";
 import { OPERATIONAL_RECORDS } from "../masters/MastersScreen";
 import { Button, Drawer, Field, SettingRow, SettingsSection, Status, Switch } from "../ui/kit";
-import { useSetUp } from "./context";
+import { RemoveButton, useSetUp } from "./context";
 
 /**
  * The heart of setting up a company: its masters. Each company keeps different records with different fields, so
@@ -22,16 +22,22 @@ const blank = (entity: string): Layout => ({ entity, master: {}, sections: [], f
 const SKIP = new Set(["custom", "externalRefs", "attachments", "version"]);
 const designable = (f: Rec) => f.entered && f.group === "master" && !f.hidden && !SKIP.has(String(f.path).split(".")[0]);
 const depth = (path: string) => path.split(".").length - 1;
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+/** Removing here changes the set-up's answers; what a company already has stays until it's removed on its own screen. */
+const STAYS = "The company already has it, so it stays in the app until it's removed there.";
 const changed = (l?: Layout) => Boolean(l && (Object.keys(l.master ?? {}).length || l.sections?.length || l.fields?.length || l.choices?.length));
 
 export function MastersStep() {
-  const { file, set, err } = useSetUp();
+  const { file, set, err, info } = useSetUp();
   const defsQuery = useQuery({ queryKey: ["setup-masters"], queryFn: () => api<Rec[]>("/setup-kit/masters"), staleTime: 60_000 });
   const m = (file.masters ?? {}) as { layouts?: Layout[]; fields?: Rec[]; customMasters?: Rec[]; lists?: Rec[] };
   const layouts = m.layouts ?? [];
   const fields = m.fields ?? [];
   const customMasters = m.customMasters ?? [];
-  const [selected, setSelected] = useState("drivers");
+  const [selected, setSelectedKey] = useState("drivers");
+  // On a phone the list and a master are each a page of their own.
+  const [opened, setOpened] = useState(false);
+  const setSelected = (key: string) => { setSelectedKey(key); setOpened(true); window.scrollTo({ top: 0 }); };
   const [search, setSearch] = useState("");
   const [makingMaster, setMakingMaster] = useState<number | "new" | null>(null);
   const areas = file.areas as string[] | undefined;
@@ -46,11 +52,19 @@ export function MastersStep() {
     }
     return [...out];
   }, [defs, layouts, search]);
+  if (defsQuery.error) return <div className="su-note bad">Couldn't load the masters. {(defsQuery.error as Error).message} <button type="button" className="link-btn" onClick={() => void defsQuery.refetch()}>Try again</button></div>;
   if (defsQuery.isLoading) return <p className="muted">Loading the masters…</p>;
 
   const def = defs.find((d) => d.key === selected);
   const record = OPERATIONAL_RECORDS.find((r) => r.key === selected);
-  const customAt = selected.startsWith("own:") ? Number(selected.slice(4)) : -1;
+  // By its code, not its place in the list, so removing one never moves the selection to another.
+  const customAt = selected.startsWith("own:") ? customMasters.findIndex((c) => c.code === selected.slice(4)) : -1;
+  const had = (part: "customMasters" | "fields", same: (x: Rec) => boolean) => (((info.file.masters as Rec | undefined)?.[part] ?? []) as Rec[]).some(same);
+  /** What would be left pointing at nothing if this master went. */
+  const linksTo = (code: string) => [
+    ...fields.filter((f) => f.referenceMaster === code).map((f) => `"${String(f.label)}"`),
+    ...customMasters.filter((c) => c.code !== code).flatMap((c) => ((c.fields ?? []) as Rec[]).filter((f) => f.referenceMaster === code).map((f) => `"${String(f.label)}" on ${String(c.name)}`)),
+  ];
   const layoutOf = (entity: string) => layouts.find((l) => l.entity === entity) ?? blank(entity);
   const setLayout = (next: Layout) => {
     const rest = layouts.filter((l) => l.entity !== next.entity);
@@ -62,12 +76,12 @@ export function MastersStep() {
 
   return (
     <div className="su-stack">
-      <p className="su-lead">
+      <p className={`su-lead ${opened ? "su-wide-only" : ""}`}>
         {changedCount ? `${changedCount} changed so far. ` : "Everything starts as the usual masters, ready to use. "}
         Choose a master to see its fields. Rename what this company calls differently, hide what it doesn't use, and add what's missing. Whatever you leave alone keeps working as it is.
       </p>
       {err("masters") && <p className="su-note bad">{err("masters")}</p>}
-      <div className="su-designer">
+      <div className={`su-designer ${opened ? "opened" : ""}`}>
         <nav className="su-master-list" aria-label="Masters">
           <label className="search">
             <Search size={15} aria-hidden />
@@ -75,9 +89,9 @@ export function MastersStep() {
           </label>
           <section>
             <h3>The company's own</h3>
-            {customMasters.map((c, i) => (
-              <button key={String(c.code)} className={selected === `own:${i}` ? "on" : ""} onClick={() => setSelected(`own:${i}`)}>
-                <span>{String(c.name)}</span><small>New</small>
+            {customMasters.map((c) => (
+              <button key={String(c.code)} className={selected === `own:${String(c.code)}` ? "on" : ""} onClick={() => setSelected(`own:${String(c.code)}`)}>
+                <span>{String(c.name)}</span>{!had("customMasters", (x) => x.code === c.code) && <small>New</small>}
               </button>
             ))}
             <button className="su-add-master" onClick={() => setMakingMaster("new")}><Plus size={14} /> Add a master</button>
@@ -109,10 +123,12 @@ export function MastersStep() {
           )}
         </nav>
         <div className="su-master-main" key={selected}>
-          {def && <MasterDesigner def={def} layout={layoutOf(String(def.key))} onLayout={setLayout} fields={fields} onFields={setFields} defs={defs} customMasters={customMasters} />}
+          <button type="button" className="link-btn su-back" onClick={() => setOpened(false)}><ArrowLeft size={14} aria-hidden /> All masters</button>
+          {def && <MasterDesigner def={def} layout={layoutOf(String(def.key))} onLayout={setLayout} fields={fields} onFields={setFields} defs={defs} />}
           {record && <RecordFields record={record} fields={fields} onFields={setFields} defs={defs} />}
           {customAt >= 0 && customMasters[customAt] && (
-            <OwnMaster master={customMasters[customAt]!} onEdit={() => setMakingMaster(customAt)} onRemove={() => { setSelected("drivers"); set("masters", { ...m, customMasters: customMasters.filter((_, i) => i !== customAt) }); }} />
+            <OwnMaster master={customMasters[customAt]!} onEdit={() => setMakingMaster(customAt)} linked={linksTo(String(customMasters[customAt]!.code))} stays={had("customMasters", (x) => x.code === customMasters[customAt]!.code)}
+              onRemove={() => { setSelectedKey("drivers"); setOpened(false); set("masters", { ...m, customMasters: customMasters.filter((_, i) => i !== customAt) }); }} />
           )}
         </div>
       </div>
@@ -121,7 +137,7 @@ export function MastersStep() {
           onSave={(next) => {
             const list = makingMaster === "new" ? [...customMasters, next] : customMasters.map((c, i) => (i === makingMaster ? next : c));
             set("masters", { ...m, customMasters: list });
-            setSelected(`own:${makingMaster === "new" ? customMasters.length : makingMaster}`);
+            setSelected(`own:${String(next.code)}`);
             setMakingMaster(null);
           }} />
       )}
@@ -131,7 +147,7 @@ export function MastersStep() {
 
 /* ---------- One built-in master ---------- */
 
-function MasterDesigner({ def, layout, onLayout, fields, onFields, defs, customMasters }: { def: Rec; layout: Layout; onLayout: (l: Layout) => void; fields: Rec[]; onFields: (f: Rec[]) => void; defs: Rec[]; customMasters: Rec[] }) {
+function MasterDesigner({ def, layout, onLayout, fields, onFields, defs }: { def: Rec; layout: Layout; onLayout: (l: Layout) => void; fields: Rec[]; onFields: (f: Rec[]) => void; defs: Rec[] }) {
   const [newSection, setNewSection] = useState("");
   const dragged = useRef<string | null>(null);
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -205,7 +221,7 @@ function MasterDesigner({ def, layout, onLayout, fields, onFields, defs, customM
       </SettingsSection>
 
       {def.customFieldsAllowed !== false && (
-        <OwnFields entity={String(def.key)} title="The company's own fields" text={`Whatever else this company keeps on ${String(def.label).toLowerCase()}. They work like built-in ones: in the form, lists, search and the import template.`} fields={own} all={fields} onFields={onFields} defs={defs} customMasters={customMasters} />
+        <OwnFields entity={String(def.key)} title="The company's own fields" text={`Whatever else this company keeps on ${String(def.label).toLowerCase()}. They work like built-in ones: in the form, lists, search and the import template.`} fields={own} all={fields} onFields={onFields} defs={defs} />
       )}
 
       <SettingsSection title="Built-in fields" description="Drag to reorder. Fields the app itself needs can be renamed and moved, but not hidden or made optional.">
@@ -263,7 +279,7 @@ function MasterDesigner({ def, layout, onLayout, fields, onFields, defs, customM
         <SettingRow title="Sections" description="Groups of fields in the form, in this order. Add one, then choose it under More on a field.">
           <div className="cust-sections">
             {layout.sections.map((s) => (
-              <span key={s} className="chip">{s}<button type="button" aria-label={`Remove section ${s}`} onClick={() => onLayout({ ...layout, sections: layout.sections.filter((x) => x !== s), fields: layout.fields.map((f) => (f.section === s ? { ...f, section: undefined } : f)) })}>×</button></span>
+              <SectionChip key={s} name={s} fields={layout.fields.filter((f) => f.section === s).length} onRemove={() => onLayout({ ...layout, sections: layout.sections.filter((x) => x !== s), fields: layout.fields.map((f) => (f.section === s ? { ...f, section: undefined } : f)) })} />
             ))}
             <span className="cust-add">
               <input className="input" placeholder="e.g. Next of kin" value={newSection} onChange={(e) => setNewSection(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && newSection.trim() && !layout.sections.includes(newSection.trim())) { onLayout({ ...layout, sections: [...layout.sections, newSection.trim()] }); setNewSection(""); } }} />
@@ -303,12 +319,34 @@ function MasterDesigner({ def, layout, onLayout, fields, onFields, defs, customM
         </SettingsSection>
       )}
       {(changedLayout(layout) || own.length > 0) && (
-        <div><Button tone="quiet" onClick={() => { onLayout(blank(layout.entity)); onFields(fields.filter((f) => f.entity !== def.key)); }}><Undo2 size={14} /> Back to the usual {String(def.codeLabel ?? def.label).toLowerCase()}</Button></div>
+        <UndoAll name={String(def.codeLabel ?? def.label).toLowerCase()} own={own.length} onUndo={() => { onLayout(blank(layout.entity)); onFields(fields.filter((f) => f.entity !== def.key)); }} />
       )}
     </div>
   );
 }
 const changedLayout = changed;
+
+/** Asked twice when fields sit in it (#325); they go back to the main part of the form. */
+function SectionChip({ name, fields, onRemove }: { name: string; fields: number; onRemove: () => void }) {
+  const [asking, setAsking] = useState(false);
+  if (asking) return (
+    <span className="su-confirm" role="alertdialog" aria-label={`Remove section ${name}?`}>
+      <span>Remove {name}? {plural(fields, "field")} in it {fields === 1 ? "goes" : "go"} back to the main section.</span>
+      <span className="su-actions"><Button size="sm" autoFocus onClick={() => setAsking(false)}>Keep it</Button><Button size="sm" tone="danger" onClick={onRemove}>Remove</Button></span>
+    </span>
+  );
+  return <span className="chip">{name}<button type="button" aria-label={`Remove section ${name}`} onClick={() => (fields ? setAsking(true) : onRemove())}>×</button></span>;
+}
+function UndoAll({ name, own, onUndo }: { name: string; own: number; onUndo: () => void }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) return <div><Button tone="quiet" onClick={() => setAsking(true)}><Undo2 size={14} /> Back to the usual {name}</Button></div>;
+  return (
+    <div className="su-confirm" role="alertdialog" aria-label={`Back to the usual ${name}?`}>
+      <span>Every change to {name} here is undone{own ? `, and ${plural(own, "field")} of the company's own ${own === 1 ? "is" : "are"} removed` : ""}.</span>
+      <span className="su-actions"><Button size="sm" autoFocus onClick={() => setAsking(false)}>Keep the changes</Button><Button size="sm" tone="danger" onClick={() => { setAsking(false); onUndo(); }}>Undo them</Button></span>
+    </div>
+  );
+}
 
 /* ---------- A trip or money record: only the company's fields, each asked at a step ---------- */
 
@@ -316,16 +354,17 @@ function RecordFields({ record, fields, onFields, defs }: { record: (typeof OPER
   return (
     <div className="su-stack">
       <header className="su-master-head"><div><h2>{record.label}</h2><p>Add what this company records along the way. Each field is asked at the step you choose, by the office or the driver, and can print on the trip sheet or the driver's statement.</p></div></header>
-      <OwnFields entity={record.key} title="The company's own fields" fields={fields.filter((f) => f.entity === record.key)} all={fields} onFields={onFields} defs={defs} steps={record.steps} customMasters={[]} />
+      <OwnFields entity={record.key} title="The company's own fields" fields={fields.filter((f) => f.entity === record.key)} all={fields} onFields={onFields} defs={defs} steps={record.steps} />
     </div>
   );
 }
 
 /* ---------- The company's own fields on any record ---------- */
 
-function OwnFields({ entity, title, text, fields, all, onFields, defs, steps, customMasters }: { entity: string; title: string; text?: string; fields: Rec[]; all: Rec[]; onFields: (f: Rec[]) => void; defs: Rec[]; steps?: { value: string; label: string }[]; customMasters: Rec[] }) {
+function OwnFields({ entity, title, text, fields, all, onFields, defs, steps }: { entity: string; title: string; text?: string; fields: Rec[]; all: Rec[]; onFields: (f: Rec[]) => void; defs: Rec[]; steps?: { value: string; label: string }[] }) {
   const [editing, setEditing] = useState<Rec | "new" | null>(null);
-  void customMasters;
+  const { info } = useSetUp();
+  const there = (f: Rec) => (((info.file.masters as Rec | undefined)?.fields ?? []) as Rec[]).some((x) => x.entity === entity && x.key === f.key);
   return (
     <SettingsSection title={title} description={text}>
       {fields.map((f) => {
@@ -333,7 +372,7 @@ function OwnFields({ entity, title, text, fields, all, onFields, defs, steps, cu
           <SettingRow key={String(f.key)} title={<>{String(f.label)}{f.required ? <span className="status status-info area-early">Required</span> : null}</>} description={[fieldType(f.type)?.label, f.helpText, steps?.find((s) => s.value === f.placement)?.label && `Asked when ${String(steps.find((s) => s.value === f.placement)!.label).toLowerCase()}`].filter(Boolean).join(" · ")}>
             <span className="su-actions">
               <Button size="sm" onClick={() => setEditing(f)}>Change</Button>
-              <Button size="sm" tone="quiet" onClick={() => onFields(all.filter((x) => x !== f))}>Remove</Button>
+              <RemoveButton what={String(f.label)} detail={there(f) ? STAYS : `Remove ${String(f.label)} and how it was set up?`} onRemove={() => onFields(all.filter((x) => x !== f))} />
             </span>
           </SettingRow>
         );
@@ -391,12 +430,15 @@ function FieldDrawer({ field, defs, steps, taken, onClose, onSave }: { field?: R
 
 /* ---------- A master of the company's own ---------- */
 
-function OwnMaster({ master, onEdit, onRemove }: { master: Rec; onEdit: () => void; onRemove: () => void }) {
+function OwnMaster({ master, linked, stays, onEdit, onRemove }: { master: Rec; linked: string[]; stays: boolean; onEdit: () => void; onRemove: () => void }) {
+  const count = ((master.fields ?? []) as Rec[]).length;
   return (
     <div className="su-stack">
       <header className="su-master-head">
         <div><h2>{String(master.name)}</h2><p>{String(master.description ?? "A master made for this company. It gets its own list, form and import, like any other.")}</p></div>
-        <span className="su-actions"><Button onClick={onEdit}>Change</Button><Button tone="quiet" onClick={onRemove}>Remove</Button></span>
+        <span className="su-actions"><Button onClick={onEdit}>Change</Button><RemoveButton size="md" what={String(master.name)} onRemove={onRemove}
+          blocked={linked.length ? `${linked.join(", ")} ${linked.length === 1 ? "links" : "link"} to it. Remove ${linked.length === 1 ? "that field" : "those fields"} first.` : undefined}
+          detail={stays ? STAYS : `Its ${plural(count, "field")} ${count === 1 ? "goes" : "go"} with it.`} /></span>
       </header>
       <div className="cust-table-wrap">
         <table className="cust-table">
@@ -416,7 +458,9 @@ function MasterDrawer({ master, defs, taken, onClose, onSave }: { master?: Rec; 
   const [fields, setFields] = useState<Rec[]>((master?.fields ?? [{ key: "name", label: "Name", type: "text", required: true }]) as Rec[]);
   const [titleField, setTitleField] = useState(String(master?.titleField ?? "name"));
   const [editing, setEditing] = useState<Rec | "new" | null>(null);
-  const code = master ? String(master.code) : name.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  const plain = name.trim().toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+  // A name in another script still gets a code: the next free number.
+  const code = master ? String(master.code) : /[a-z0-9]/.test(plain) || !name.trim() ? plain : `master-${[1, 2, 3, 4, 5, 6, 7, 8, 9].find((n) => !taken.includes(`master-${n}`)) ?? taken.length + 1}`;
   const clash = !master && taken.includes(code);
   const problem = !name.trim() ? "" : clash ? "A master with this name already exists." : !/^[a-z][a-z0-9-]{1,39}$/.test(code) ? "The name should start with a letter." : !fields.length ? "Add at least one field." : undefined;
   if (editing !== null) {
@@ -427,7 +471,7 @@ function MasterDrawer({ master, defs, taken, onClose, onSave }: { master?: Rec; 
     <Drawer open title={master ? `Change ${String(master.name)}` : "Add a master"} onClose={onClose} width={720}
       footer={<><span className="su-drawer-problem">{problem}</span><Button tone="quiet" onClick={onClose}>Cancel</Button><Button tone="primary" disabled={!name.trim() || Boolean(problem)} onClick={() => onSave({ code, name: name.trim(), ...(description.trim() ? { description: description.trim() } : {}), titleField: fields.some((f) => f.key === titleField) ? titleField : String(fields[0]!.key), fields })}>{master ? "Save master" : "Add master"}</Button></>}>
       <div className="su-stack">
-        <p className="su-lead">A list of records this company keeps that the app doesn't already have: health cards, permits, weighbridges, anything.</p>
+        <p className="su-lead">A list of records this company keeps that the app doesn't already have: health cards, permits, weighbridges, anything. Its fields can link to the app's own masters, like trucks and drivers, but not yet to another master made here.</p>
         <Field label="Name *"><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="Health cards" /></Field>
         <Field label="What it's for"><input className="input" value={description} onChange={(e) => setDescription(e.target.value)} /></Field>
         <SettingsSection title="Its fields">
@@ -435,7 +479,7 @@ function MasterDrawer({ master, defs, taken, onClose, onSave }: { master?: Rec; 
             <SettingRow key={String(f.key)} title={<>{String(f.label)}{f.required ? <span className="status status-info area-early">Required</span> : null}</>} description={fieldType(f.type)?.label}>
               <span className="su-actions">
                 <Button size="sm" onClick={() => setEditing(f)}>Change</Button>
-                <Button size="sm" tone="quiet" disabled={fields.length === 1} onClick={() => setFields(fields.filter((x) => x !== f))}>Remove</Button>
+                <RemoveButton what={String(f.label)} blocked={fields.length === 1 ? "A master needs at least one field." : undefined} detail={`Remove ${String(f.label)} and how it was set up?`} onRemove={() => setFields(fields.filter((x) => x !== f))} />
               </span>
             </SettingRow>
           ))}

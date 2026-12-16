@@ -35,7 +35,7 @@ const part = (s: string) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toUpperCase
  * With many companies on one server, each company's secrets carry its code (CONNECTION_ACME_WA_ACCESS_TOKEN), so no
  * company can name another's. The first company keeps the names it always had.
  */
-const companyPrefix = () => (currentTenant().isDefault ? '' : `${part(currentTenant().slug)}_`);
+export const companyPrefix = () => (currentTenant().isDefault ? '' : `${part(currentTenant().slug)}_`);
 
 export function secretEnvName(code: string, key: string): string {
   return `CONNECTION_${`${companyPrefix()}${part(code) || 'X'}_${part(key)}`.slice(0, 50).replace(/_+$/, '')}`;

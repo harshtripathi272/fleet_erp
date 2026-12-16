@@ -21,6 +21,7 @@ import { CustomMaster, FieldDefinition, List } from '../configuration/models/con
 import { customMasterDefinition, fieldDefinitionDefinition, listDefinition } from '../configuration/configuration.service.js';
 import { createCustomMasterSchema, createFieldDefinitionSchema, createListSchema, updateCustomMasterSchema, updateFieldDefinitionSchema, updateListSchema } from '../configuration/configuration.schema.js';
 import { restoreSnapshot } from './snapshot.js';
+import { mayReadSecret, secretEnvName } from '../../core/connections/registry.js';
 import { Connection } from '../connections/connection.model.js';
 import { type ConnectionRule, connectionDefinition, connectionRules, createConnectionSchema, saveConnectionRules, updateConnectionSchema } from '../connections/connections.service.js';
 import * as Files from '../files/files.service.js';
@@ -119,7 +120,12 @@ export async function applyFile(file: CompanyFile, raw: string, read: (name: str
   const state = await SystemState.findOne({ key: STATE_KEY }).lean<{ value?: Applied }>();
   const last = state?.value;
   if (last?.hash === hash && !(options.inviteOwner && last.incomplete)) return { applied: false, results: [] };
-  if (!(await lock())) { logger.info({}, 'Another instance is applying the company file'); return { applied: false, results: [] }; }
+  if (!(await lock())) {
+    // Someone's other window, or a run whose connection dropped: the work goes on, so this isn't "done".
+    if (options.inviteOwner) throw new ConflictError("It's still being set up from a moment ago. Wait a minute, then try again.");
+    logger.info({}, 'Another instance is applying the company file');
+    return { applied: false, results: [] };
+  }
 
   const results: Result[] = [];
   const note = (step: string, outcome: Result['outcome'], detail?: string) => {
@@ -487,9 +493,16 @@ async function roles(file: CompanyFile, last: Applied | undefined, note: Note) {
 
 async function connections(file: CompanyFile, last: Applied | undefined, note: Note) {
   // Switched off before switched on, so moving "in use" from one connection to another never meets two at once.
-  const list = [...file.connections].sort((a, b) => Number(a.enabled) - Number(b.enabled));
+  // A file written for a server of its own names its keys without this company's prefix, and the server wouldn't read them.
+  const ownName = (code: string, key: string, name: string) => (currentTenant().isDefault || mayReadSecret(name) ? name : secretEnvName(code, key));
+  const named = (all: CompanyFile['connections']) => all.map((c) => ({
+    ...c,
+    secrets: Object.fromEntries(Object.entries(c.secrets).map(([key, name]) => [key, ownName(c.code, key, name)])),
+    ...(c.webhookSecretEnv ? { webhookSecretEnv: ownName(c.code, 'signingSecret', c.webhookSecretEnv) } : {}),
+  }));
+  const list = named(file.connections).sort((a, b) => Number(a.enabled) - Number(b.enabled));
   await upsert({
-    step: 'connection', list, before: last?.file.connections, keyOf: (c) => c.code, note,
+    step: 'connection', list, before: last && named(last.file.connections), keyOf: (c) => c.code, note,
     find: (code) => Connection.findOne({ code }).lean<Plain>(),
     create: (c) => MasterService.create(connectionDefinition, createConnectionSchema.parse(c) as Plain, system),
     update: (doc, changes) => MasterService.update(connectionDefinition, String(doc._id), updateConnectionSchema.parse({ ...changes, version: doc.version }) as Plain, system),
