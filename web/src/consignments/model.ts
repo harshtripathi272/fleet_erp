@@ -197,6 +197,15 @@ export const REVENUE_LABEL: Record<RevenueStatus, string> = { unpriced: "Unprice
 export const revenueTone = (s: RevenueStatus): "ok" | "wait" | "bad" | "info" | "mute" =>
   s === "unpriced" ? "bad" : s === "estimated" ? "wait" : s === "invoiced" ? "mute" : "ok";
 
+const round3 = (v: number) => Math.round(v * 1000) / 1000;
+
+/** A trip's consignments, in the order they were booked, without cancelled ones and drafts. */
+export const tripCns = (list: readonly Cn[], tripId: string) => list.filter((c) => c.tripId === tripId && c.status !== "cancelled" && c.status !== "draft");
+/** Something of it was loaded. */
+export const isLoaded = (c: Cn) => c.legs.some((l) => l.kind === "pickup" && l.status === "done");
+/** Loaded and not finished with: the truck still carries it. */
+export const onBoard = (c: Cn) => isLoaded(c) && !["delivered", "closed", "returned", "written_off", "cancelled"].includes(c.status);
+
 /** Planned, loaded and delivered totals in the first line's unit (lines in other units are not added in). */
 export function cnTotals(c: Cn) {
   const unit = c.lines[0]?.unit ?? "";
@@ -205,7 +214,7 @@ export function cnTotals(c: Cn) {
   const measured = (kind: "pickup" | "drop") => c.legs.filter((l) => l.kind === kind && l.status === "done").flatMap((l) => l.actual ?? []).filter(sameUnit);
   const loaded = measured("pickup").reduce((s, m) => s + m.qty, 0);
   const delivered = measured("drop").reduce((s, m) => s + (m.accepted ?? m.qty), 0);
-  return { unit, planned, loaded: measured("pickup").length ? loaded : undefined, delivered: measured("drop").length ? delivered : undefined };
+  return { unit, planned: round3(planned), loaded: measured("pickup").length ? round3(loaded) : undefined, delivered: measured("drop").length ? round3(delivered) : undefined };
 }
 
 /** Whether a consignment's type lets it be dropped at several places (a split), from the type's own record. */

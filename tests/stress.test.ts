@@ -189,8 +189,9 @@ describe('fuzzing', () => {
         if (['POST', 'PATCH', 'PUT'].includes(e.method)) req = req.set('Content-Type', 'application/json').send(JSON.stringify(junkBody(r, e.schemas.body)));
         const res = await req;
         calls += 1;
-        // 503 says a service isn't set up on this server (the WhatsApp webhook), which is an answer, not a crash.
-        if (res.status >= 500 && res.status !== 503) failures.push(`${e.method} ${path} -> ${res.status} ${JSON.stringify(res.body).slice(0, 200)}`);
+        // The webhook says it isn't set up (503) to a body that happens to be valid: an answer, not a failure.
+        const notSetUp = res.status === 503 && e.path.endsWith('/whatsapp/inbound');
+        if (res.status >= 500 && !notSetUp) failures.push(`${e.method} ${path} -> ${res.status} ${JSON.stringify(res.body).slice(0, 200)}`);
         if (res.status !== 204 && res.status < 500) {
           assert.equal(typeof res.body.success, 'boolean', `${e.method} ${path} returned no envelope`);
           if (res.status >= 400) assert.ok(res.body.error?.code && res.body.requestId, `${e.method} ${path} error without code`);

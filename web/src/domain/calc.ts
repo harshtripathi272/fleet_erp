@@ -1,7 +1,6 @@
 import { num } from "../ui/format";
 import type {
   AppData,
-  Consignment,
   Measure,
   Place,
   Product,
@@ -181,25 +180,26 @@ export function loadedKm(trip: Trip) {
   return trip.stops.reduce((sum, stop, index) => sum + (legLoaded(trip.stops, index) ? stop.legKm : 0), 0);
 }
 
-/** Fuel the route needs, from each leg's distance and the truck's empty or loaded consumption, plus a 6% reserve. */
+/** Fuel the route needs, from each leg's distance and the truck's empty or loaded consumption, plus its reserve. 0 with no consumption set. */
 export function fuelEstimate(trip: Pick<Trip, "stops">, truck: Truck) {
+  if (!truck.loadedKmpl || !truck.emptyKmpl) return 0;
   const litres = trip.stops.reduce((sum, stop, index) => {
     const kmpl = legLoaded(trip.stops, index) ? truck.loadedKmpl : truck.emptyKmpl;
     return sum + stop.legKm / kmpl;
   }, 0);
-  return Math.ceil((litres * 1.06) / 5) * 5;
+  return Math.ceil((litres * (1 + truck.reservePct / 100)) / 5) * 5;
 }
 
-export function validateStops(stops: RouteStop[]) {
+/** The server's own rule (`validateStops` in calc.ts there): an offloading point may be left until its drop is confirmed. */
+export function validateStops(stops: RouteStop[], options: { tripsWithoutCargo?: boolean } = {}) {
   if (stops.length < 2) return "Add the stops for this trip.";
   if (stops[0].kind !== "start") return "The first stop is the start.";
   if (stops.at(-1)?.kind !== "end") return "The last stop is the end.";
   const load = stops.findIndex((stop) => stop.kind === "load");
   const offload = stops.findIndex((stop) => stop.kind === "offload");
-  if (load < 0) return "Add a loading point.";
-  if (offload < 0) return "Add an offloading point.";
-  if (offload < load) return "Offloading comes after loading.";
   if (stops.some((stop) => !stop.placeId)) return "Choose a place for every stop.";
+  if (load < 0 && !options.tripsWithoutCargo) return "Add a loading point.";
+  if (offload >= 0 && load >= 0 && offload < load) return "Offloading comes after loading.";
   return null;
 }
 
@@ -298,21 +298,31 @@ export function measureFuel(product: Product, input: {
 
 export const volume20 = (measure?: Measure) => measure?.certStd20L ?? measure?.std20L;
 
-export function shortageFor(data: AppData, consignment: Consignment) {
-  const product = byId(data.products, consignment.productId);
-  if (!product) return undefined;
+/** A shortage policy from the masters, as the server reads it. */
+export interface ShortageRule { productId?: string; productGroupId?: string; allowanceKind?: string; allowanceValue?: number; bearer?: string; driverSharePercent?: number; pricePerUnit?: { amountMinor: number; currencyId: string } }
+
+/**
+ * What would be recorded as short once everything loaded came off: `loaded` and `delivered` in the goods' own unit, fuel
+ * in litres at 20 °C. The allowance is the shortage policy's, else the goods', else the company's default, the same
+ * order the server uses, so what is shown while typing is what is recorded (#280).
+ */
+export function shortageOf(data: AppData, productId: string | undefined, loaded: number | undefined, delivered: number | undefined, policies: ShortageRule[] = []) {
+  const product = byId(data.products, productId);
+  if (!product || loaded == null || delivered == null) return undefined;
   const fuel = product.kind === "fuel";
-  const loaded = fuel ? volume20(consignment.load) : consignment.load.qty;
-  const delivered = fuel ? volume20(consignment.delivered) : consignment.delivered?.qty;
-  if (loaded == null || delivered == null) return undefined;
+  const policy = policies.find((p) => p.productId === product.id) ?? policies.find((p) => !p.productId && p.productGroupId && p.productGroupId === product.groupId);
   // The same rule as the API: fuel in whole litres at 20 °C, other cargo in its own unit.
   const places = fuel ? 0 : product.decimals;
   const lossL = Math.max(0, round(loaded - delivered, places));
-  const pct = product.shortagePct ?? 0.3;
+  const pct = policy?.allowanceValue != null
+    ? policy.allowanceKind === "absolute" ? round((policy.allowanceValue / (loaded || 1)) * 100, 4) : policy.allowanceValue
+    : product.shortagePct ?? data.settings.shortageAllowancePct;
   const allowanceL = round((loaded * pct) / 100, places);
   const netShortL = Math.max(0, round(lossL - allowanceL, places));
   // The product's shortage price; with none set, nothing is charged rather than a made-up rate.
-  const pricePerL = product.shortagePricePerL ?? 0;
+  const priced = policy?.pricePerUnit && data.currencies?.find((c) => c.id === policy.pricePerUnit!.currencyId);
+  const share = policy?.bearer === "company" ? 0 : policy?.bearer === "shared" ? (policy.driverSharePercent ?? 50) / 100 : 1;
+  const pricePerL = (priced ? toBase(data, policy!.pricePerUnit!.amountMinor / 10 ** priced.minorUnits, priced.code) : product.shortagePricePerL ?? 0) * share;
   return {
     unit: fuel ? "L" : product.unit,
     loaded20L: loaded,
@@ -326,6 +336,7 @@ export function shortageFor(data: AppData, consignment: Consignment) {
     status: netShortL > 0 ? ("pending" as const) : ("none" as const),
   };
 }
+
 
 /* ---------- Money ---------- */
 
@@ -554,7 +565,8 @@ export function fuelNow(data: AppData, trip: Trip) {
   for (let i = 1; i < trip.stops.length; i++) {
     const legStart = cum[i - 1];
     const covered = Math.max(0, Math.min(km, cum[i]) - legStart);
-    used += covered / (legLoaded(trip.stops, i) ? truck.loadedKmpl : truck.emptyKmpl);
+    const kmpl = legLoaded(trip.stops, i) ? truck.loadedKmpl || truck.emptyKmpl : truck.emptyKmpl || truck.loadedKmpl;
+    if (kmpl) used += covered / kmpl;
   }
   return Math.max(0, round(truck.fuelL - used, 0));
 }

@@ -97,6 +97,15 @@ export async function acknowledgeDocument(driverId: unknown, kind: string, readi
   }, ctx);
 }
 
+/** The consignment a delivery note is for when the driver didn't say: the one dropped next on the route. */
+async function nextDrop(trip: Plain, chosen?: string) {
+  if (chosen) return { _id: chosen };
+  const order = new Map(((trip.stops ?? []) as Plain[]).map((s, i) => [String(s._id), i]));
+  const drops = (await Consignment.find({ tripId: trip._id, loadedAt: { $exists: true }, status: { $nin: ['cancelled', 'draft', 'written_off'] } }).select('legs').lean<Plain[]>())
+    .flatMap((c) => ((c.legs ?? []) as Plain[]).filter((l) => l.kind === 'drop' && l.status === 'planned').map((l) => ({ _id: c._id, at: order.get(String(l.stopId)) ?? Number.MAX_SAFE_INTEGER })));
+  return drops.sort((a, b) => a.at - b.at)[0];
+}
+
 export async function sendDocument(input: DocumentInput, ctx: OpsContext) {
   need(ctx, 'driver-documents', 'create');
   const at = new Date();
@@ -165,7 +174,7 @@ export async function sendDocument(input: DocumentInput, ctx: OpsContext) {
         },
       };
     } else if (trip && reading && input.kind === 'delivery' && reading.docNo) {
-      const open = await Consignment.findOne({ tripId: trip._id, delivered: { $exists: false } }).select('_id').lean();
+      const open = await nextDrop(trip, input.consignmentId);
       if (open) {
         confirm = {
           label: 'Confirm delivery', tone: 'primary',

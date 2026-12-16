@@ -87,6 +87,8 @@ const tripSchema = new Schema<any>({
   fuelBudgetL: { type: Number, min: 0, default: 0 },
   cashBudget: { type: moneySchema, required: true },
   openingFuelL: { type: Number, min: 0, default: 0 },
+  /** The truck's reading when it left, so the trip's km are added to it once, whatever reading is taken on the way. */
+  odometerStartKm: { type: Number, min: 0 },
   dispatchedAt: Date,
   endedAt: Date,
   closingFuelL: { type: Number, min: 0 },

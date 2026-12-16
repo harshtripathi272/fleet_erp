@@ -642,7 +642,7 @@ describe('the consignment report (#135 Part 4)', () => {
     ] }, true, owner);
     for (const stop of t.stops) if (stop.kind === 'load' || stop.kind === 'offload') await recordStop(t, stop, (c) => fuel(c.lines[0] && c.number.endsWith('1') ? 20000 : 10000));
     const report = ok(await as(owner).get('/consignments/report', { tripId: t.id }));
-    assert.deepEqual(report.columns.map((c: { key: string }) => c.key), ['tripNo', 'vehicleNo', 'invoiceDate', 'lrNo', 'product', 'quantity', 'unit', 'route', 'leadKm']);
+    assert.deepEqual(report.columns.map((c: { key: string }) => c.key), ['tripNo', 'vehicleNo', 'invoiceDate', 'lrNo', 'product', 'loadedQty', 'deliveredQty', 'unit', 'route', 'leadKm']);
     assert.equal(report.rows.length, 2);
     assert.ok(report.rows.every((r: Record<string, unknown>) => r.tripNo && r.vehicleNo && r.product && r.route && r.invoiceDate));
     assert.ok(report.rows.some((r: Record<string, unknown>) => r.lrNo === 'LR-0091'));

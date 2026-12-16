@@ -72,6 +72,9 @@ async function store(name: string, body: Buffer, actorId: string, use: { entity:
   return { fileId: String(file._id) };
 }
 
+/** Every drop's delivery note: a split delivery has one per drop. */
+const podNumbers = (c: Plain) => [...new Set(((c.legs ?? []) as Plain[]).map((l) => (l.pod as Plain | undefined)?.number).filter(Boolean))].join(', ');
+
 const fileName = (prefix: string, number: unknown) => `${prefix} ${String(number ?? '').replace(/[\\/:*?"<>|]+/g, '-')}.pdf`;
 
 /** The trip sheet as a PDF. */
@@ -115,18 +118,20 @@ export async function tripSheetPdf(tripId: string, can: Parameters<typeof tripSh
     } else if (section === 'load') {
       blocks.push({ kind: 'heading', text: label ?? 'Load' }, {
         kind: 'table',
-        columns: [{ label: 'Consignment', width: 2 }, { label: 'Product', width: 2 }, { label: 'Invoice', width: 2 }, { label: 'Loaded', width: 2, align: 'right' }, { label: 'Delivered', width: 2, align: 'right' }, { label: 'Delivery note', width: 2 }, { label: 'Shortage', width: 1.6, align: 'right' }],
-        rows: (sheet.consignments as Plain[]).map((c) => {
+        columns: [{ label: 'Consignment', width: 2 }, { label: 'Product', width: 2 }, { label: 'Invoice', width: 2 }, { label: 'Loaded', width: 2, align: 'right' }, { label: 'Delivered', width: 2, align: 'right' }, { label: 'Refused', width: 1.6, align: 'right' }, { label: 'Delivery note', width: 2 }, { label: 'Shortage', width: 1.6, align: 'right' }],
+        rows: (sheet.consignments as Plain[]).filter((c) => c.status !== 'cancelled').map((c) => {
           const shortage = c.shortage as Plain | undefined;
-          return [String(c.number), products.get(String(c.productId)) ?? '', String(c.invoiceNo ?? ''), measure(c.load as Plain), measure(c.delivered as Plain), String((c.delivered as Plain | undefined)?.podNo ?? ''), shortage ? measure({ qty: shortage.netShortL ?? 0, unit: shortage.unit ?? 'L' }) : '—'];
+          const refused = (c.refusals ?? []) as Plain[];
+          return [String(c.number), products.get(String(c.productId)) ?? '', String(c.invoiceNo ?? ''), measure(c.load as Plain), measure(c.delivered as Plain), refused.length ? measure({ qty: refused.reduce((s, r) => s + Number(r.qty ?? 0), 0), unit: refused[0]!.unit }) : '—', podNumbers(c), shortage ? measure({ qty: shortage.netShortL ?? 0, unit: shortage.unit ?? 'L' }) : '—'];
         }),
       });
     } else if (section === 'movement') {
       const rows: string[][] = [];
+      const issuedL = sheet.requests.filter((r) => r.kind === 'fuel' && r.status === 'issued').reduce((s, r) => s + Number(r.litres ?? 0), 0);
       for (const s of stops) rows.push([STOP_LABEL[s.kind] ?? s.kind, await placeName(s.placeId), when(s.arrivedAt), when(s.leftAt), `${Fmt.number(Math.round(Number(s.legKm ?? 0)))} km`]);
       blocks.push({ kind: 'heading', text: label ?? 'Vehicle movement' }, {
         kind: 'table', columns: [{ label: 'Stop', width: 1.4 }, { label: 'Place', width: 3 }, { label: 'Arrived', width: 2.4 }, { label: 'Left', width: 2.4 }, { label: 'Leg', width: 1.2, align: 'right' }], rows,
-      }, { kind: 'facts', rows: [['Fuel at start', trip.openingFuelL != null ? litres(Number(trip.openingFuelL)) : '—'], ['Fuel at end', trip.closingFuelL != null ? litres(Number(trip.closingFuelL)) : '—']] });
+      }, { kind: 'facts', rows: [['In the tank before fuelling', trip.openingFuelL != null ? litres(Number(trip.openingFuelL)) : '—'], ['Fuel issued', litres(issuedL)], ['Fuel at end', trip.closingFuelL != null ? litres(Number(trip.closingFuelL)) : '—']] });
     } else if (section === 'money') {
       const requests: string[][] = [];
       for (const r of sheet.requests) requests.push([String(r.number), r.kind === 'fuel' ? 'Fuel' : 'Advance', r.kind === 'fuel' ? litres(Number(r.litres ?? 0)) : await money(r.amount), String(r.status === 'issued' ? 'paid' : r.status), [r.medium, r.reference].filter(Boolean).join(' ')]);

@@ -1639,6 +1639,10 @@
   background: var(--brass-50);
   color: var(--brass);
 }
+/* The narrowest phones: the page's name fits beside the WhatsApp button. */
+@media (max-width: 400px) {
+  .topbar h1 { font-size: 20px; }
+}
 
 /* A form's own message beside the field it is about (a payment with no method chosen, an amount that won't post). */
 .field-error { color: var(--rust); margin: 6px 0 0; font-size: 13px; }

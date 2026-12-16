@@ -85,7 +85,8 @@ function bodyFrom(f: Form, base: { id: string; minorUnits: number } | undefined)
   };
 }
 
-export function ConsignmentDrawer({ id, tripId, onClose }: { id?: string; tripId: string; onClose: () => void }) {
+/** `paperFor`: opened to add the paper of one pickup or drop, so it starts on Papers with that one chosen. */
+export function ConsignmentDrawer({ id, tripId, paperFor, onClose }: { id?: string; tripId: string; paperFor?: string; onClose: () => void }) {
   const { data, toast, me } = useApp();
   // Revenue is money: only for those who may see it. A rate typed while booking is anyone's (#151, Q9).
   const decidesRates = can(me, "consignment-revenue", "update");
@@ -100,7 +101,7 @@ export function ConsignmentDrawer({ id, tripId, onClose }: { id?: string; tripId
   const base = data.baseCurrency;
   const saved = useMemo(() => formFrom(c, trip?.customerId ?? "", base?.minorUnits ?? 2, data.currencies ?? [], base?.id ?? ""), [c, trip?.customerId, base?.minorUnits, base?.id, data.currencies]);
   const [form, setForm] = useState<Form>(saved);
-  const [tab, setTab] = useState<Tab>("details");
+  const [tab, setTab] = useState<Tab>(paperFor ? "documents" : "details");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [cancelling, setCancelling] = useState(false);
@@ -277,7 +278,7 @@ export function ConsignmentDrawer({ id, tripId, onClose }: { id?: string; tripId
           )}
 
           {tab === "legs" && c && <Legs data={data} c={c} splittable={maySplit(c, types.data)} onSplit={() => setSplitting("split")} onChange={() => setSplitting("change")} />}
-          {tab === "documents" && c && <Papers data={data} c={c} onAdded={() => void after("Paper added.")} />}
+          {tab === "documents" && c && <Papers data={data} c={c} legId={paperFor} onAdded={() => void after("Paper added.")} />}
           {tab === "revenue" && c?.revenue && <RevenuePanel c={c} onChanged={() => after("Revenue updated.")} />}
           {tab === "history" && c && <Timeline data={data} c={c} />}
         </>
@@ -373,10 +374,10 @@ function Legs({ data, c, splittable, onSplit, onChange }: { data: ReturnType<typ
 }
 
 /** The office adds a paper it holds, or one to follow, to a pickup or drop (#102: a truck waited for an invoice nobody could add). */
-function AddPaper({ c, onAdded }: { c: Cn; onAdded: () => void }) {
+function AddPaper({ c, leg: first, onAdded }: { c: Cn; leg?: string; onAdded: () => void }) {
   const { data, toast } = useApp();
   const types = useQuery({ queryKey: ["consignment-document-types"], queryFn: () => api<Rec[]>("/consignment-document-types", { query: { status: "active", limit: 100 } }).catch(() => []) });
-  const [legId, setLegId] = useState(c.legs.find((l) => l.kind === "pickup")?.id ?? "");
+  const [legId, setLegId] = useState(first ?? c.legs.find((l) => l.kind === "pickup")?.id ?? "");
   const [documentTypeId, setType] = useState("");
   const [number, setNumber] = useState("");
   const [date, setDate] = useState("");
@@ -421,12 +422,12 @@ function AddPaper({ c, onAdded }: { c: Cn; onAdded: () => void }) {
   );
 }
 
-function Papers({ data, c, onAdded }: { data: ReturnType<typeof useApp>["data"]; c: Cn; onAdded: () => void }) {
+function Papers({ data, c, legId, onAdded }: { data: ReturnType<typeof useApp>["data"]; c: Cn; legId?: string; onAdded: () => void }) {
   const where = (legId?: string) => {
     const l = c.legs.find((x) => x.id === legId);
     return l ? `${l.kind === "pickup" ? "Pickup" : "Drop"} at ${l.placeId ? placeName(data, l.placeId) : "a place to be confirmed"}` : "The consignment";
   };
-  if (!c.documents.length) return <><Empty title="No papers yet">The loading invoice, weighbridge ticket, delivery note and proof of delivery appear here as they are recorded.</Empty><AddPaper c={c} onAdded={onAdded} /></>;
+  if (!c.documents.length) return <><Empty title="No papers yet">The loading invoice, weighbridge ticket, delivery note and proof of delivery appear here as they are recorded.</Empty><AddPaper c={c} leg={legId} onAdded={onAdded} /></>;
   return (
     <>
     <div className="table-frame">
@@ -446,8 +447,7 @@ function Papers({ data, c, onAdded }: { data: ReturnType<typeof useApp>["data"];
         </tbody>
       </table>
     </div>
-  
-    <AddPaper c={c} onAdded={onAdded} />
+    <AddPaper c={c} leg={legId} onAdded={onAdded} />
     </>
   );
 }

@@ -1,8 +1,9 @@
 import { baseCurrencyCode, num } from "../ui/format";
-import { byId, driverBalance, funding, volume20, whereIs } from "./calc";
+import { isLoaded, tripCns } from "../consignments/model";
+import { byId, driverBalance, funding, whereIs } from "./calc";
 import { closedAt, firstName, litres, money, placeName, toSettle, inBase } from "./helpers";
 import type { AppData, Desk, Role, Trip } from "./types";
-import { stageName, stageOn } from "./words";
+import { stageName, stageOn, wl } from "./words";
 
 export type StageId = "plan" | "funding" | "loading" | "transit" | "offloading" | "close" | "settle";
 export const STAGES: { id: StageId; label: string }[] = [
@@ -25,6 +26,8 @@ export type Move =
   | "dispatch"
   | "confirm-load"
   | "confirm-delivery"
+  | "place-drop"
+  | "refusal"
   | "shortage"
   | "end"
   | "expenses"
@@ -79,9 +82,9 @@ function workedStep(data: AppData, trip: Trip): NextStep {
   const driver = byId(data.drivers, trip.driverId);
   const who = firstName(driver?.name) || "The driver";
   const load = trip.stops.find((s) => s.kind === "load");
-  const offload = trip.stops.find((s) => s.kind === "offload");
   const requests = whereIs(data.requests, "tripId", trip.id);
   const consignments = whereIs(data.consignments, "tripId", trip.id);
+  const cns = tripCns(data.cns ?? [], trip.id);
   const docs = whereIs(data.docs, "tripId", trip.id).filter((d) => d.status === "new");
 
   if (trip.cancelledAt)
@@ -102,7 +105,7 @@ function workedStep(data: AppData, trip: Trip): NextStep {
     const pending = requests.find((r) => r.status === "pending");
     const approved = requests.find((r) => r.status === "approved");
     const describe = (r: (typeof requests)[number]) =>
-      `${r.kind === "fuel" ? "fuel" : "advance"} ${r.kind === "fuel" ? litres(r.amount) : money(r.amount, r.currency)}`;
+      r.kind === "fuel" ? `${litres(r.amount)} of fuel` : `${money(r.amount, r.currency)} advance`;
     if (pending)
       return {
         actor: "finance",
@@ -172,7 +175,7 @@ function workedStep(data: AppData, trip: Trip): NextStep {
   }
 
   if (!trip.endedAt) {
-    const loaded = consignments.length > 0;
+    const loaded = cns.some(isLoaded);
     if (!loaded) {
       const doc = docs.find((d) => d.kind === "loading");
       if (doc)
@@ -207,7 +210,7 @@ function workedStep(data: AppData, trip: Trip): NextStep {
       };
     }
     // Some loaded but a pickup still to come (#135, #102): still loading, at the next pickup's stop.
-    const toLoad = data.cns.filter((c) => c.tripId === trip.id && c.status !== "cancelled").flatMap((c) => c.legs.filter((l) => l.kind === "pickup" && l.status === "planned").map((l) => ({ c, l })));
+    const toLoad = cns.flatMap((c) => c.legs.filter((l) => l.kind === "pickup" && l.status === "planned").map((l) => ({ c, l })));
     if (toLoad.length) {
       const stopIndex = (stopId: string | null) => trip.stops.findIndex((s) => s.id === stopId);
       const next = [...toLoad].sort((x, y) => stopIndex(x.l.stopId) - stopIndex(y.l.stopId))[0]!;
@@ -234,8 +237,8 @@ function workedStep(data: AppData, trip: Trip): NextStep {
       };
     }
     // Drops still to come (#135, #102): the trip goes on to the next drop's stop, one by one, until the last.
-    const toDrop = data.cns.filter((c) => c.tripId === trip.id && c.status !== "cancelled").flatMap((c) => c.legs.filter((l) => l.kind === "drop" && l.status === "planned").map((l) => ({ c, l })));
-    if (toDrop.length && data.cns.some((c) => c.tripId === trip.id && c.legs.some((l) => l.kind === "drop" && l.stopId))) {
+    const toDrop = cns.flatMap((c) => c.legs.filter((l) => l.kind === "drop" && l.status === "planned").map((l) => ({ c, l })));
+    if (toDrop.length) {
       const stopIndex = (stopId: string | null) => (stopId ? trip.stops.findIndex((s) => s.id === stopId) : Infinity);
       const next = [...toDrop].sort((x, y) => stopIndex(x.l.stopId) - stopIndex(y.l.stopId))[0]!;
       const stop = trip.stops.find((s) => s.id === next.l.stopId);
@@ -243,7 +246,7 @@ function workedStep(data: AppData, trip: Trip): NextStep {
       const numbers = here.map((x) => x.c.number).join(", ");
       if (!stop) {
         return {
-          actor: "operations", stage: "offloading", move: "none",
+          actor: "operations", stage: "offloading", move: "place-drop",
           title: `Say where ${numbers} is dropped`, waiting: `Operations is placing the drop of ${numbers}`,
           detail: "Its drop is to be confirmed: split the delivery or choose the place", since: next.c.loadedAt ?? undefined,
         };
@@ -269,46 +272,11 @@ function workedStep(data: AppData, trip: Trip): NextStep {
         since: next.c.loadedAt ?? undefined,
       };
     }
-    const open = consignments.find((c) => !c.delivered);
-    if (open) {
-      const doc = docs.find((d) => d.kind === "delivery");
-      if (doc)
-        return {
-          actor: "operations",
-          stage: "offloading",
-          move: "confirm-delivery",
-          title: "Confirm the delivery",
-          waiting: "Operations is checking the delivery note",
-          detail: `${who} sent ${doc.read?.docNo ?? "the delivery note"}`,
-          since: doc.at,
-          refId: doc.id,
-        };
-      if (offload?.arrivedAt)
-        return {
-          actor: "driver",
-          stage: "offloading",
-          move: "none",
-          title: "Send the delivery note",
-          waiting: `Waiting for ${who}'s delivery note`,
-          detail: `At ${placeName(data, offload.placeId)}`,
-          since: offload.arrivedAt,
-        };
-      const product = byId(data.products, open.productId);
-      return {
-        actor: "road",
-        stage: "transit",
-        move: "none",
-        title: `Driving to ${placeName(data, offload?.placeId)}`,
-        waiting: `Driving to ${placeName(data, offload?.placeId)}`,
-        detail: `${product?.kind === "fuel" ? litres(volume20(open.load) ?? open.load.qty) + " at 20 °C" : `${open.load.qty} ${open.load.unit}`} of ${product?.name.toLowerCase()}`,
-        since: open.loadedAt,
-      };
-    }
     // Goods refused at a drop wait for a decision before the trip closes (#102).
-    const refused = data.cns.filter((c) => c.tripId === trip.id && (c.refusals ?? []).some((r) => r.status === "to_decide"));
+    const refused = cns.filter((c) => (c.refusals ?? []).some((r) => r.status === "to_decide"));
     if (refused.length)
       return {
-        actor: "operations", stage: "offloading", move: "none",
+        actor: "operations", stage: "offloading", move: "refusal",
         title: `Say what happens to what was refused on ${refused.map((c) => c.number).join(", ")}`,
         waiting: "Operations is deciding on goods the customer refused",
         detail: "Bring it back, write it off, charge the driver or claim it from the supplier", since: refused[0]!.deliveredAt ?? undefined,
@@ -321,7 +289,7 @@ function workedStep(data: AppData, trip: Trip): NextStep {
       title: "End the trip and free the truck",
       waiting: "Operations is closing the trip",
       detail: `Record the fuel left in the tank at ${placeName(data, end.placeId)}`,
-      since: consignments.map((c) => c.delivered?.at ?? "").sort().at(-1),
+      since: cns.map((c) => c.deliveredAt ?? "").sort().at(-1) || undefined,
     };
   }
 
@@ -373,6 +341,9 @@ function workedStep(data: AppData, trip: Trip): NextStep {
   };
 }
 
+/** "Waiting for Operations", "Waiting for the driver": who the trip waits on, for everyone else. */
+export const waitingFor = (data: AppData, actor: Actor) => `Waiting for ${actor === "driver" ? `the ${wl(data, "driver")}` : actor === "owner" ? "the Owner" : ACTOR_NAME[actor]}`;
+
 /** Where a stage sits among the stages the company works; with no data, among all of them. */
 export function stageIndex(stage: StageId, data?: AppData) {
   return (data ? visibleStages(data) : STAGES).findIndex((s) => s.id === stage);
@@ -381,14 +352,17 @@ export function stageIndex(stage: StageId, data?: AppData) {
 /** When each stage finished, for the stepper. */
 export function stageTimes(data: AppData, trip: Trip): Partial<Record<StageId, string>> {
   const out: Partial<Record<StageId, string>> = {};
-  const consignments = whereIs(data.consignments, "tripId", trip.id);
+  const cns = tripCns(data.cns ?? [], trip.id);
+  const ofKind = (kind: "pickup" | "drop") => cns.flatMap((c) => c.legs.filter((l) => l.kind === kind && l.status !== "skipped"));
+  const pickups = ofKind("pickup"), drops = ofKind("drop");
+  const lastOf = (legs: typeof drops) => legs.map((l) => l.recordedAt ?? "").sort().at(-1) || undefined;
   if (trip.driverId && trip.stops.length) out.plan = trip.createdAt;
   if (trip.dispatchedAt) out.funding = trip.dispatchedAt;
-  if (consignments.length) out.loading = consignments[0].loadedAt;
-  const delivered = consignments.length && consignments.every((c) => c.delivered);
-  const offload = trip.stops.find((s) => s.kind === "offload");
-  if (offload?.arrivedAt && consignments.length) out.transit = offload.arrivedAt;
-  if (delivered) out.offloading = consignments.map((c) => c.delivered!.at).sort().at(-1);
+  // Each stage is done when its last pickup or drop is, so a trip with three drops isn't through transit at the first.
+  if (pickups.length && pickups.every((l) => l.status === "done")) out.loading = lastOf(pickups);
+  const lastOffload = trip.stops.filter((s) => s.kind === "offload").at(-1);
+  if (lastOffload?.arrivedAt && out.loading) out.transit = lastOffload.arrivedAt;
+  if (drops.length && drops.every((l) => l.status === "done")) out.offloading = lastOf(drops);
   if (trip.endedAt) out.close = trip.endedAt;
   if (trip.settlementId) out.settle = byId(data.settlements, trip.settlementId)?.postedAt;
   return out;
@@ -433,7 +407,7 @@ export function queueFor(data: AppData, desk: Desk): QueueItem[] {
         items.push({
           key: r.id,
           tripId: trip.id,
-          title: `${r.status === "pending" ? "Approve" : "Pay"} the ${r.kind === "fuel" ? "fuel" : "advance"} ${r.kind === "fuel" ? litres(r.amount) : money(r.amount, r.currency)}`,
+          title: `${r.status === "pending" ? "Approve" : "Pay"} the ${r.kind === "fuel" ? `${litres(r.amount)} of fuel` : `${money(r.amount, r.currency)} advance`}`,
           detail: `${trip.no}${trip.dispatchedAt ? " · on the road" : ""} · ${r.reason ?? r.no}`,
           since: r.trail.at(-1)?.at,
           move: r.status === "pending" ? "approve" : "issue",
@@ -482,7 +456,7 @@ export function queueFor(data: AppData, desk: Desk): QueueItem[] {
         items.push({
           key: r.id,
           tripId: trip.id,
-          title: `Approve the ${r.kind === "fuel" ? "fuel" : "advance"} ${r.kind === "fuel" ? litres(r.amount) : money(r.amount, r.currency)}`,
+          title: `Approve the ${r.kind === "fuel" ? `${litres(r.amount)} of fuel` : `${money(r.amount, r.currency)} advance`}`,
           detail: `${trip.no}${trip.dispatchedAt ? " · on the road" : ""} · ${r.reason ?? r.no}`,
           since: r.trail.at(-1)?.at,
           move: "owner-approve",
@@ -509,11 +483,11 @@ export function queueFor(data: AppData, desk: Desk): QueueItem[] {
 }
 
 /**
- * The stop that holds the truck (#102): the first one with a pickup or drop still to record. On a trip of the old
- * kind, the loading stop until it is loaded, then the offloading stop until delivered. -1 when nothing holds it.
+ * The stop that holds the truck (#102): the first one with a pickup or drop still to record. With no consignment yet,
+ * the loading stop. -1 when nothing holds it.
  */
 export function holdingStop(data: AppData, trip: Trip): number {
-  const cns = data.cns.filter((c) => c.tripId === trip.id && c.status !== "cancelled");
+  const cns = tripCns(data.cns, trip.id);
   // A trip with consignments is held by their planned pickups and drops, found by stop or else by place; once every
   // one is done nothing holds it, so the last stop (the yard, the end) can be marked (#102 walk).
   if (cns.length) {
@@ -521,8 +495,5 @@ export function holdingStop(data: AppData, trip: Trip): number {
     const indexes = cns.flatMap((c) => c.legs.filter((l) => l.status === "planned").map((l) => stopOf(l as { stopId?: string; placeId?: string }))).filter((i) => i >= 0);
     return indexes.length ? Math.min(...indexes) : -1;
   }
-  const consignments = whereIs(data.consignments, "tripId", trip.id);
-  if (!consignments.length) return trip.stops.findIndex((s) => s.kind === "load");
-  if (consignments.some((c) => !c.delivered)) return trip.stops.findIndex((s) => s.kind === "offload");
-  return -1;
+  return trip.stops.findIndex((s) => s.kind === "load");
 }

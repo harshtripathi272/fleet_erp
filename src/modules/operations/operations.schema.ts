@@ -299,6 +299,8 @@ export type NominationUpdateInput = Partial<NominationInput> & { version: number
 
 export const acceptSchema = z.strictObject({ customerReply: z.boolean().default(false) }).default({ customerReply: false });
 export type AcceptInput = z.infer<typeof acceptSchema>;
+export const cancelNominationSchema = z.strictObject({ reason: reasonText.optional(), tellCustomer: z.boolean().default(false) }).default({ tellCustomer: false });
+export type CancelNominationInput = z.infer<typeof cancelNominationSchema>;
 export const convertSchema = z.strictObject({ routeId: objectId.optional(), offloadPlaceId: objectId.optional() });
 export type ConvertInput = z.infer<typeof convertSchema>;
 

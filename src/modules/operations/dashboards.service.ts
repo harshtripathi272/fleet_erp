@@ -11,6 +11,10 @@ import { Message, Activity, ThreadRead } from './models/message.model.js';
 import { DriverAccount, Expense, Nomination, Settlement } from './models/money.model.js';
 import { TO_SETTLE, Trip } from './models/trip.model.js';
 import { baseCurrency, present, type OpsContext } from './support.js';
+import { perTenant } from '../../core/tenancy/context.js';
+import { using } from '../connections/connections.service.js';
+import { freightSettings } from '../freight/settings.js';
+import { refreshProfit } from '../freight/profit/profit.service.js';
 import { presentTrip } from './trips.service.js';
 import { threadFilter, type Viewer } from './messages.service.js';
 
@@ -142,6 +146,34 @@ async function carriedBalances(keptTripIds: unknown[], from: Date) {
   return Object.fromEntries(totals);
 }
 
+/** One pass at a time per company. */
+const working = perTenant<boolean>(() => false);
+
+/**
+ * Brings the profit kept on trips up to date for the trips list (Company → Freight, "Revenue and profit on the trips
+ * list"): a trip whose money or consignments changed after its figures were worked out gets them again. It runs after
+ * the answer has gone, so the desks never wait for it; each trip it changes comes with the next sync.
+ */
+async function freshenProfits(trips: Plain[], records: Plain[]) {
+  if (working.get()) return;
+  const changed = new Map<string, number>();
+  for (const r of records) if (r.tripId) changed.set(String(r.tripId), Math.max(changed.get(String(r.tripId)) ?? 0, new Date(r.updatedAt as string).getTime()));
+  const loaded = new Map(trips.map((t) => [String(t._id), t]));
+  const missing = [...changed.keys()].filter((k) => !loaded.has(k));
+  if (missing.length) for (const t of await Trip.find({ _id: { $in: missing } }).select('profit').lean<Plain[]>()) loaded.set(String(t._id), t);
+  const stale = [...loaded.values()].filter((t) => {
+    const at = (t.profit as Plain | undefined)?.at as Date | undefined;
+    return !t.cancelledAt && (!at || at.getTime() < (changed.get(String(t._id)) ?? 0));
+  });
+  if (!stale.length) return;
+  working.set(true);
+  try {
+    for (const t of stale) await refreshProfit(String(t._id));
+  } finally {
+    working.set(false);
+  }
+}
+
 /** How far each sync looks back past the last one, for writes that were still saving when it read. */
 const SYNC_OVERLAP_MS = 10_000;
 
@@ -174,8 +206,14 @@ export async function sync(since: Date | undefined, viewer: Viewer, fromInput?: 
     read('messages', async () => (await Message.find({ ...changed, ...threadFilter(viewer) }).sort({ at: -1, _id: -1 }).limit(since ? 2000 : 1000).lean()).reverse().map(present)),
     read('activity', async () => (await Activity.find(changed).sort({ at: -1 }).limit(since ? 2000 : 500).lean()).map(present)),
   ]);
+  if (can('trip-profit', 'sensitive') && (await freightSettings()).showProfitOnTripList) {
+    void freshenProfits(keptTrips as Plain[], [...requests, ...consignments, ...expenses] as Plain[]).catch(() => undefined);
+  }
   // Only on the first load: what's left out doesn't change once it's that old.
   const history = since ? undefined : { from: from.toISOString(), older: Boolean(await Trip.exists(old)), carried: can('settlements', 'read') ? await carriedBalances(keptIds, from) : {} };
   const reads = (await ThreadRead.find({ userId }).lean()).map((r) => ({ thread: r.thread, at: r.at }));
-  return { serverTime, since: since ?? null, ...(history ? { history } : {}), currency: await baseCurrency().catch(() => null), trips, requests, documents, consignments, expenses, settlements, nominations, vehicleStates, driverAccounts, messages, activity, reads };
+  // Whether a WhatsApp message really goes out, so the screens don't say someone was told when nothing was sent (#201).
+  const whatsapp = since ? undefined : await using('whatsapp');
+  const channels = whatsapp && { whatsapp: whatsapp.via === 'simulated' || whatsapp.provider.simulated ? 'simulated' : 'live' };
+  return { serverTime, since: since ?? null, ...(history ? { history } : {}), ...(channels ? { channels } : {}), currency: await baseCurrency().catch(() => null), trips, requests, documents, consignments, expenses, settlements, nominations, vehicleStates, driverAccounts, messages, activity, reads };
 }

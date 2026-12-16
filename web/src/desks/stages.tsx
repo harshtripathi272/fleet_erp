@@ -7,9 +7,11 @@ import { AnimatePresence, motion } from "motion/react";
 import { ArrowRight, Check, CircleDollarSign, Clock, Droplets, FileText, Fuel, MapPin, Pause, Play, Plus, RotateCcw, Send, Trash2, Undo2, Upload } from "lucide-react";
 import { useApp } from "../store";
 import { can, useMay } from "../api/session";
-import { byId, carriedIn, round, settledCash, cumulativeKm, driverBalance, fuelEstimate, fuelNow, funding, leg, legLoaded, measureFuel, shortageFor, toBase, tripFuelUsed, tripHours, tripKm, validateStops, volume20 } from "../domain/calc";
-import { activeTrip, placeName } from "../domain/helpers";
-import type { NextStep, StageId } from "../domain/turn";
+import { byId, carriedIn, round, settledCash, cumulativeKm, driverBalance, fuelEstimate, fuelNow, funding, leg, legLoaded, measureFuel, toBase, tripFuelUsed, tripHours, tripKm, validateStops } from "../domain/calc";
+import { activeTrip, onWhatsApp, placeName } from "../domain/helpers";
+import { holdingStop, nextStep, type NextStep, type StageId } from "../domain/turn";
+import { tripCns } from "../consignments/model";
+import { useBusy } from "./useBusy";
 import type { Expense,
   AppData,
   Consignment,
@@ -160,7 +162,11 @@ function PlanPanel({ trip }: { trip: Trip }) {
   const set = (patch: Partial<ReturnType<typeof initial>>) => setForm((f) => ({ ...f, ...patch }));
   const busyDrivers = new Set(data.trips.filter((t) => activeTrip(t) && t.id !== trip.id).map((t) => t.driverId));
   const busyTrailers = new Set(data.trips.filter((t) => activeTrip(t) && t.id !== trip.id).map((t) => t.trailerId));
-  const stopsProblem = validateStops(form.stops);
+  const stopsProblem = validateStops(form.stops, data.settings.freight);
+  // Behind another trip, it starts where that one ends; otherwise where the truck is (#102).
+  const before = trip.waiting ? byId(data.trips, trip.startsAfterTripId) : undefined;
+  const startAt = before?.stops.at(-1)?.placeId ?? truck.placeId;
+  const [busy, act] = useBusy();
   const preview = useMemo(() => {
     if (stopsProblem) return undefined;
     const stops = form.stops.map((s, i) => {
@@ -174,7 +180,7 @@ function PlanPanel({ trip }: { trip: Trip }) {
   const useRoute = (id: string) => {
     const r = byId(data.routes, id);
     if (!r) return set({ routeId: "" });
-    const stops = r.stops[0].placeId === truck.placeId ? r.stops : [{ placeId: truck.placeId, kind: "start" as const }, ...r.stops.slice(1)];
+    const stops = !startAt || r.stops[0].placeId === startAt ? r.stops : [{ placeId: startAt, kind: "start" as const }, ...r.stops.slice(1)];
     const f = fuelEstimate({ stops: stops.map((s, i) => ({ ...s, id: String(i), legKm: i ? leg(data, stops[i - 1].placeId, s.placeId).km : 0, legHours: 0 })) }, truck);
     set({ routeId: id, stops, fuelBudgetL: String(r.fuelBudgetL ?? f), cashBudgetBase: String(r.cashBudgetBase) });
   };
@@ -230,7 +236,7 @@ function PlanPanel({ trip }: { trip: Trip }) {
       <Card title="Assignment">
         <div className="grid-3">
           <Field label="Truck">
-            <input value={`${truck.plate} · at ${placeName(data, truck.placeId)}`} disabled />
+            <input value={before ? `${truck.plate} · after ${before.no}, from ${placeName(data, startAt)}` : `${truck.plate} · at ${placeName(data, truck.placeId)}`} disabled />
           </Field>
           <Field label="Driver">
             <select value={form.driverId} onChange={(e) => set({ driverId: e.target.value })}>
@@ -295,7 +301,7 @@ function PlanPanel({ trip }: { trip: Trip }) {
           </select>
         }
       >
-        <StopEditor stops={form.stops} onChange={(stops) => set({ stops, routeId: route && JSON.stringify(stops) === JSON.stringify(route.stops) ? form.routeId : "" })} startLocked={truck.placeId} trip={trip} />
+        <StopEditor stops={form.stops} onChange={(stops) => set({ stops, routeId: route && JSON.stringify(stops) === JSON.stringify(route.stops) ? form.routeId : "" })} startLocked={startAt} trip={trip} />
         {preview ? (
           <div className="route-summary">
             <MiniRoute stops={preview.stops} height={120} />
@@ -341,7 +347,8 @@ function PlanPanel({ trip }: { trip: Trip }) {
             <Button tone="quiet" onClick={() => setForm(initial())}>
               <RotateCcw /> Undo
             </Button>
-            <Button tone="primary" disabled={Boolean(stopsProblem) || !form.driverId} onClick={save}>
+            {(stopsProblem || !form.driverId) && <span className="bad">{!form.driverId ? `Choose the ${wl(data, "driver")}.` : stopsProblem}</span>}
+            <Button tone="primary" busy={busy} disabled={Boolean(stopsProblem) || !form.driverId} onClick={() => void act(save)}>
               Save plan
             </Button>
           </motion.div>
@@ -447,6 +454,12 @@ function FundingPanel({ trip, step }: { trip: Trip; step: NextStep }) {
   const canRequest = may("request.create") && activeTrip(trip) && Boolean(trip.driverId) && trip.stops.length > 0;
   const driver = byId(data.drivers, trip.driverId);
   const truck = byId(data.trucks, trip.truckId)!;
+  // "Covered" only once it is in the tank or the driver's hands; asked for isn't paid (#203, #233).
+  const asked = (kind: "fuel" | "cash") => {
+    const waits = requests.filter((r) => r.kind === kind && ["pending", "owner", "approved"].includes(r.status));
+    return !waits.length ? "" : waits.every((r) => r.status === "approved") ? (kind === "fuel" ? "Approved, waiting to be issued" : "Approved, waiting to be paid") : "Asked for, waiting for approval";
+  };
+  const [asking, ask] = useBusy();
   const both = canRequest && !trip.dispatchedAt && f.fuel.suggested > 0 && f.cash.suggested > 0;
   const mine = step.move === "request" && may("request.create");
   return (
@@ -458,11 +471,12 @@ function FundingPanel({ trip, step }: { trip: Trip; step: NextStep }) {
           </span>
           <Button
             tone="primary"
-            onClick={async () => {
+            busy={asking}
+            onClick={() => void ask(async () => {
               const base = data.baseCurrency?.code ?? "";
               if (await run({ type: "request.create", tripId: trip.id, kind: "fuel", amount: f.fuel.suggested, currency: base }))
                 await run({ type: "request.create", tripId: trip.id, kind: "cash", amount: f.cash.suggested, currency: base }, "Both sent for approval.");
-            }}
+            })}
           >
             <Send /> Request both
           </Button>
@@ -476,17 +490,17 @@ function FundingPanel({ trip, step }: { trip: Trip; step: NextStep }) {
           budget={f.fuel.budget}
           rows={[
             ["Budget", L(f.fuel.budget)],
-            ["In the tank at the start", L(f.fuel.onTruck)],
+            [trip.waiting ? "In the tank when planned" : "In the tank before fuelling", L(f.fuel.onTruck)],
             ["Issued", L(f.fuel.issued)],
             ["Waiting", L(f.fuel.open)],
           ]}
           parts={[
-            { value: f.fuel.onTruck, tone: "base", label: "In the tank at the start" },
+            { value: f.fuel.onTruck, tone: "base", label: "In the tank before fuelling" },
             { value: f.fuel.issued, tone: "issued", label: "Issued" },
             { value: f.fuel.open, tone: "open", label: "Waiting" },
           ]}
           suggested={over ? 0 : f.fuel.suggested}
-          suggestionText={over ? over : f.fuel.suggested ? `Top up ${L(f.fuel.suggested)}` : f.fuel.budget > 0 ? "Covered" : "No budget worked out: the truck has no fuel use figures. Ask for what it needs."}
+          suggestionText={over ? over : f.fuel.suggested ? `Top up ${L(f.fuel.suggested)}` : asked("fuel") || f.fuel.budget > 0 ? asked("fuel") || "Covered" : "No budget worked out: the truck has no fuel use figures. Ask for what it needs."}
           canRequest={canRequest}
           kind="fuel"
           trip={trip}
@@ -515,7 +529,7 @@ function FundingPanel({ trip, step }: { trip: Trip; step: NextStep }) {
             { value: f.cash.open, tone: "open", label: "Waiting" },
           ]}
           suggested={over ? 0 : f.cash.suggested}
-          suggestionText={settled ? `Settled in ${settled.no}` : over ? over : f.cash.suggested ? `Advance ${inBase(f.cash.suggested)}` : f.cash.budget > 0 ? "Covered" : "No budget worked out for this route. Ask for what the driver needs."}
+          suggestionText={settled ? `Settled in ${settled.no}` : over ? over : f.cash.suggested ? `Advance ${inBase(f.cash.suggested)}` : asked("cash") || f.cash.budget > 0 ? asked("cash") || "Covered" : "No budget worked out for this route. Ask for what the driver needs."}
           canRequest={canRequest}
           kind="cash"
           trip={trip}
@@ -575,6 +589,8 @@ function FundCard({
   // A currency with no exchange rate can't be compared with the budget or approved: say so instead of guessing.
   const noRate = kind === "cash" && value > 0 && !Number.isFinite(inBase);
   const over = budget > 0 && inBase > suggested + 0.001;
+  const full = kind === "fuel" && max !== undefined && value > max;
+  const [busy, act] = useBusy();
   const submit = async () => {
     if (await run({ type: "request.create", custom: company.custom, tripId: trip.id, kind, amount: value, currency: kind === "fuel" ? data.baseCurrency?.code ?? "" : currency, reason }, "Sent for approval.")) setReason("");
   };
@@ -585,7 +601,7 @@ function FundCard({
           <span className="fund-icon">{icon}</span>
           {title}
         </h3>
-        <span className={`fund-suggest ${suggested ? "" : "ok"}`}>{suggestionText}</span>
+        <span className={`fund-suggest ${suggestionText === "Covered" || suggestionText.startsWith("Settled") ? "ok" : ""}`}>{suggestionText}</span>
       </header>
       <div className="card-body">
         <Meter total={budget} parts={parts} />
@@ -616,10 +632,11 @@ function FundCard({
                   </select>
                 )}
               </span>
-              <Button tone="primary" disabled={!(value > 0) || noRate || (over && !reason.trim()) || !company.ready} onClick={submit}>
+              <Button tone="primary" busy={busy} disabled={!(value > 0) || noRate || full || (over && !reason.trim()) || !company.ready} onClick={() => void act(submit)}>
                 <Send /> Request
               </Button>
             </div>
+            {full && <p className="form-problem" role="alert">The tank can take {L(max!)} more.</p>}
             {noRate && <p className="signin-error" role="alert">No exchange rate for {currency}. Add one under Masters → Exchange rates.</p>}
             <AnimatePresence>
               {over && value > 0 && (
@@ -668,6 +685,10 @@ function RequestRow({ request }: { request: FundRequest }) {
     { label: request.kind === "fuel" ? "Issued" : "Paid", done: request.status === "issued" },
   ];
   const [label, tone] = status[request.status];
+  const [busy, act] = useBusy();
+  // Fuel for a trip still waiting behind another goes in once the truck is back, or it would count on the wrong trip.
+  const of = byId(data.trips, request.tripId);
+  const notYet = request.kind === "fuel" && Boolean(of?.waiting);
   return (
     <div className={`req req-${request.status}`}>
       <div className="req-main">
@@ -699,7 +720,7 @@ function RequestRow({ request }: { request: FundRequest }) {
           {canDecide && !mode && (
             <>
               {approving.block}
-              <Button tone="primary" size="sm" disabled={!approving.ready} onClick={() => run({ type: "request.decide", custom: approving.custom, id: request.id, approve: true }, request.level && request.level.current < request.level.of ? "Approved. Sent for the next approval." : "Approved.")}>
+              <Button tone="primary" size="sm" busy={busy} disabled={!approving.ready} onClick={() => void act(() => run({ type: "request.decide", custom: approving.custom, id: request.id, approve: true }, request.level && request.level.current < request.level.of ? "Approved. Sent for the next approval." : "Approved."))}>
                 <Check /> Approve
               </Button>
               <Button tone="danger" size="sm" onClick={() => setMode("reject")}>
@@ -707,20 +728,21 @@ function RequestRow({ request }: { request: FundRequest }) {
               </Button>
             </>
           )}
-          {canPay && !mode && (
+          {canPay && notYet && <span className="muted">Issue it once {byId(data.trips, of?.startsAfterTripId)?.no ?? "the trip before this one"} ends and the {wl(data, "truck")} is back.</span>}
+          {canPay && !notYet && !mode && (
             <Button tone="primary" size="sm" onClick={() => setMode("pay")}>
               {request.kind === "fuel" ? "Issue fuel" : "Pay advance"}
             </Button>
           )}
           {canCancel && !mode && (
-            <Button tone="quiet" size="sm" onClick={() => run({ type: "request.cancel", id: request.id }, "Request cancelled.")}>
+            <Button tone="quiet" size="sm" busy={busy} onClick={() => void act(() => run({ type: "request.cancel", id: request.id }, "Request cancelled."))}>
               <Undo2 /> Cancel
             </Button>
           )}
           {mode === "reject" && (
             <div className="inline-form">
               <input className="input" autoFocus value={note} onChange={(e) => setNote(e.target.value)} placeholder="Reason" />
-              <Button tone="danger" size="sm" disabled={!note.trim()} onClick={async () => (await run({ type: "request.decide", id: request.id, approve: false, note }, "Rejected.")) && setMode(null)}>
+              <Button tone="danger" size="sm" busy={busy} disabled={!note.trim()} onClick={() => void act(async () => (await run({ type: "request.decide", id: request.id, approve: false, note }, "Rejected.")) && setMode(null))}>
                 Reject
               </Button>
               <Button tone="quiet" size="sm" onClick={() => setMode(null)}>
@@ -740,12 +762,13 @@ function RequestRow({ request }: { request: FundRequest }) {
               <Button
                 tone="primary"
                 size="sm"
+                busy={busy}
                 disabled={!reference.trim() || !paying.ready}
-                onClick={async () =>
+                onClick={() => void act(async () =>
                   (await run(
                     { type: "request.issue", custom: paying.custom, id: request.id, medium, reference, station: request.kind === "fuel" ? placeName(data, byId(data.trips, request.tripId)?.stops[0]?.placeId) : undefined },
-                    request.kind === "fuel" ? "Fuel issued. The driver is told." : "Advance paid. The driver is told.",
-                  )) && setMode(null)
+                    `${request.kind === "fuel" ? "Fuel issued." : "Advance paid."} ${onWhatsApp(data, "The driver is told on WhatsApp.")}`,
+                  )) && setMode(null))
                 }
               >
                 Confirm
@@ -830,7 +853,8 @@ export function DriverMessages({ trip }: { trip: Trip }) {
 }
 
 export function ReturnDoc({ doc }: { doc: DriverDoc }) {
-  const { run } = useApp();
+  const { data, run } = useApp();
+  const [busy, act] = useBusy();
   const may = useMay();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
@@ -844,7 +868,7 @@ export function ReturnDoc({ doc }: { doc: DriverDoc }) {
   return (
     <div className="inline-form">
       <input className="input" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="What's wrong? e.g. photo is blurred" />
-      <Button size="sm" disabled={!reason.trim()} onClick={async () => (await run({ type: "doc.return", docId: doc.id, reason }, "Sent back to the driver on WhatsApp.")) && setOpen(false)}>
+      <Button size="sm" busy={busy} disabled={!reason.trim()} onClick={() => void act(async () => (await run({ type: "doc.return", docId: doc.id, reason }, `Sent back to the driver. ${onWhatsApp(data, "They have it on WhatsApp.")}`)) && setOpen(false))}>
         Send
       </Button>
     </div>
@@ -892,20 +916,16 @@ function MeasureForm(props: Parameters<typeof MeasureFormForm>[0]) {
 
 function MeasureFormForm({
   trip,
-  mode,
   doc,
-  consignment,
   onDone,
 }: {
   trip: Trip;
-  mode: "load" | "deliver";
   doc?: DriverDoc;
-  consignment?: Consignment;
   onDone?: () => void;
 }) {
   const { data, run } = useApp();
   const read = doc?.read ?? {};
-  const [productId, setProductId] = useState(read.productId ?? consignment?.productId ?? trip.productId ?? data.products[0]!.id);
+  const [productId, setProductId] = useState(read.productId ?? trip.productId ?? data.products[0]!.id);
   const product = byId(data.products, productId)!;
   const [docNo, setDocNo] = useState(read.docNo ?? "");
   const [consignor, setConsignor] = useState(read.consignor ?? "");
@@ -919,18 +939,23 @@ function MeasureFormForm({
   const [tare, setTare] = useState("");
   const fuel = product.kind === "fuel";
   const weighed = product.measure === "weighed";
-  const net = gross !== "" && tare !== "" && Number(gross) > Number(tare) ? round(Number(gross) - Number(tare), product.decimals) : undefined;
+  const tareWrong = gross !== "" && tare !== "" && Number(tare) >= Number(gross);
+  const net = gross !== "" && tare !== "" && !tareWrong ? round(Number(gross) - Number(tare), product.decimals) : undefined;
   const quantity = weighed ? net : qty === "" ? undefined : Number(qty);
-  const company = usePlacement("consignments", mode === "load" ? "loading" : "delivery", consignment?.custom);
+  const company = usePlacement("consignments", "loading");
   // Only the kinds of cargo the company carries, and always the product already on this trip.
   const offered = data.products.filter((p) => data.settings.cargoKinds.includes(p.measure) || p.id === productId);
   const measure = fuel && qty && temp && density ? measureFuel(product, { ambientL: Number(qty), tempC: Number(temp), density: Number(density) }) : undefined;
-  const preview =
-    mode === "deliver" && consignment && measure
-      ? shortageFor(data, { ...consignment, delivered: { ...measure, certStd20L: cert ? Number(cert) : undefined, at: "", podNo: "" } })
-      : mode === "deliver" && consignment && !fuel && quantity != null
-        ? shortageFor(data, { ...consignment, delivered: { qty: quantity, unit: product.unit, at: "", podNo: "" } })
-        : undefined;
+  const [busy, act] = useBusy();
+  // What is still missing, in words beside the button: a button that is off never has to be guessed at (#202, #207).
+  const truck = byId(data.trucks, trip.truckId);
+  const trailer = byId(data.trailers, trip.trailerId);
+  const limit = quantity != null && data.settings.freight.capacityCheck === "refuse" ? overLimit(data, product, quantity, truck, trailer) : undefined;
+  const missing = !docNo.trim() ? "Enter the invoice number."
+    : tareWrong ? "The tare must be less than the gross."
+      : !(Number(quantity) > 0) ? (weighed ? "Enter the gross and the tare from the weighbridge ticket." : "Enter the quantity.")
+        : fuel && (!temp || !density) ? "Enter the temperature and the density."
+          : undefined;
   const submit = async () => {
     const common = {
       custom: company.custom,
@@ -942,39 +967,30 @@ function MeasureFormForm({
       certStd20L: cert ? Number(cert) : undefined,
       docId: doc?.id,
     };
-    const ok =
-      mode === "load"
-        ? await run({ type: "load.record", tripId: trip.id, productId, invoiceNo: docNo, consignor, consignee, ...common }, "Loading recorded. The driver is told.")
-        : await run({ type: "delivery.record", consignmentId: consignment!.id, podNo: docNo, ...common }, "Delivery recorded.");
+    const ok = await run({ type: "load.record", tripId: trip.id, productId, invoiceNo: docNo, consignor, consignee, ...common }, `Loading recorded. ${onWhatsApp(data, "The driver is told on WhatsApp.")}`);
     if (ok) onDone?.();
   };
   return (
     <div className="measure">
       <div className="grid-3">
-        {mode === "load" && (
-          <Field label="Product">
-            <select value={productId} onChange={(e) => setProductId(e.target.value)}>
-              {offered.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-        )}
-        <Field label={mode === "load" ? "Invoice no." : "Delivery note no."}>
+        <Field label="Product">
+          <select value={productId} onChange={(e) => setProductId(e.target.value)}>
+            {offered.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Invoice no.">
           <input value={docNo} onChange={(e) => setDocNo(e.target.value)} />
         </Field>
-        {mode === "load" && (
-          <>
-            <Field label="Consignor">
-              <input value={consignor} onChange={(e) => setConsignor(e.target.value)} />
-            </Field>
-            <Field label="Consignee">
-              <input value={consignee} onChange={(e) => setConsignee(e.target.value)} />
-            </Field>
-          </>
-        )}
+        <Field label="Consignor">
+          <input value={consignor} onChange={(e) => setConsignor(e.target.value)} />
+        </Field>
+        <Field label="Consignee">
+          <input value={consignee} onChange={(e) => setConsignee(e.target.value)} />
+        </Field>
         {weighed ? (
           <>
             <Field label="Weighbridge ticket no.">
@@ -986,7 +1002,7 @@ function MeasureFormForm({
                 <span>{product.unit}</span>
               </span>
             </Field>
-            <Field label="Tare">
+            <Field label="Tare" hint={tareWrong ? <span className="bad">More than the gross.</span> : undefined}>
               <span className="suffix">
                 <input type="number" inputMode="decimal" value={tare} onChange={(e) => setTare(e.target.value)} />
                 <span>{product.unit}</span>
@@ -1028,125 +1044,38 @@ function MeasureFormForm({
           </span>
           <ArrowRight size={15} />
           <strong>{L(cert ? Number(cert) : measure.std20L)} at 20 °C</strong>
-          {preview && (
-            <span className={`calc-short ${preview.netShortL > 0 ? "bad" : "ok"}`}>
-              {preview.netShortL > 0
-                ? `${L(preview.netShortL)} short beyond ${preview.allowancePct}% · ${inBase(preview.amountBase)}`
-                : `Loss ${L(preview.lossL)}, within ${preview.allowancePct}%`}
-            </span>
-          )}
         </div>
       )}
       {company.block}
-      {!fuel && quantity != null && (weighed || preview) && (
-        <div className="calc-strip" aria-live="polite">
-          {weighed && <strong>{inUnit(quantity, product.unit)} net</strong>}
-          {preview && (
-            <span className={`calc-short ${preview.netShortL > 0 ? "bad" : "ok"}`}>
-              {preview.netShortL > 0
-                ? `${inUnit(preview.netShortL, preview.unit)} short beyond ${preview.allowancePct}% · ${inBase(preview.amountBase)}`
-                : `Loss ${inUnit(preview.lossL, preview.unit)}, within ${preview.allowancePct}%`}
-            </span>
-          )}
-        </div>
+      {weighed && quantity != null && (
+        <div className="calc-strip" aria-live="polite"><strong>{inUnit(quantity, product.unit)} net</strong></div>
       )}
+      {limit && <p className="form-problem" role="alert">{limit}</p>}
       <div className="measure-actions">
         {doc && <ReturnDoc doc={doc} />}
-        <Button tone="primary" size="lg" disabled={!docNo.trim() || !(Number(quantity) > 0) || (fuel && (!temp || !density)) || !company.ready} onClick={submit}>
-          <Check /> {mode === "load" ? "Confirm loading" : "Confirm delivery"}
+        {missing && <span className="muted measure-missing">{missing}</span>}
+        <Button tone="primary" size="lg" busy={busy} disabled={Boolean(missing) || Boolean(limit) || !company.ready} onClick={() => void act(submit)}>
+          <Check /> Confirm loading
         </Button>
       </div>
     </div>
   );
 }
 
-function Ticket({ consignment, part }: { consignment: Consignment; part: "load" | "deliver" }) {
-  const { data } = useApp();
-  const product = byId(data.products, consignment.productId);
-  const m = part === "load" ? consignment.load : consignment.delivered!;
-  const fuel = product?.kind === "fuel";
-  return (
-    <div className="ticket">
-      <div className="ticket-head">
-        <span className="ticket-kicker">{part === "load" ? "Loading ticket" : "Delivery ticket"}</span>
-        <span className="mono">{consignment.no}</span>
-      </div>
-      <div className="ticket-title">
-        <strong>{product?.name}</strong>
-        <span>
-          {consignment.consignor} → {consignment.consignee}
-        </span>
-      </div>
-      <dl className="ticket-grid">
-        <div>
-          <dt>{part === "load" ? "Invoice" : "Delivery note"}</dt>
-          <dd className="mono">{part === "load" ? consignment.invoiceNo : consignment.delivered?.podNo}</dd>
-        </div>
-        <div>
-          <dt>Time</dt>
-          <dd>{stamp(part === "load" ? consignment.loadedAt : consignment.delivered?.at)}</dd>
-        </div>
-        {fuel ? (
-          <>
-            <div>
-              <dt>Observed</dt>
-              <dd>{L(m.ambientL)}</dd>
-            </div>
-            <div>
-              <dt>Temperature</dt>
-              <dd>{num(m.tempC, 1)} °C</dd>
-            </div>
-            <div>
-              <dt>Density</dt>
-              <dd>{num(m.density, 1)} kg/m³</dd>
-            </div>
-            <div>
-              <dt>Correction</dt>
-              <dd>{m.vcf?.toFixed(5)}</dd>
-            </div>
-          </>
-        ) : (
-          <>
-            {m.gross != null && (
-              <>
-                <div>
-                  <dt>Gross</dt>
-                  <dd>{inUnit(m.gross, m.unit)}</dd>
-                </div>
-                <div>
-                  <dt>Tare</dt>
-                  <dd>{inUnit(m.tare ?? 0, m.unit)}</dd>
-                </div>
-                {m.ticketNo && (
-                  <div>
-                    <dt>Weighbridge ticket</dt>
-                    <dd className="mono">{m.ticketNo}</dd>
-                  </div>
-                )}
-              </>
-            )}
-            <div>
-              <dt>{m.gross != null ? "Net" : "Quantity"}</dt>
-              <dd>{inUnit(m.qty, m.unit)}</dd>
-            </div>
-          </>
-        )}
-      </dl>
-      {fuel && (
-        <div className="ticket-total">
-          <span>At 20 °C</span>
-          <strong>{L(volume20(m))}</strong>
-        </div>
-      )}
-      <span className="ticket-punch" aria-hidden />
-    </div>
-  );
+/** Why this load can't go on this truck, with the limits the server checks; undefined when it can, or nothing is set. */
+function overLimit(data: AppData, product: { unit: string; kind: string }, qty: number, truck?: { plate: string; capacityT?: number }, trailer?: { plate: string; capacityKg?: number; capacityL?: number }) {
+  const tolerance = 1 + data.settings.freight.capacityTolerancePercent / 100;
+  const unit = product.unit.toLowerCase();
+  if (unit === "l") return trailer?.capacityL && qty > trailer.capacityL * tolerance ? `${trailer.plate} holds ${L(trailer.capacityL)}. Enter less, or use a bigger trailer.` : undefined;
+  const kg = unit === "t" ? qty * 1000 : unit === "kg" ? qty : undefined;
+  const limits = [truck?.capacityT ? { kg: truck.capacityT * 1000, plate: truck.plate } : undefined, trailer?.capacityKg ? { kg: trailer.capacityKg, plate: trailer.plate } : undefined].filter((x): x is { kg: number; plate: string } => Boolean(x)).sort((a, b) => a.kg - b.kg);
+  return kg !== undefined && limits[0] && kg > limits[0].kg * tolerance ? `${limits[0].plate} carries ${num(limits[0].kg / 1000, 0, 2)}\u00a0t. Enter less, or use a bigger truck.` : undefined;
 }
 
 function LoadingPanel({ trip }: { trip: Trip }) {
   const { data } = useApp();
   // A trip whose consignments have their pickups on its stops is loaded stop by stop (#135, design 3.11.4).
-  if (data.cns.some((c) => c.tripId === trip.id && c.legs.some((l) => l.kind === "pickup" && l.stopId))) return <StopWork trip={trip} kind="pickup" />;
+  if (tripCns(data.cns, trip.id).some((c) => c.legs.some((l) => l.kind === "pickup"))) return <StopWork trip={trip} kind="pickup" />;
   return <OneLoad trip={trip} />;
 }
 
@@ -1156,7 +1085,6 @@ function OneLoad({ trip }: { trip: Trip }) {
   const may = useMay();
   const [manual, setManual] = useState(false);
   const load = trip.stops.find((s) => s.kind === "load");
-  const consignment = data.consignments.find((c) => c.tripId === trip.id);
   const docs = data.docs.filter((d) => d.tripId === trip.id && d.kind === "loading").slice().reverse();
   const open = docs.find((d) => d.status === "new");
   const ops = may("load.record");
@@ -1174,18 +1102,16 @@ function OneLoad({ trip }: { trip: Trip }) {
         title={placeName(data, load?.placeId)}
         aside={load?.arrivedAt ? <Status tone="ok">Arrived {stamp(load.arrivedAt)}</Status> : <Status tone="info">On the way</Status>}
       >
-        {consignment ? (
-          <Ticket consignment={consignment} part="load" />
-        ) : open ? (
+        {open ? (
           <div className="doc-review">
             <DocPhoto doc={open} />
             <div className="doc-review-form">
               <DocHeader doc={open} />
-              {ops ? <MeasureForm key={open.id} trip={trip} mode="load" doc={open} /> : <p className="muted">Operations is checking it.</p>}
+              {ops ? <MeasureForm key={open.id} trip={trip} doc={open} /> : <p className="muted">Operations is checking it.</p>}
             </div>
           </div>
         ) : manual && ops ? (
-          <MeasureForm trip={trip} mode="load" onDone={() => setManual(false)} />
+          <MeasureForm trip={trip} onDone={() => setManual(false)} />
         ) : (
           <div className="waiting">
             <Clock className="waiting-icon" size={18} aria-hidden />
@@ -1239,10 +1165,10 @@ function TransitPanel({ trip }: { trip: Trip }) {
   const receipts = data.docs.filter((d) => d.tripId === trip.id && (d.kind === "expense" || d.kind === "fuel"));
   const running = sim.tripId === trip.id && sim.running;
   const ops = may("trip.arrive");
-  const cons = data.consignments.filter((c) => c.tripId === trip.id);
-  const blocked =
-    (!cons.length && nextIndex > trip.stops.findIndex((s) => s.kind === "load")) ||
-    (!cons.every((c) => c.delivered) && nextIndex > trip.stops.findIndex((s) => s.kind === "offload"));
+  // The stop with a pickup or drop still to record holds the truck; every stop up to it can be marked from the desk (#282).
+  const holding = holdingStop(data, trip);
+  const blocked = holding >= 0 && nextIndex > holding;
+  const [busy, act] = useBusy();
   if (!trip.dispatchedAt)
     return (
       <Card>
@@ -1288,7 +1214,7 @@ function TransitPanel({ trip }: { trip: Trip }) {
             <strong>{eta && activeTrip(trip) ? `${day(eta)}, ${hm(eta)}` : "—"}</strong>
           </div>
           <div>
-            <span>Fuel now</span>
+            <span>Fuel now, estimated</span>
             <strong>{L(fuelNow(data, trip))}</strong>
           </div>
         </div>
@@ -1300,10 +1226,11 @@ function TransitPanel({ trip }: { trip: Trip }) {
               </Button>
             )}
             {next && !running && !blocked && (
-              <Button tone="quiet" onClick={() => run({ type: "trip.arrive", tripId: trip.id, stopId: next.id }, `Marked at ${placeName(data, next.placeId)}.`)}>
+              <Button tone={me.simulators ? "quiet" : "secondary"} busy={busy} onClick={() => void act(() => run({ type: "trip.arrive", tripId: trip.id, stopId: next.id }, `Marked at ${placeName(data, next.placeId)}.`))}>
                 Mark at {placeName(data, next.placeId)}
               </Button>
             )}
+            {next && !running && blocked && !(sim.note && sim.tripId === trip.id) && <span className="muted">{nextStep(data, trip).waiting}. The truck goes on once that is recorded.</span>}
             {sim.note && sim.tripId === trip.id && <span className="muted">{sim.note}</span>}
           </div>
         )}
@@ -1344,7 +1271,7 @@ function ReceiptStatus({ doc }: { doc: DriverDoc }) {
 function OffloadingPanel({ trip }: { trip: Trip }) {
   const { data } = useApp();
   // Drops on the trip's stops are recorded stop by stop (#135, design 3.11.5); the shortage card follows each consignment.
-  if (data.cns.some((c) => c.tripId === trip.id && c.legs.some((l) => l.kind === "drop" && l.stopId))) {
+  if (tripCns(data.cns, trip.id).some((c) => c.legs.some((l) => l.kind === "drop"))) {
     return (
       <div className="stack">
         <StopWork trip={trip} kind="drop" />
@@ -1352,65 +1279,12 @@ function OffloadingPanel({ trip }: { trip: Trip }) {
       </div>
     );
   }
-  return <OneDrop trip={trip} />;
-}
-
-function OneDrop({ trip }: { trip: Trip }) {
-  const { data } = useApp();
-  const may = useMay();
-  const [manual, setManual] = useState(false);
-  const offload = trip.stops.find((s) => s.kind === "offload");
-  const consignment = data.consignments.find((c) => c.tripId === trip.id);
-  const docs = data.docs.filter((d) => d.tripId === trip.id && d.kind === "delivery").slice().reverse();
-  const open = docs.find((d) => d.status === "new");
-  const ops = may("delivery.record");
-  if (!consignment)
-    return (
-      <Card>
-        <Empty title={`Offloading at ${placeName(data, offload?.placeId)}`}>
-          <span>Opens after loading.</span>
-        </Empty>
-      </Card>
-    );
   return (
-    <div className="stack">
-      <Card
-        title={placeName(data, offload?.placeId)}
-        aside={offload?.arrivedAt ? <Status tone="ok">Arrived {stamp(offload.arrivedAt)}</Status> : <Status tone="info">On the way</Status>}
-      >
-        {consignment.delivered ? (
-          <div className="ticket-pair">
-            <Ticket consignment={consignment} part="load" />
-            <Ticket consignment={consignment} part="deliver" />
-          </div>
-        ) : open ? (
-          <div className="doc-review">
-            <DocPhoto doc={open} />
-            <div className="doc-review-form">
-              <DocHeader doc={open} />
-              {ops ? <MeasureForm key={open.id} trip={trip} mode="deliver" doc={open} consignment={consignment} /> : <p className="muted">Operations is checking it.</p>}
-            </div>
-          </div>
-        ) : manual && ops ? (
-          <MeasureForm trip={trip} mode="deliver" consignment={consignment} onDone={() => setManual(false)} />
-        ) : (
-          <div className="waiting">
-            <Clock className="waiting-icon" size={18} aria-hidden />
-            <div>
-              <strong>{offload?.arrivedAt ? "Waiting for the delivery note" : `Driving to ${placeName(data, offload?.placeId)}`}</strong>
-              <span className="muted">Loaded {consignment.load.unit === "L" ? L(volume20(consignment.load)) + " at 20 °C" : inUnit(consignment.load.qty, consignment.load.unit)}.</span>
-            </div>
-            {(ops || may("doc.send")) && offload?.arrivedAt && (
-              <div className="waiting-actions">
-                <UploadDoc trip={trip} kind="delivery" label="Upload the delivery note" />
-                {ops && <Button tone="quiet" onClick={() => setManual(true)}>Type it without a photo</Button>}
-              </div>
-            )}
-          </div>
-        )}
-      </Card>
-      {consignment.shortage && <ShortageCard consignment={consignment} />}
-    </div>
+    <Card>
+      <Empty title={`Offloading at ${placeName(data, trip.stops.find((s) => s.kind === "offload")?.placeId)}`}>
+        <span>Opens after loading.</span>
+      </Empty>
+    </Card>
   );
 }
 
@@ -1490,7 +1364,7 @@ export function ShortageCard({ consignment }: { consignment: Consignment }) {
       </table>
       {refused > 0 && (
         <p className="over-note">
-          The customer refused {amount(refused)} at the drop. It arrived, so it isn't counted as a transit loss, and the customer isn't charged for it. Bringing it back, writing it off or claiming it is decided outside the app for now.
+          The customer refused {amount(refused)} at the drop. It arrived, so it isn't counted as a transit loss, and the customer isn't charged for it. What happens to it is decided under Offloading.
         </p>
       )}
       {s.status === "pending" && (finance || mayWaive) && (
@@ -1530,31 +1404,38 @@ function ClosePanel({ trip }: { trip: Trip }) {
   const may = useMay();
   const truck = byId(data.trucks, trip.truckId)!;
   const estimate = Math.round(fuelNow(data, trip) / 5) * 5;
-  const [closing, setClosing] = useState(String(estimate));
-  // Every consignment's drops are done (#102): read from the consignments' own drops, as the trip's next step is. The
-  // single-load summary misses a weighed load dropped in parts, which left the trip with no way to end.
-  const cns = data.cns.filter((c) => c.tripId === trip.id && c.status !== "cancelled");
-  const delivered = cns.length
-    ? cns.some((c) => c.legs.some((l) => l.kind === "pickup" && l.status === "done")) && cns.every((c) => !c.legs.some((l) => l.status === "planned"))
-    : data.consignments.some((c) => c.tripId === trip.id) && data.consignments.filter((c) => c.tripId === trip.id).every((c) => c.delivered);
+  // Typed from the gauge, never filled in with our own estimate, which would be recorded as if someone had read it (#209).
+  const [closing, setClosing] = useState("");
+  const cns = tripCns(data.cns, trip.id);
+  const open = cns.filter((c) => c.legs.some((l) => l.status === "planned"));
+  const undecided = cns.filter((c) => (c.refusals ?? []).some((r) => r.status === "to_decide"));
+  const delivered = cns.length ? cns.some((c) => c.legs.some((l) => l.kind === "pickup" && l.status === "done")) && !open.length && !undecided.length : data.settings.freight.tripsWithoutCargo && Boolean(trip.dispatchedAt);
   const issued = data.requests.filter((r) => r.tripId === trip.id && r.kind === "fuel" && r.status === "issued").reduce((s, r) => s + r.amount, 0);
-  const used = trip.openingFuelL + issued - Number(closing || 0);
-  const variance = used - trip.fuelBudgetL;
+  const had = trip.openingFuelL + issued;
+  const typed = closing !== "" && Number(closing) >= 0 ? Number(closing) : undefined;
+  const used = typed === undefined ? undefined : had - typed;
+  const tooMuch = typed !== undefined && truck.tankL > 0 && typed > truck.tankL;
   const ops = may("trip.end");
   const closingFields = usePlacement("trips", "close", trip.custom);
+  const [busy, act] = useBusy();
+  const against = (litres: number) => {
+    const over = litres - trip.fuelBudgetL;
+    return trip.fuelBudgetL > 0 ? <span className={over > 0 ? "bad" : "ok"}>{over === 0 ? "On budget" : `${L(Math.abs(over))} ${over > 0 ? "over" : "under"} budget`}</span> : "No budget set";
+  };
   if (trip.endedAt) {
     const actual = tripFuelUsed(data, trip) ?? 0;
+    const next = data.trips.find((t) => activeTrip(t) && t.truckId === trip.truckId && t.id !== trip.id);
     return (
-      <Card title={`Ended at ${placeName(data, trip.stops.at(-1)?.placeId)}`} aside={<Status tone="ok">{stamp(trip.endedAt)}</Status>}>
+      <Card title={trip.stopReason ? "Closed early" : `Ended at ${placeName(data, trip.stops.at(-1)?.placeId)}`} aside={<Status tone="ok">{stamp(trip.endedAt)}</Status>}>
         <Rows
           rows={[
-            ["Distance", km(tripKm(trip))],
-            ["Fuel at start", L(trip.openingFuelL)],
+            ["Distance", km(trip.stopReason ? trip.tracking?.km ?? 0 : tripKm(trip))],
+            ["In the tank before fuelling", L(trip.openingFuelL)],
             ["Fuel issued", L(issued)],
             ["Fuel left", L(trip.closingFuelL)],
-            ["Fuel used", `${L(actual)} · ${num(tripKm(trip) / Math.max(actual, 1), 2)} km/L`],
-            ["Against budget", <span className={actual > trip.fuelBudgetL ? "bad" : "ok"}>{actual > trip.fuelBudgetL ? "+" : ""}{L(actual - trip.fuelBudgetL)}</span>],
-            ["Truck", `${truck.plate} is free at ${placeName(data, truck.placeId)}`],
+            ["Fuel used", actual > 0 ? `${L(actual)} · ${num((trip.stopReason ? trip.tracking?.km ?? 0 : tripKm(trip)) / actual, 2)} km/L` : L(actual)],
+            ["Against budget", against(actual)],
+            ["Truck", next ? `${truck.plate} is on ${next.no}` : `${truck.plate} is free at ${placeName(data, truck.placeId)}`],
           ]}
         />
       </Card>
@@ -1563,33 +1444,38 @@ function ClosePanel({ trip }: { trip: Trip }) {
   if (!delivered)
     return (
       <Card>
-        <Empty title={`Close the ${wl(data, "trip")} after delivery`} />
+        <Empty title={`Close the ${wl(data, "trip")} after delivery`}>
+          {trip.dispatchedAt && open.length > 0 && <span>Still to record: {open.map((c) => c.number).join(", ")}.</span>}
+          {undecided.length > 0 && <span>Say what happens to what was refused on {undecided.map((c) => c.number).join(", ")} first, under Offloading.</span>}
+        </Empty>
       </Card>
     );
   return (
     <Card title={`End at ${placeName(data, trip.stops.at(-1)?.placeId)}`} tone={ops ? "mine" : undefined}>
       <div className="close-grid">
-        <Field label="Fuel left in the tank" hint={`Our estimate from ${km(tripKm(trip))} driven is ${L(estimate)}`}>
+        <Field label="Fuel left in the tank" hint={tooMuch ? <span className="bad">The tank holds {L(truck.tankL)}.</span> : `Read it off the gauge.${estimate > 0 ? ` From ${km(tripKm(trip))} driven we would expect about ${L(estimate)}.` : ""}`}>
           <span className="suffix">
-            <input type="number" min={0} value={closing} onChange={(e) => setClosing(e.target.value)} disabled={!ops} />
+            <input type="number" min={0} inputMode="numeric" value={closing} onChange={(e) => setClosing(e.target.value)} disabled={!ops} />
             <span>L</span>
           </span>
         </Field>
         <div className="fuel-check">
           <Rows
             rows={[
-              ["Used", L(used)],
-              ["Budget", L(trip.fuelBudgetL)],
-              ["Difference", <span className={variance > 0 ? "bad" : "ok"}>{variance > 0 ? "+" : ""}{L(variance)}</span>],
+              ["In the tank before fuelling, and issued", L(had)],
+              ["Used", used === undefined ? "—" : L(used)],
+              ["Budget", used === undefined ? L(trip.fuelBudgetL) : <>{L(trip.fuelBudgetL)} · {against(used)}</>],
             ]}
           />
         </div>
       </div>
+      {used !== undefined && used < 0 && !tooMuch && <p className="over-note">That is more than was in the tank and issued. Check the figure, or record the fuel bought on the road first.</p>}
       {ops && closingFields.block}
       {ops && (
         <div className="measure-actions">
-          <Button tone="primary" size="lg" disabled={!closingFields.ready} onClick={() => run({ type: "trip.end", custom: closingFields.custom, tripId: trip.id, closingFuelL: Number(closing) }, `${truck.plate} is free at ${placeName(data, trip.stops.at(-1)?.placeId)}.`)}>
-            <Check /> End trip and free the truck
+          {typed === undefined && <span className="muted measure-missing">Enter the fuel left in the tank.</span>}
+          <Button tone="primary" size="lg" busy={busy} disabled={typed === undefined || tooMuch || !closingFields.ready} onClick={() => void act(() => run({ type: "trip.end", custom: closingFields.custom, tripId: trip.id, closingFuelL: typed! }, `${w(data, "trip")} ended at ${placeName(data, trip.stops.at(-1)?.placeId)}.`))}>
+            <Check /> End {wl(data, "trip")} and free the {wl(data, "truck")}
           </Button>
         </div>
       )}

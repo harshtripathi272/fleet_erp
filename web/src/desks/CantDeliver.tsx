@@ -3,10 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { Rec } from "../api/adapter";
 import type { Action, Consignment, Trip } from "../domain/types";
+import { byId } from "../domain/calc";
+import { onBoard, tripCns } from "../consignments/model";
+import { useBusy } from "./useBusy";
 import { activeTrip } from "../domain/helpers";
 import { useApp } from "../store";
 import { Button, Field, Modal, Segmented } from "../ui/kit";
-import { inBase } from "../ui/format";
+import { inBase, L } from "../ui/format";
 
 /** A loaded trip that can't deliver (#64): what the company allows, in its words. */
 const OUTCOME_LABEL: Record<string, string> = { return: "Return it", transfer: "Move to another truck", write_off: "Write it off" };
@@ -20,8 +23,9 @@ const CARRIER_LABEL: Record<string, string> = { driver: "The driver", company: "
 export function CantDeliver({ trip, onClose }: { trip: Trip; onClose: () => void }) {
   const { data, run, me } = useApp();
   const { writeOffCarriers, writeOffDefaultCarrier, writeOffNeedsOwner } = data.settings;
-  // A load already at its offloading point has nowhere further to go on another truck.
-  const atOffload = trip.stops.some((s) => s.kind === "offload" && s.arrivedAt);
+  const loads = tripCns(data.cns, trip.id).filter(onBoard);
+  // A load already at its last offloading point has nowhere further to go on another truck.
+  const atOffload = !trip.stops.some((s) => s.kind === "offload" && !s.arrivedAt);
   const loadedTripOutcomes = data.settings.loadedTripOutcomes.filter((o) => o !== "transfer" || !atOffload);
   const [outcome, setOutcome] = useState(loadedTripOutcomes[0] ?? "");
   const reached = [...trip.stops].reverse().find((s) => s.arrivedAt) ?? trip.stops[0];
@@ -44,6 +48,9 @@ export function CantDeliver({ trip, onClose }: { trip: Trip; onClose: () => void
   const fuelOk = fuel !== "" && Number(fuel) >= 0;
   const ready = Boolean(reasonId) && (outcome === "return" || fuelOk) && (outcome !== "transfer" || (truckId && driverId)) && (outcome !== "write_off" || carrier !== "insurance" || insurerId);
   const isOwner = me.roles.some((r) => r === "owner" || r === "admin");
+  const [sending, act] = useBusy();
+  const tank = byId(data.trucks, trip.truckId)?.tankL ?? 0;
+  const tooMuch = outcome !== "return" && tank > 0 && Number(fuel) > tank;
   const submit = async () => {
     const common = { type: "trip.undelivered" as const, tripId: trip.id, reasonId, note: note.trim() || undefined };
     const action: Action = outcome === "return"
@@ -51,7 +58,9 @@ export function CantDeliver({ trip, onClose }: { trip: Trip; onClose: () => void
       : outcome === "transfer"
         ? { ...common, outcome: "transfer", vehicleId: truckId, driverId, trailerId: trailerId || undefined, placeId, closingFuelL: Number(fuel) }
         : { ...common, outcome: "write_off", carrier, insurerPartyId: carrier === "insurance" ? insurerId : undefined, claimReference: claim.trim() || undefined, amount: value === "" ? undefined : Number(value), placeId, closingFuelL: Number(fuel) };
-    const done = outcome === "write_off" && writeOffNeedsOwner && !isOwner ? "Sent to the owner for approval." : "Decided.";
+    const done = outcome === "write_off" && writeOffNeedsOwner && !isOwner ? "Sent to the owner for approval."
+      : outcome === "transfer" ? `The load moved to ${byId(data.trucks, truckId)?.plate ?? "the other truck"}, on a new trip.`
+      : outcome === "return" ? "The load is going back. The trip now ends where it is returned." : "Written off.";
     if (await run(action, done)) onClose();
   };
   return (
@@ -62,13 +71,13 @@ export function CantDeliver({ trip, onClose }: { trip: Trip; onClose: () => void
       footer={
         <>
           <Button tone="quiet" onClick={onClose}>Keep going</Button>
-          <Button tone="primary" disabled={!ready} onClick={() => void submit()}>{outcome === "write_off" && writeOffNeedsOwner && !isOwner ? "Ask the owner" : OUTCOME_LABEL[outcome]}</Button>
+          <Button tone="primary" busy={sending} disabled={!ready || tooMuch} onClick={() => void act(submit)}>{outcome === "write_off" && writeOffNeedsOwner && !isOwner ? "Ask the owner" : OUTCOME_LABEL[outcome]}</Button>
         </>
       }
     >
       <div className="form-stack">
         <Segmented choice label="What happens to the load" value={outcome} options={loadedTripOutcomes.map((o) => ({ value: o, label: OUTCOME_LABEL[o] ?? o }))} onChange={setOutcome} />
-        <p className="muted">{OUTCOME_LINE[outcome]}</p>
+        <p className="muted">{OUTCOME_LINE[outcome]}{loads.length > 1 ? ` This is for everything still on the truck: ${loads.map((c) => c.number).join(", ")}.` : ""}</p>
         <Field label="Reason">
           <select value={reasonId} onChange={(e) => setReasonId(e.target.value)} autoFocus>
             <option value="">Choose…</option>
@@ -139,7 +148,7 @@ export function CantDeliver({ trip, onClose }: { trip: Trip; onClose: () => void
                 {data.places.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
               </select>
             </Field>
-            <Field label="Fuel left in the tank (L)">
+            <Field label="Fuel left in the tank (L)" hint={tooMuch ? <span className="bad">The tank holds {L(tank)}.</span> : undefined}>
               <input type="number" min={0} value={fuel} onChange={(e) => setFuel(e.target.value)} />
             </Field>
           </>
@@ -149,15 +158,12 @@ export function CantDeliver({ trip, onClose }: { trip: Trip; onClose: () => void
   );
 }
 
-/** What was decided, and the owner's Approve and Reject while a write-off waits. */
-export function UndeliveredNote({ trip, load }: { trip: Trip; load?: Consignment }) {
-  const { data, run, me, nav } = useApp();
-  const [note, setNote] = useState("");
-  const [rejecting, setRejecting] = useState(false);
-  const pending = load?.writeOff?.status === "pending" ? load.writeOff : undefined;
+/** What was decided about a load that can't deliver, with each write-off still waiting for the owner. */
+export function UndeliveredNote({ trip }: { trip: Trip }) {
+  const { data, nav } = useApp();
+  const loads = data.consignments.filter((c) => c.tripId === trip.id && c.writeOff);
   const other = trip.transferredToTripId ?? trip.transferredFromTripId;
   const otherNo = data.trips.find((t) => t.id === other)?.no;
-  const isOwner = me.roles.some((r) => r === "owner" || r === "admin");
   const said = trip.undelivered
     ? { return: `Load going back: ${trip.undelivered.reason}`, transfer: `Load moved to another truck: ${trip.undelivered.reason}`, write_off: `Load written off: ${trip.undelivered.reason}` }[trip.undelivered.outcome]
     : undefined;
@@ -170,25 +176,35 @@ export function UndeliveredNote({ trip, load }: { trip: Trip; load?: Consignment
           <button className="link-btn" onClick={() => nav({ tripId: other })}>{otherNo}</button>
         </p>
       )}
-      {load?.writeOff?.status === "rejected" && activeTrip(trip) && <p className="drawer-note">Not written off: {load.writeOff.note}</p>}
-      {pending && (
+      {loads.map((load) => (load.writeOff!.status === "pending" ? <WriteOffWaiting key={load.id} load={load} />
+        : load.writeOff!.status === "rejected" && activeTrip(trip) ? <p key={load.id} className="drawer-note">{load.no} was not written off: {load.writeOff!.note}</p> : null))}
+    </>
+  );
+}
+
+function WriteOffWaiting({ load }: { load: Consignment }) {
+  const { run, me } = useApp();
+  const [note, setNote] = useState("");
+  const [rejecting, setRejecting] = useState(false);
+  const [busy, act] = useBusy();
+  const isOwner = me.roles.some((r) => r === "owner" || r === "admin");
+  const pending = load.writeOff!;
+  return (
         <div className="drawer-note undelivered-wait">
-          <span>Write-off of {inBase(pending.amountBase)} asked by {pending.requestedByName}, carried by {(CARRIER_LABEL[pending.carrier] ?? pending.carrier).toLowerCase()}: {pending.reason}. {isOwner ? "" : "Waiting for the owner."}</span>
+          <span>Write-off of {load.no}, {inBase(pending.amountBase)} asked by {pending.requestedByName}, carried by {(CARRIER_LABEL[pending.carrier] ?? pending.carrier).toLowerCase()}: {pending.reason}. {isOwner ? "" : "Waiting for the owner."}</span>
           {isOwner && (
             <span className="row-buttons">
-              <Button size="sm" tone="primary" onClick={() => void run({ type: "writeoff.decide", consignmentId: load!.id, approve: true }, "Written off.")}>Approve</Button>
+              <Button size="sm" tone="primary" busy={busy} onClick={() => void act(() => run({ type: "writeoff.decide", consignmentId: load.id, approve: true }, "Written off."))}>Approve</Button>
               {rejecting
                 ? (
                   <>
                     <input aria-label="Why not" placeholder="Why not?" value={note} onChange={(e) => setNote(e.target.value)} />
-                    <Button size="sm" tone="danger" disabled={!note.trim()} onClick={() => void run({ type: "writeoff.decide", consignmentId: load!.id, approve: false, note: note.trim() }, "Not written off.")}>Reject</Button>
+                    <Button size="sm" tone="danger" busy={busy} disabled={!note.trim()} onClick={() => void act(() => run({ type: "writeoff.decide", consignmentId: load.id, approve: false, note: note.trim() }, "Not written off."))}>Reject</Button>
                   </>
                 )
                 : <Button size="sm" onClick={() => setRejecting(true)}>Reject</Button>}
             </span>
           )}
         </div>
-      )}
-    </>
   );
 }

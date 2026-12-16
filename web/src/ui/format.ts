@@ -139,6 +139,29 @@ export function hoursText(hours: number) {
   return keep(m ? `${h} h ${m} min` : `${h} h`);
 }
 
+/** The order a date is typed in, in each company format. */
+const ORDER = { "DD/MM/YYYY": ["d", "m", "y"], "MM/DD/YYYY": ["m", "d", "y"], "YYYY-MM-DD": ["y", "m", "d"] } as const;
+
+/** A calendar date (YYYY-MM-DD) as the company types it. */
+export const typedDate = (iso: string) => {
+  const [y, m, d] = iso.split("-");
+  if (!y || !m || !d) return "";
+  const { dateFormat } = regional;
+  return ORDER[dateFormat].map((p) => ({ y, m, d })[p]).join(dateFormat === "YYYY-MM-DD" ? "-" : "/");
+};
+
+/** What was typed as YYYY-MM-DD; "" for nothing; undefined while it isn't a date. */
+export function readDate(text: string): string | undefined {
+  if (!text.trim()) return "";
+  const parts = text.trim().split(/\D+/).filter(Boolean);
+  if (parts.length !== 3) return undefined;
+  const by = Object.fromEntries(ORDER[regional.dateFormat].map((p, i) => [p, Number(parts[i])])) as Record<"d" | "m" | "y", number>;
+  const year = by.y < 100 ? 2000 + by.y : by.y;
+  const date = new Date(Date.UTC(year, by.m - 1, by.d));
+  if (year < 1900 || year > 2200 || date.getUTCMonth() !== by.m - 1 || date.getUTCDate() !== by.d) return undefined;
+  return date.toISOString().slice(0, 10);
+}
+
 /**
  * Date-time value for <input type="datetime-local">, on the company's clock like every time on screen (#316), so a
  * start typed as 08:00 reads 08:00 in the list whatever the computer's own time zone.

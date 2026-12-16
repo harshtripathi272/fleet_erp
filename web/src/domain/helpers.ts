@@ -17,6 +17,11 @@ export const toSettle = (trip: Trip) => !trip.settlementId && Boolean(trip.ended
 /** When the trip stopped: ended, or cancelled. */
 export const closedAt = (trip: Trip) => trip.endedAt ?? trip.cancelledAt;
 export const placeName = (data: AppData, id?: string) => byId(data.places, id)?.name ?? "—";
+/**
+ * The end of "…saved" messages that say someone was told: only a connected WhatsApp sends anything, so a company
+ * still on the simulated one isn't told a driver or customer has a message they never got.
+ */
+export const onWhatsApp = (data: AppData, sent: string) => (data.settings.whatsappLive ? sent : "WhatsApp is simulated, so nothing was sent.");
 export const firstName = (name?: string) => name?.split(" ")[0] ?? "";
 
 /** First loading to last drop, naming the work stops between (#102): a trip going on to Kampala says so. */
