@@ -8,6 +8,7 @@ import { CustomMaster, FieldDefinition } from '../configuration/models/configura
 import { Consignment, DriverDocument } from '../operations/models/cargo.model.js';
 import { Trip } from '../operations/models/trip.model.js';
 import { Settlement } from '../operations/models/money.model.js';
+import { isOfficeZip, oleNames } from './officeKind.js';
 import { StoredFile, type StoredFileRecord } from './file.model.js';
 import { companyFileKey } from '../../core/tenancy/context.js';
 
@@ -15,23 +16,20 @@ import { companyFileKey } from '../../core/tenancy/context.js';
 export type { FileActor };
 
 /**
- * The kinds of file accepted, told apart by their first bytes rather than the name or the browser's word for
+ * The kinds of file accepted, told apart by what is in them rather than the name or the browser's word for
  * it. Images and PDFs by default; Word and Excel only for a field the company widened to take them (#97).
  * Nothing a browser would run when it opens the file: no HTML, SVG or scripts, whatever the name says.
  */
-const zipHas = (b: Buffer, folder: string) => b.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04])) && b.includes(Buffer.from(folder, 'latin1'));
-const OLE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
-const oleHas = (b: Buffer, name: string) => b.subarray(0, 8).equals(OLE) && b.includes(Buffer.from(name, 'utf16le'));
 const SIGNATURES: Array<{ mime: string; ext: string; test: (b: Buffer) => boolean }> = [
   { mime: 'image/jpeg', ext: 'jpg', test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
   { mime: 'image/png', ext: 'png', test: (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
   { mime: 'image/webp', ext: 'webp', test: (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' },
   { mime: 'image/heic', ext: 'heic', test: (b) => b.subarray(4, 8).toString('latin1') === 'ftyp' && /^(heic|heix|hevc|mif1|msf1)$/.test(b.subarray(8, 12).toString('latin1')) },
   { mime: 'application/pdf', ext: 'pdf', test: (b) => b.subarray(0, 5).toString('latin1') === '%PDF-' },
-  { mime: KIND_MIMES.word[0]!, ext: 'docx', test: (b) => zipHas(b, 'word/') },
-  { mime: KIND_MIMES.excel[0]!, ext: 'xlsx', test: (b) => zipHas(b, 'xl/') },
-  { mime: KIND_MIMES.word[1]!, ext: 'doc', test: (b) => oleHas(b, 'WordDocument') },
-  { mime: KIND_MIMES.excel[1]!, ext: 'xls', test: (b) => oleHas(b, 'Workbook') || oleHas(b, 'Book') },
+  { mime: KIND_MIMES.word[0]!, ext: 'docx', test: (b) => isOfficeZip(b, 'word') },
+  { mime: KIND_MIMES.excel[0]!, ext: 'xlsx', test: (b) => isOfficeZip(b, 'excel') },
+  { mime: KIND_MIMES.word[1]!, ext: 'doc', test: (b) => oleNames(b).includes('WordDocument') },
+  { mime: KIND_MIMES.excel[1]!, ext: 'xls', test: (b) => oleNames(b).some((n) => n === 'Workbook' || n === 'Book') },
 ];
 
 /** What an upload with no field named may be: a photo or a PDF, as before. */

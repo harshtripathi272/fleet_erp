@@ -69,6 +69,9 @@ export function whereIs<T extends object, K extends keyof T & string>(list: read
 
 /* ---------- Geography ---------- */
 
+/** Whether a place has a point on the map. One without sits at 0, 0 here, in the sea off West Africa: never drawn or measured from (#322). */
+export const hasPoint = (p: { lat: number; lng: number } | undefined): p is Place => Boolean(p && (p.lat || p.lng));
+
 function haversineKm(a: Place, b: Place) {
   const r = 6371;
   const dLat = ((b.lat - a.lat) * Math.PI) / 180;
@@ -110,7 +113,8 @@ export function leg(data: AppData, fromId: string, toId: string, trip?: Pick<Tri
   if (known !== undefined) return { km: known, hours: hours(known) };
   const a = byId(data.places, fromId);
   const b = byId(data.places, toId);
-  if (!a || !b) return { km: 0, hours: 0 };
+  // No distance rather than a made-up one: the plan asks for it, and the server does the same.
+  if (!hasPoint(a) || !hasPoint(b)) return { km: 0, hours: 0 };
   const km = Math.round(haversineKm(a, b) * (data.settings.roadDistanceFactor || 1.28));
   return { km, hours: hours(km) };
 }
@@ -119,7 +123,7 @@ export function leg(data: AppData, fromId: string, toId: string, trip?: Pick<Tri
 export function legShape(data: AppData, fromId: string, toId: string): [number, number][] {
   const a = byId(data.places, fromId);
   const b = byId(data.places, toId);
-  if (!a || !b) return [];
+  if (!hasPoint(a) || !hasPoint(b)) return [];
   return [
     [a.lng, a.lat],
     [b.lng, b.lat],
@@ -215,6 +219,12 @@ export function positionAt(data: AppData, trip: Trip, km: number) {
     return { lng: place.lng, lat: place.lat, heading: 0, legIndex: 0 };
   }
   const shape = legs[index - 1];
+  // Between places with no point on the map: at the last one on the way that has one, else the next.
+  if (!shape.length) {
+    const points = trip.stops.map((s) => byId(data.places, s.placeId));
+    const at = points.slice(0, index).reverse().find(hasPoint) ?? points.slice(index).find(hasPoint);
+    return { lng: at?.lng ?? 0, lat: at?.lat ?? 0, heading: 0, legIndex: index };
+  }
   const legStart = cum[index - 1];
   const legLength = trip.stops[index].legKm || 1;
   const t = Math.min(1, Math.max(0, (km - legStart) / legLength));

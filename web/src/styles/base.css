@@ -843,6 +843,13 @@ select.input {
   color: var(--ink);
   font-weight: 560;
 }
+.setting-problem {
+  display: block;
+  color: var(--rust);
+}
+.unit-box .input[aria-invalid="true"] {
+  border-color: var(--rust);
+}
 .setting-text p {
   max-width: 62ch;
   color: var(--ink-2);

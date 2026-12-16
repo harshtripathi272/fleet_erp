@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
-import { Check, Copy, Download, ExternalLink } from "lucide-react";
+import { Download, ExternalLink } from "lucide-react";
 import { api } from "../api/client";
 import { Button, Status } from "../ui/kit";
-import { saveBlob, useSetUp } from "./context";
+import { CopyButton, saveBlob, useSetUp } from "./context";
 
 /**
  * What to do with the package: every environment variable, what it's for and where to get it, and each step with
@@ -12,15 +12,6 @@ import { saveBlob, useSetUp } from "./context";
 interface EnvVar { name: string; value?: string; secret: boolean; why: string; where?: string; generate?: string; automatic?: boolean; command?: string }
 interface GuideStep { title: string; text?: string; commands?: string[]; link?: { href: string; label: string } }
 interface Guide { problems: { path: string; message: string }[]; env?: EnvVar[]; steps?: GuideStep[]; envFile?: string; hasSource?: boolean }
-
-export function CopyButton({ text, label = "Copy" }: { text: string; label?: string }) {
-  const [done, setDone] = useState(false);
-  return (
-    <button type="button" className="su-copy" onClick={() => { void navigator.clipboard?.writeText(text).then(() => { setDone(true); setTimeout(() => setDone(false), 1500); }); }}>
-      {done ? <Check size={13} aria-hidden /> : <Copy size={13} aria-hidden />} {done ? "Copied" : label}
-    </button>
-  );
-}
 
 function Commands({ lines }: { lines: string[] }) {
   return (
@@ -34,10 +25,19 @@ function Commands({ lines }: { lines: string[] }) {
 export function DeployGuide() {
   const { file, go } = useSetUp();
   const [guide, setGuide] = useState<Guide | null>(null);
+  const [failed, setFailed] = useState("");
+  const [again, setAgain] = useState(0);
   useEffect(() => {
-    const t = setTimeout(() => { api<Guide>("/setup-kit/guide", { method: "POST", body: { file } }).then(setGuide).catch(() => undefined); }, 250);
-    return () => clearTimeout(t);
-  }, [file]);
+    let stale = false;
+    const t = setTimeout(() => {
+      api<Guide>("/setup-kit/guide", { method: "POST", body: { file } })
+        .then((g) => { if (!stale) { setGuide(g); setFailed(""); } })
+        .catch((e: Error) => { if (!stale) setFailed(e.message); });
+    }, 250);
+    return () => { stale = true; clearTimeout(t); };
+  }, [file, again]);
+  // A guide from earlier answers isn't shown as this one's (#332): its commands would be wrong.
+  if (failed) return <div className="su-note bad" role="alert">Couldn't write the guide for these answers. {failed} <button type="button" className="link-btn" onClick={() => { setFailed(""); setGuide(null); setAgain((n) => n + 1); }}>Try again</button></div>;
   if (!guide) return <p className="muted">Working it out for this company…</p>;
   if (guide.problems.length || !guide.env) {
     return (

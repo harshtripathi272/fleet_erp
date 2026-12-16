@@ -56,7 +56,7 @@ export function BrandUpload({ fileId, onChange, onPdfCopy, dark, square, label, 
 }
 
 /** The image drawn on white and saved as a JPEG, at most 600 pixels wide: what PDFs embed. */
-async function asJpegOnWhite(file: File): Promise<Blob | null> {
+export async function asJpegOnWhite(file: File): Promise<Blob | null> {
   const bitmap = await createImageBitmap(file).catch(() => null);
   if (!bitmap) return null;
   const scale = Math.min(1, 600 / bitmap.width);

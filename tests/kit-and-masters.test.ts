@@ -101,3 +101,15 @@ describe('masters', () => {
     for (const r of rows) assert.doesNotMatch(String(r.title), /GMT|Coordinated/);
   });
 });
+
+describe('a place with no point on the map (#322)', () => {
+  test('gives no distance and no line, and a truck on that leg stays at the last place that has one', async () => {
+    const { leg, legShape, positionAt } = await import(CALC) as { leg: (d: object, a: string, b: string) => { km: number }; legShape: (d: object, a: string, b: string) => unknown[]; positionAt: (d: object, t: object, km: number) => { lat: number; lng: number } };
+    const data = { places: [{ id: 'lsk', lat: -15.4, lng: 28.3 }, { id: 'ndl', lat: -12.97, lng: 28.63 }, { id: 'new', lat: 0, lng: 0 }], routes: [], settings: {} };
+    assert.ok(leg(data, 'lsk', 'ndl').km > 300);
+    assert.equal(leg(data, 'lsk', 'new').km, 0, 'not the thousands of km to the sea');
+    assert.deepEqual(legShape(data, 'lsk', 'new'), []);
+    const trip = { stops: [{ placeId: 'lsk', legKm: 0 }, { placeId: 'new', legKm: 200 }, { placeId: 'ndl', legKm: 100 }] };
+    assert.deepEqual([positionAt(data, trip, 50).lat, positionAt(data, trip, 50).lng], [-15.4, 28.3]);
+  });
+});

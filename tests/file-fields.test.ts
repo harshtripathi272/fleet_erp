@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import { after, before, beforeEach, describe, test } from 'node:test';
 import { setFileStore, type FileStore } from '../src/core/storage/index.js';
+import { zip } from '../src/core/export/zip.js';
 import { renderPdf } from '../src/modules/operations/pdf.js';
 import { api, bearer, find, loadSample, resetDatabase, signUp, startDatabase, stopDatabase, userWithRole, type Session } from './helpers.js';
 
@@ -20,11 +21,37 @@ const memoryStore: FileStore = {
   async remove(key) { stored.delete(key); },
 };
 
-// A JPEG with a start-of-frame marker (40 × 30 pixels), a PDF, and a Word file (a zip with a word/ folder).
+// A JPEG with a start-of-frame marker (40 × 30 pixels), a PDF, and a Word file (a zip with Word's own parts).
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08, 0x00, 0x1e, 0x00, 0x28, 0x03]), Buffer.alloc(12), Buffer.from([0xff, 0xd9])]);
 const PDF = Buffer.from('%PDF-1.7\nA medical certificate');
 const PDF2 = Buffer.from('%PDF-1.7\nThe renewed medical certificate');
-const DOCX = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('....word/document.xml....')]);
+const DOCX = zip([{ path: '[Content_Types].xml', data: '<Types/>' }, { path: 'word/document.xml', data: '<w:document/>' }]);
+
+/** An old Office file: one sector of allocation table, one of directory, with these names at its top level and the rest inside a folder. */
+const ole = (top: string[], inside: string[] = []) => {
+  const b = Buffer.alloc(512 * 4, 0);
+  Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]).copy(b);
+  b.writeUInt16LE(9, 30);
+  b.writeUInt32LE(1, 48);
+  b.writeUInt32LE(0xfffffffe, 68);
+  for (let i = 0; i < 109; i++) b.writeUInt32LE(i ? 0xffffffff : 0, 76 + i * 4);
+  for (let i = 0; i < 128; i++) b.writeUInt32LE(0xffffffff, 512 + i * 4);
+  b.writeUInt32LE(2, 512 + 4);
+  b.writeUInt32LE(0xfffffffe, 512 + 8);
+  const names = ['Root Entry', ...top, ...(inside.length ? ['ObjectPool', ...inside] : [])];
+  names.forEach((name, i) => {
+    const at = 1024 + i * 128;
+    b.write(name, at, 'utf16le');
+    b.writeUInt16LE((name.length + 1) * 2, at + 64);
+    const folder = 1 + top.length;
+    b[at + 66] = i === 0 ? 5 : inside.length && i === folder ? 1 : 2;
+    b.writeUInt32LE(0xffffffff, at + 68);
+    const last = inside.length ? folder : top.length;
+    b.writeUInt32LE(i > 0 && i !== last && i + 1 < names.length ? i + 1 : 0xffffffff, at + 72);
+    b.writeUInt32LE(i === 0 ? 1 : inside.length && i === folder ? folder + 1 : 0xffffffff, at + 76);
+  });
+  return b;
+};
 
 let owner: Session, ops: Session, fin: Session;
 const ids: Record<string, string> = {};
@@ -109,6 +136,19 @@ describe('uploading for a field', () => {
     const download = await as(ops).get(`/files/${docx.id}`);
     assert.match(String(download.headers['content-disposition']), /^attachment/, 'a Word file is always downloaded, never shown');
     assert.equal((await as(ops).upload(DOCX, 'permit.docx')).status, 422, 'without a field, only photos and PDFs');
+  });
+
+  test('a Word or Excel file is told by what it holds, not by a piece of text in its bytes (#351)', async () => {
+    ok(await as(owner).post('/field-definitions', { entity: 'vehicles', key: 'papers', label: 'Papers', type: 'files', accept: ['word', 'excel'] }), 201);
+    const send = async (body: Buffer, name: string) => { const r = await as(ops).upload(body, name, { entity: 'vehicles', field: 'papers' }); return r.status === 201 ? String(r.body.data.mime) : r.status; };
+    const types = { path: '[Content_Types].xml', data: '<Types/>' };
+    assert.equal(await send(zip([{ path: 'keyword/document.xml', data: 'x' }, { path: 'xl/notes.txt', data: 'x' }]), 'archive.docx'), 422, 'a zip with a folder of nearly that name');
+    assert.equal(await send(zip([types, { path: 'ppt/presentation.xml', data: 'x' }]), 'deck.docx'), 422, 'another kind of Office file');
+    assert.equal(await send(Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from('word/document.xml')]), 'broken.docx'), 422);
+    assert.match(String(await send(zip([types, { path: 'xl/workbook.xml', data: 'x' }]), 'prices.xlsx')), /spreadsheetml/);
+    assert.equal(await send(ole(['WordDocument', '1Table']), 'letter.doc'), 'application/msword');
+    assert.equal(await send(ole(['SummaryInformation', 'Workbook'], ['WordDocument']), 'sheet.xls'), 'application/vnd.ms-excel', 'a letter placed inside a workbook');
+    assert.equal(await send(ole(['Notes'], ['Book']), 'other.xls'), 422, 'a name only inside another part');
   });
 });
 

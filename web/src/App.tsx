@@ -74,15 +74,19 @@ export default function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  // A copy with no company yet opens on the set-up, once, for whoever may do it. "Save and leave" is honoured until the next visit.
+  // A copy with no company yet, or a company the platform made and nobody has set up, opens on the set-up for its owner,
+  // who alone can finish it. "Save and leave" is honoured: there is a draft by then, and Overview offers to carry on.
   const mayChange = Boolean(me.data && !me.data.driverId && !me.data.mustChangePassword && can(me.data, "company", "update"));
   const status = useQuery({
     queryKey: ["setup-status"], enabled: signedIn && mayChange && !settingUp, staleTime: 60_000, retry: false,
-    queryFn: () => api<{ hasCompany: boolean; finished: boolean }>("/setup-kit/status"),
+    queryFn: () => api<{ hasCompany: boolean; untouched: boolean; finished: boolean }>("/setup-kit/status"),
   });
   useEffect(() => {
-    if (status.data && !status.data.hasCompany && !sessionStorage.getItem(SETUP_LATER)) location.hash = "#set-up";
-  }, [status.data]);
+    const mine = me.data?.roles.includes("owner");
+    if (status.data && (!status.data.hasCompany || (status.data.untouched && mine)) && !sessionStorage.getItem(SETUP_LATER)) location.hash = "#set-up";
+  }, [status.data, me.data]);
+  // Straight after choosing a password, the desks wait for that answer, so nobody picks one and is then taken away.
+  const [justIn, setJustIn] = useState(false);
   const app = me.data ? (me.data.driverId ? "driver" : "office") : undefined;
   useEffect(() => {
     try {
@@ -93,7 +97,7 @@ export default function App() {
   }, [app]);
   if (!signedIn) return <SignIn onSignedIn={() => setSignedIn(true)} />;
   if (!me.data) return <Waiting text={me.error ? `Could not load your account: ${(me.error as Error).message}` : "Signing in…"} />;
-  if (me.data.mustChangePassword) return <ChooseNewPassword me={me.data} onDone={() => void queryClient.invalidateQueries()} />;
+  if (me.data.mustChangePassword) return <ChooseNewPassword me={me.data} onDone={() => { setJustIn(true); void queryClient.invalidateQueries(); }} />;
   if (me.data.driverId) return (
     <ScreenFailed note="Photos and answers waiting to be sent are safe on this phone. Going back usually clears it.">
       <DriverPortal me={me.data} />
@@ -113,6 +117,7 @@ export default function App() {
       </ScreenFailed>
     );
   }
+  if (justIn && mayChange && status.isLoading) return <Waiting text="Signing in…" />;
   return (
     <ScreenFailed>
       <Suspense fallback={<Waiting text="Loading the desks…" />}>

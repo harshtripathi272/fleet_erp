@@ -14,28 +14,38 @@ import { Button } from "../ui/kit";
 
 const QuickAdd = lazy(() => import("../masters/MastersScreen").then((m) => ({ default: m.QuickAdd })));
 
-interface Check { key: string; label: string; why: string; master?: string; required: boolean; done: boolean }
-interface Readiness { ready: boolean; missing: string[]; checks: Check[] }
+interface Check { key: string; label: string; why: string; master?: string; required: boolean; done: boolean; setUp?: boolean }
+interface Readiness { ready: boolean; missing: string[]; checks: Check[]; needsSetUp?: boolean }
 
 /** The same check as Masters → Ready for a first trip; only for people who may read the company. */
 export function useFirstTrip() {
   const { me } = useApp();
   return useQuery({
-    queryKey: ["readiness"], enabled: can(me, "company", "read"), staleTime: 30_000, retry: false,
+    // Asked again each time a desk opens: what was just added under Masters is no longer missing.
+    queryKey: ["readiness"], enabled: can(me, "company", "read"), staleTime: 0, refetchOnMount: "always", retry: false,
     queryFn: () => api<Readiness>("/meta/readiness"),
   });
 }
 
-/** What a first trip still needs, each one a link to where it's added. Nothing once the company is ready. */
-export function FirstTripSteps({ intro }: { intro?: string }) {
-  const { nav } = useApp();
+/**
+ * What a first trip still needs, each one a link to where it's added. Nothing once the company is ready. What the
+ * set-up brings (the currency, the company's details, the usual lists) is one button while it hasn't been done, not
+ * several places to type the same thing. `setUpAbove`: the screen already offers it.
+ */
+export function FirstTripSteps({ intro, setUpAbove }: { intro?: string; setUpAbove?: boolean }) {
+  const { nav, me } = useApp();
   const readiness = useFirstTrip();
   if (!readiness.data || readiness.data.ready) return null;
-  const missing = readiness.data.checks.filter((c) => c.required && !c.done);
+  const missing = readiness.data.checks.filter((c) => c.required && !c.done && !c.setUp);
+  const { needsSetUp } = readiness.data;
+  const owner = me.roles.includes("owner");
   return (
     <div className="first-trip">
-      <p><strong>Before the first trip</strong> {intro ?? "add what's still missing. Each one opens where it's added."}</p>
+      <p><strong>Before the first trip</strong> {needsSetUp
+        ? owner ? `${setUpAbove ? "finish" : "start with"} the company's set-up. Then add these, each where it opens.` : "the owner finishes the company's set-up. These can be added already, each where it opens."
+        : intro ?? "add what's still missing. Each one opens where it's added."}</p>
       <div className="first-trip-links">
+        {needsSetUp && owner && !setUpAbove && <Button size="sm" tone="primary" onClick={() => { location.hash = "#set-up"; }}>Set up the company <ArrowRight size={14} /></Button>}
         {missing.map((c) => (
           <Button key={c.key} size="sm" title={c.why} onClick={() => nav({ view: "masters", masterEntity: c.master ?? "company" })}>
             {c.label} <ArrowRight size={14} />

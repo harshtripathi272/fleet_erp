@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { env } from '../../config/env.js';
 import { ConflictError } from '../../core/errors/index.js';
 import { logger } from '../../core/logger/index.js';
+import { currentTenant, lockedForCompany, type TenantLocks } from '../../core/tenancy/context.js';
 import { importRows, importableMaster, MAX_ROWS } from '../../core/masters/import.js';
 import { getMaster } from '../../core/masters/registry.js';
 import * as MasterService from '../../core/masters/service.js';
@@ -20,6 +21,7 @@ import { CustomMaster, FieldDefinition, List } from '../configuration/models/con
 import { customMasterDefinition, fieldDefinitionDefinition, listDefinition } from '../configuration/configuration.service.js';
 import { createCustomMasterSchema, createFieldDefinitionSchema, createListSchema, updateCustomMasterSchema, updateFieldDefinitionSchema, updateListSchema } from '../configuration/configuration.schema.js';
 import { restoreSnapshot } from './snapshot.js';
+import { mayReadSecret, secretEnvName } from '../../core/connections/registry.js';
 import { Connection } from '../connections/connection.model.js';
 import { type ConnectionRule, connectionDefinition, connectionRules, createConnectionSchema, saveConnectionRules, updateConnectionSchema } from '../connections/connections.service.js';
 import * as Files from '../files/files.service.js';
@@ -46,8 +48,27 @@ const STATE_KEY = 'company-file';
 const LOCK_KEY = 'company-file-applying';
 const LOCK_MS = 10 * 60_000;
 
-interface Applied { file: CompanyFile; hash: string; hashes: Record<string, string>; at: string; results: Result[] }
+interface Applied {
+  file: CompanyFile; hash: string; hashes: Record<string, string>; at: string; results: Result[];
+  /** Something didn't go in: the same file set up again from the screen tries it again, instead of finding nothing new. */
+  incomplete?: boolean;
+}
 export interface Result { step: string; outcome: 'created' | 'updated' | 'unchanged' | 'skipped' | 'failed'; detail?: string }
+
+/**
+ * Whether this copy makes packages for other companies. Only a server's own first company may: a company the platform
+ * made runs on this server and has nothing to deploy, so its Owner never meets those steps.
+ */
+export const mayPackage = () => env.SETUP_PACKAGES && currentTenant().isDefault;
+
+/**
+ * Lists the usual ones add to, and what those need. The company's own go in before the usual lists, so its own win;
+ * everything else (trucks, drivers, customers) goes in after them, so a row can name a make or a town they bring.
+ */
+export const LIST_MASTERS = new Set([
+  'currencies', 'countries', 'provinces', 'cities', 'units', 'unit-conversions', 'payment-methods', 'fuel-types', 'document-types', 'trailer-types',
+  'vehicle-types', 'vehicle-makes', 'expense-categories', 'expense-items', 'numbering-series', 'product-groups', 'products',
+]);
 
 const sha = (b: Buffer | string) => createHash('sha256').update(b).digest('hex');
 const system = { actorId: undefined, canSeeSensitive: true };
@@ -98,8 +119,13 @@ export async function applyFile(file: CompanyFile, raw: string, read: (name: str
 
   const state = await SystemState.findOne({ key: STATE_KEY }).lean<{ value?: Applied }>();
   const last = state?.value;
-  if (last?.hash === hash) return { applied: false, results: [] };
-  if (!(await lock())) { logger.info({}, 'Another instance is applying the company file'); return { applied: false, results: [] }; }
+  if (last?.hash === hash && !(options.inviteOwner && last.incomplete)) return { applied: false, results: [] };
+  if (!(await lock())) {
+    // Someone's other window, or a run whose connection dropped: the work goes on, so this isn't "done".
+    if (options.inviteOwner) throw new ConflictError("It's still being set up from a moment ago. Wait a minute, then try again.");
+    logger.info({}, 'Another instance is applying the company file');
+    return { applied: false, results: [] };
+  }
 
   const results: Result[] = [];
   const note = (step: string, outcome: Result['outcome'], detail?: string) => {
@@ -115,11 +141,13 @@ export async function applyFile(file: CompanyFile, raw: string, read: (name: str
     await snapshot(file, last, hashes, read, note);
     // After the sample, whose records don't know a company's required fields; before the spreadsheets, which may use them.
     await mastersStep(file, last, note);
-    await data(file, last, hashes, read, note);
+    const tried = new Set<string>();
+    await data(file, last, hashes, read, note, true, tried);
     await regionRecords(file, note);
     await settings(file, changed, note);
     // After the settings: the lists use the company's base currency.
-    await starter(file, last, note);
+    const usual = await starter(file, last, note);
+    await data(file, last, hashes, read, note, false, tried);
     await roles(file, last, note);
     await connections(file, last, note);
     await rates(file, note);
@@ -127,7 +155,15 @@ export async function applyFile(file: CompanyFile, raw: string, read: (name: str
     // E-mail is set up by now, so the invitations carry the company's brand and go out over its server.
     await people(file, last, note, options);
     await brandFiles(file, last, hashes, read, note);
-    await SystemState.updateOne({ key: STATE_KEY }, { $set: { value: { file, hash, hashes, at: new Date().toISOString(), results } satisfies Applied } }, { upsert: true });
+    // What was refused isn't remembered as done, so setting up again after a fix tries it again.
+    const refused = (step: string) => results.some((r) => r.outcome === 'failed' && r.step === step);
+    const kept: CompanyFile = {
+      ...file, data: usual ? file.data : { ...file.data, sample: 'none' },
+      regional: { ...file.regional, ...(refused('regional country') ? { country: undefined } : {}), ...(refused('regional base currency') ? { baseCurrency: undefined } : {}) },
+    };
+    const done = Object.fromEntries(Object.entries(hashes).filter(([name]) => !tried.has(name) && !refused(`brand ${name}`)));
+    const incomplete = tried.size > 0 || results.some((r) => r.outcome === 'failed');
+    await SystemState.updateOne({ key: STATE_KEY }, { $set: { value: { file: kept, hash, hashes: done, at: new Date().toISOString(), results, incomplete } satisfies Applied } }, { upsert: true });
   } finally {
     await SystemState.deleteOne({ key: LOCK_KEY });
   }
@@ -168,23 +204,24 @@ async function sample(file: CompanyFile, last: Applied | undefined, note: Note) 
   }
 }
 
-/** The usual lists, the first time the file asks for them. A list the company already has is left alone. */
-async function starter(file: CompanyFile, last: Applied | undefined, note: Note) {
-  if (file.data.sample !== 'starter' || last?.file.data.sample === 'starter') return;
+/** The usual lists, the first time the file asks for them; false when some didn't go in. A list the company already has is left alone. */
+async function starter(file: CompanyFile, last: Applied | undefined, note: Note): Promise<boolean> {
+  if (file.data.sample !== 'starter' || last?.file.data.sample === 'starter') return true;
   try {
     const { created, existing, failed } = await loadStarterLists();
     note('usual lists', failed.length ? 'failed' : 'created', [`${created} records`, existing ? `${existing} already there` : '', ...failed].filter(Boolean).join('; '));
-  } catch (err) { note('usual lists', 'failed', (err as Error).message); }
+    return !failed.length;
+  } catch (err) { note('usual lists', 'failed', (err as Error).message); return false; }
 }
 
-/** Each data file once, and again only when it changes: rows already there are left as they are. */
-async function data(file: CompanyFile, last: Applied | undefined, hashes: Record<string, string>, read: (n: string) => Promise<Buffer>, note: Note) {
+/** Each data file once, and again only when it changes or had rows refused: rows already there are left as they are. `tried`: the files with rows refused. */
+async function data(file: CompanyFile, last: Applied | undefined, hashes: Record<string, string>, read: (n: string) => Promise<Buffer>, note: Note, lists: boolean, tried: Set<string>) {
   const company = await Company.findOne().select('baseCurrencyId').lean<{ baseCurrencyId?: unknown }>();
-  for (const { master, file: name } of file.data.files) {
+  for (const { master, file: name } of file.data.files.filter((f) => LIST_MASTERS.has(f.master) === lists)) {
     const step = `data ${name}`;
     if (last?.hashes[name] === hashes[name]) { note(step, 'unchanged'); continue; }
     let def;
-    try { def = importableMaster(master); } catch (err) { note(step, 'failed', (err as Error).message); continue; }
+    try { def = importableMaster(master); } catch (err) { tried.add(name); note(step, 'failed', (err as Error).message); continue; }
     const rows = readCsv((await read(name)).toString('utf8'));
     const counts = { created: 0, exists: 0, failed: 0 };
     const problems: string[] = [];
@@ -196,8 +233,10 @@ async function data(file: CompanyFile, last: Applied | undefined, hashes: Record
         else { counts.failed++; if (problems.length < 5) problems.push(`row ${r.row}: ${r.problems?.map((p) => p.message).join('; ')}`); }
       }
     }
+    if (counts.failed) tried.add(name);
     const detail = `${counts.created} added, ${counts.exists} already there${counts.failed ? `, ${counts.failed} refused (${problems.join(' · ')})` : ''}`;
-    note(step, counts.failed && !counts.created ? 'failed' : counts.created ? 'created' : 'unchanged', detail);
+    // Any row left out is something to look at, even when the rest went in.
+    note(step, counts.failed ? 'failed' : counts.created ? 'created' : 'unchanged', detail);
   }
 }
 
@@ -268,8 +307,8 @@ async function mastersStep(file: CompanyFile, last: Applied | undefined, note: N
 async function rulesStep(file: CompanyFile, changed: Changed, note: Note, options: ApplyOptions) {
   if (!changed((f) => f.connectionRules)) return;
   // Most companies have none, and "none" isn't news.
-  if (!file.connectionRules && !Object.keys(await connectionRules()).length) return;
-  if (options.inviteOwner && !env.SETUP_PACKAGES) return note('connection rules', 'skipped', "This copy's connection rules come from its company file");
+  if (isDeepStrictEqual(file.connectionRules ?? {}, JSON.parse(JSON.stringify(await connectionRules())))) return;
+  if (options.inviteOwner && !mayPackage()) return note('connection rules', 'skipped', 'Which services this company may choose is set by whoever runs the app for it');
   await saveConnectionRules((file.connectionRules ?? {}) as Record<string, ConnectionRule>);
   note('connection rules', 'updated');
 }
@@ -361,10 +400,34 @@ async function settings(file: CompanyFile, changed: Changed, note: Note) {
   }
   if (file.areas && changed((f) => f.areas)) patch.modules = file.areas;
   if (changed((f) => f.selfSignUp)) patch.allowSelfRegistration = file.selfSignUp;
+  dropLocked(patch, note);
   if (!Object.keys(patch).length) return note('settings', 'unchanged');
   const existing = await Company.findOne().select('version').lean<{ version: number }>();
   await saveCompany(saveCompanySchema.parse({ ...patch, version: existing!.version }));
   note('settings', 'updated', Object.keys(patch).map((k) => (k === 'brand' ? `brand (${Object.keys(brand).join(', ')})` : k)).join(', '));
+}
+
+/**
+ * Parts the platform locked for this company, and areas its plan doesn't include, are left as they are and said so:
+ * one of them mustn't stop the rest of the set-up.
+ */
+function dropLocked(patch: Plain, note: Note) {
+  const parts: [keyof TenantLocks, string, string[]][] = [
+    ['regional', 'Region', ['countryId', 'timezone', 'dateFormat', 'fiscalYearStartMonth', 'regional']], ['brand', 'Brand', ['brand', 'watermark']],
+    ['areas', 'Areas', ['modules']], ['workspace', 'Words, stages and desks', ['vocabulary', 'stages', 'desks']],
+  ];
+  for (const [lock, words, keys] of parts) {
+    const sent = keys.filter((k) => k in patch);
+    if (!sent.length || !lockedForCompany(lock)) continue;
+    for (const k of sent) delete patch[k];
+    note(words, 'skipped', 'Set by whoever runs the app for this company');
+  }
+  const allowed = currentTenant().allowedAreas;
+  if (allowed && Array.isArray(patch.modules)) {
+    const fits = (patch.modules as string[]).filter((m) => allowed.includes(m) || m === 'masters');
+    if (fits.length < (patch.modules as string[]).length) note('Areas', 'skipped', "Some aren't in this company's plan");
+    patch.modules = fits;
+  }
 }
 
 /** The logo and the other brand files, stored like any upload, in the owner's name. Each again only when it changes. */
@@ -373,6 +436,7 @@ async function brandFiles(file: CompanyFile, last: Applied | undefined, hashes: 
   const owner = await User.findOne({ email: file.owner.email }).select('_id').lean<{ _id: unknown }>()
     ?? await User.findOne({ roleIds: ownerRole?._id, status: 'active' } as Plain).sort({ createdAt: 1 }).select('_id').lean<{ _id: unknown }>();
   const brand: Plain = {};
+  if (lockedForCompany('brand')) return;
   for (const [slot, name] of Object.entries(file.brand.files) as [BrandFile, string | undefined][]) {
     if (!name || last?.hashes[name] === hashes[name]) continue;
     if (!owner) { note(`brand ${name}`, 'failed', 'No owner yet to store it for'); continue; }
@@ -430,9 +494,16 @@ async function roles(file: CompanyFile, last: Applied | undefined, note: Note) {
 
 async function connections(file: CompanyFile, last: Applied | undefined, note: Note) {
   // Switched off before switched on, so moving "in use" from one connection to another never meets two at once.
-  const list = [...file.connections].sort((a, b) => Number(a.enabled) - Number(b.enabled));
+  // A file written for a server of its own names its keys without this company's prefix, and the server wouldn't read them.
+  const ownName = (code: string, key: string, name: string) => (currentTenant().isDefault || mayReadSecret(name) ? name : secretEnvName(code, key));
+  const named = (all: CompanyFile['connections']) => all.map((c) => ({
+    ...c,
+    secrets: Object.fromEntries(Object.entries(c.secrets).map(([key, name]) => [key, ownName(c.code, key, name)])),
+    ...(c.webhookSecretEnv ? { webhookSecretEnv: ownName(c.code, 'signingSecret', c.webhookSecretEnv) } : {}),
+  }));
+  const list = named(file.connections).sort((a, b) => Number(a.enabled) - Number(b.enabled));
   await upsert({
-    step: 'connection', list, before: last?.file.connections, keyOf: (c) => c.code, note,
+    step: 'connection', list, before: last && named(last.file.connections), keyOf: (c) => c.code, note,
     find: (code) => Connection.findOne({ code }).lean<Plain>(),
     create: (c) => MasterService.create(connectionDefinition, createConnectionSchema.parse(c) as Plain, system),
     update: (doc, changes) => MasterService.update(connectionDefinition, String(doc._id), updateConnectionSchema.parse({ ...changes, version: doc.version }) as Plain, system),

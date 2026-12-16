@@ -601,6 +601,7 @@
 
 .su-kinds {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -768,19 +769,10 @@
 
 /* ---------- Review ---------- */
 
-.su-review-row {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  justify-content: flex-end;
-  min-width: 0;
-}
 .su-review-problems {
   display: grid;
   gap: 2px;
   color: var(--rust);
-  font-size: 13.5px;
-  text-align: right;
 }
 .su-finish {
   display: flex;
@@ -1216,7 +1208,7 @@
 .su-copy:hover {
   background: var(--surface-2);
 }
-.su-code .su-copy {
+.su-code .su-copy-wrap {
   position: absolute;
   top: 7px;
   right: 7px;
@@ -1278,6 +1270,9 @@
   min-height: 100dvh;
   background: var(--paper);
 }
+.su-back {
+  display: none;
+}
 .su-package-bar {
   display: flex;
   gap: 16px;
@@ -1318,16 +1313,30 @@
 }
 
 @media (max-width: 1100px) {
+  /* Where the two don't fit side by side, the list of masters and a master are each a page of their own. */
   .su-designer {
     grid-template-columns: minmax(0, 1fr);
   }
+  .su-designer:not(.opened) .su-master-main,
+  .su-designer.opened .su-master-list,
+  .su-lead.su-wide-only {
+    display: none;
+  }
   .su-master-list {
     position: static;
-    max-height: 260px;
-    padding: 8px;
-    border: 1px solid var(--line);
-    border-radius: var(--radius);
-    background: var(--surface);
+    max-height: none;
+    padding: 0;
+    overflow: visible;
+  }
+  .su-master-list button {
+    min-height: 44px;
+  }
+  .su-back {
+    display: inline-flex;
+    gap: 6px;
+    align-items: center;
+    min-height: 40px;
+    margin-bottom: 8px;
   }
 }
 @media (max-width: 900px) {
@@ -1438,4 +1447,188 @@
   width: 100%;
   min-width: 0;
   text-align: left;
+}
+
+/* ---------- Asked twice, not saved, copied: small parts the steps share ---------- */
+
+.su-alert {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+  max-width: 920px;
+  margin: 20px 40px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--brass-2);
+  border-radius: var(--radius-sm);
+  background: var(--brass-50);
+}
+.su-alert > span:first-child {
+  flex: 1 1 280px;
+}
+.su-confirm {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  max-width: 360px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font-size: 13.5px;
+  text-align: left;
+  white-space: normal;
+}
+.su-actions > .su-confirm {
+  flex-basis: 100%;
+}
+.su-drop-wrap {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+}
+.su-copy-wrap {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: center;
+}
+.su-copy-failed {
+  color: var(--rust);
+  font-size: 13px;
+}
+.su-sheet-notes {
+  display: grid;
+  gap: 2px;
+  margin-top: 4px;
+  color: var(--ink-3);
+  font-size: 12.5px;
+  white-space: normal;
+}
+.su-still h3 {
+  margin: 4px 0;
+  font-size: 15px;
+}
+.su-still ul {
+  margin: 0 0 8px;
+  padding-left: 18px;
+}
+.su-still li + li {
+  margin-top: 4px;
+}
+
+@media (max-width: 900px) {
+  .su-alert {
+    margin: 16px 16px 0;
+  }
+}
+.su-wrapped td {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+@media (max-width: 560px) {
+  /* A row of boxes to fill in is a card: its columns go under each other, each with its name. */
+  .su-cards,
+  .su-cards tbody,
+  .su-cards tr,
+  .su-cards td {
+    display: block;
+    width: 100%;
+  }
+  .su-cards thead {
+    display: none;
+  }
+  .su-cards tr {
+    padding: 10px 16px;
+  }
+  .su-cards tr + tr {
+    border-top: 1px solid var(--line-2);
+  }
+  .su-cards td {
+    position: static;
+    padding: 5px 0;
+    border: 0;
+    white-space: normal;
+  }
+  .su-cards td[data-label]::before {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--ink-2);
+    content: attr(data-label);
+    font-size: 13px;
+    font-weight: 540;
+  }
+  .su-cards td .input {
+    width: 100%;
+    min-width: 0;
+  }
+  .su-currencies .cust-table {
+    min-width: 0;
+  }
+  .su-currencies .cust-table td,
+  .su-currencies .cust-table td.num,
+  .su-currencies .cust-table th {
+    width: auto;
+    min-width: 0;
+    padding-inline: 4px;
+    white-space: normal;
+  }
+  .su-currencies .cust-table .btn {
+    padding-inline: 6px;
+  }
+  .su-people td:nth-child(3) .input {
+    width: 100%;
+  }
+  .su-currencies .cust-table td .muted {
+    display: block;
+  }
+  .su-master-head {
+    flex-wrap: wrap;
+  }
+  /* Whether the answers are saved is never out of sight: it sits above the two buttons. */
+  .su-foot-in {
+    grid-template-columns: auto auto;
+    gap: 6px 12px;
+    justify-content: space-between;
+  }
+  .su-foot-in > .su-saved {
+    display: block;
+    grid-column: 1 / -1;
+    grid-row: 1;
+    text-align: left;
+  }
+  .su-kind-head {
+    gap: 8px;
+  }
+  .su-kind-head .su-kind-text {
+    flex: 1 1 0;
+  }
+  .su-kind-head .su-kind-state {
+    max-width: 48%;
+  }
+  .su-kind-state .status {
+    white-space: normal;
+    text-align: right;
+  }
+  .su-kind-state svg {
+    flex-shrink: 0;
+  }
+  .su-kind-text strong .area-early {
+    display: block;
+    width: fit-content;
+    margin: 4px 0;
+  }
+  /* Each answer and its Change on one line, so the whole review fits a screen or two. */
+  .su-answers .setting-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    padding-block: 10px;
+  }
+  .su-answers .setting-control {
+    width: auto;
+  }
 }
