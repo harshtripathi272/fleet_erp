@@ -1,4 +1,5 @@
 import { getMaster } from '../../core/masters/registry.js';
+import { lockedForCompany } from '../../core/tenancy/context.js';
 import { Company } from '../company/company.model.js';
 import { lastApplied } from '../setup/apply.js';
 
@@ -33,7 +34,8 @@ const CHECKS: Check[] = [
 export async function readiness() {
   const company = await Company.findOne().select('legalName baseCurrencyId timezone countryId').lean<{ legalName?: string; baseCurrencyId?: unknown; timezone?: string; countryId?: unknown }>();
   // The time zone is the company's own or its country's (Company → Regional settings).
-  const companyDone = Boolean(company?.legalName && company.baseCurrencyId && (company.timezone || company.countryId));
+  // Where the platform keeps the region for itself, a missing one isn't the company's to fix.
+  const companyDone = Boolean(company?.legalName && company.baseCurrencyId && (company.timezone || company.countryId || lockedForCompany('regional')));
   const count = async (c: Check) => {
     const def = c.master ? getMaster(c.master) : undefined;
     return def ? def.model.countDocuments({ status: 'active', ...(c.filter ?? {}) }) : 0;

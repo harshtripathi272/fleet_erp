@@ -164,8 +164,9 @@ export function check(input: KitRequest & { finish?: Finish }): { ok: boolean; p
   const parsed = companyFileSchema.safeParse(input.file);
   if (!parsed.success) return { ok: false, problems: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) };
   // The guided set-up asks for what the money screens can't work without; a file for a deployment may bring them as data.
-  const guided = input.finish && !lockedForCompany('regional') ? [
-    ...(parsed.data.regional.country ? [] : [{ path: 'regional.country', message: 'Choose the country the company works in.' }]),
+  // The platform's region lock keeps the country; the currency is still the company's own to choose.
+  const guided = input.finish ? [
+    ...(parsed.data.regional.country || lockedForCompany('regional') ? [] : [{ path: 'regional.country', message: 'Choose the country the company works in.' }]),
     ...(parsed.data.regional.baseCurrency ? [] : [{ path: 'regional.baseCurrency', message: 'Choose the currency its books are kept in.' }]),
   ] : [];
   const problems = checkKit(parsed.data, attachmentsOf(input))

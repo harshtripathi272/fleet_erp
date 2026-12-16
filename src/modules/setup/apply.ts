@@ -235,7 +235,8 @@ async function data(file: CompanyFile, last: Applied | undefined, hashes: Record
     }
     if (counts.failed) tried.add(name);
     const detail = `${counts.created} added, ${counts.exists} already there${counts.failed ? `, ${counts.failed} refused (${problems.join(' · ')})` : ''}`;
-    note(step, counts.failed && !counts.created ? 'failed' : counts.created ? 'created' : 'unchanged', detail);
+    // Any row left out is something to look at, even when the rest went in.
+    note(step, counts.failed ? 'failed' : counts.created ? 'created' : 'unchanged', detail);
   }
 }
 

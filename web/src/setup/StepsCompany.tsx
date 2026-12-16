@@ -137,12 +137,8 @@ export function StartStep({ hasCompany }: { hasCompany: boolean }) {
           <SettingsSection title="What the app needs to know">
             <div className="su-pad grid-2">
               <LegalName />
-              {regionLocked ? <p className="su-note">Its country and currency are set by whoever runs the app for this company.</p> : (
-                <>
-                  <Field label="Country *" hint={bad(err("regional.country")) ?? "Sets the time zone, and how dates, numbers and phone numbers are written."}><CountrySelect /></Field>
-                  <Field label="Currency *" hint={bad(err("regional.baseCurrency")) ?? "The one its books are kept in. Others are added on the Region step."}><CurrencySelect /></Field>
-                </>
-              )}
+              {!regionLocked && <Field label="Country *" hint={bad(err("regional.country")) ?? "Sets the time zone, and how dates, numbers and phone numbers are written."}><CountrySelect /></Field>}
+              <Field label="Currency *" hint={bad(err("regional.baseCurrency")) ?? "The one its books are kept in. Others are added on the Region step."}><CurrencySelect /></Field>
             </div>
           </SettingsSection>
           <SettingsSection title="Short of time?">
@@ -271,7 +267,18 @@ export function RegionStep() {
   const shown = useMemo(() => sample(r), [r]);
   const numbers = `${s.decimalSeparator ?? "."}${s.thousandsSeparator ?? ","}`;
   const sampleData = file.data?.sample === "small" || file.data?.sample === "full";
-  if (info.locked.includes("regional")) return <LockedNote what="Its country, currency, clock and number style are" />;
+  // The platform's lock is on the country and how things are written; the currencies stay the company's to choose.
+  if (info.locked.includes("regional")) return (
+    <div className="su-stack">
+      <p className="su-note">Its country, clock and number style are set by whoever runs the app for this company. Ask them for a change. Its currencies are yours to choose.</p>
+      <SettingsSection title="Its books">
+        <div className="su-pad grid-2">
+          <Field label="Base currency *" hint={bad(err("regional.baseCurrency")) ?? "Budgets, balances and settlements are kept in it. Others convert to it."}><CurrencySelect /></Field>
+        </div>
+      </SettingsSection>
+      <CurrenciesAndRates />
+    </div>
+  );
   return (
     <div className="su-stack">
       <SettingsSection title="Where the company is" description="Choosing the country fills in everything below with what's usual there. Change anything that's different for this company.">

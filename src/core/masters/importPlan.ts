@@ -293,6 +293,8 @@ interface Draft {
   row: PlannedRow;
   /** For a record spread over several rows: which of its entries this row is. */
   lineAt?: number;
+  /** Cells naming a record that comes in later (`waits`): not there yet, and not empty either. */
+  later?: Set<string>;
 }
 interface SheetPlan { input: PlanSheet; def: MasterDefinition; shape?: ImportShape; columns: ImportColumn[]; byPath: Map<string, ImportColumn>; order: DateOrderBy; access: Access; drafts: Draft[]; records: PlannedRecord[]; fields: DynamicField[] }
 type DateOrderBy = Map<string, DateOrder>;
@@ -539,7 +541,7 @@ class Planner {
     if (close) { this.problem(p, d, c.path, `No ${what} called "${text}". Did you mean ${close}?${takes ? ` If it is a different one, add it under ${getMaster(c.target!)?.label ?? t.label} first` : ''}`); return null; }
     const made = this.addName(c.target!, text, row);
     if (made) return made;
-    if (this.options.waits?.has(c.target!)) { d.row.waiting = true; return null; }
+    if (this.options.waits?.has(c.target!)) { d.row.waiting = true; (d.later ??= new Set()).add(c.path); return null; }
     const sheet = this.plans.find((x) => x.def.key === c.target)?.input.sheet;
     const usual = sheet ?? this.options.sheetFor?.(c.target!);
     this.problem(p, d, c.path, `No ${what} called "${text}"${sheet ? ` in the app or on the ${sheet} sheet` : ''}. Write its code or its exact name, or add it ${sheet ? 'there' : usual ? `on the ${usual} sheet of the workbook` : `under ${getMaster(c.target!)?.label ?? t.label} first`}`);
@@ -725,7 +727,7 @@ class Planner {
     if (!parsed.success) {
       const only = Object.keys(input).length === 0;
       if (existing && only) { for (const d of own) d.row.status = 'same'; record.candidate = existing; return; }
-      for (const issue of parsed.error.issues) this.refused(p, own, issue.path.map(String), plainIssue(issue));
+      for (const issue of parsed.error.issues) if (!this.comesLater(own, issue.path.map(String))) this.refused(p, own, issue.path.map(String), plainIssue(issue));
       this.missing(p, own, values, existing);
       return;
     }
@@ -746,7 +748,7 @@ class Planner {
     try {
       record.candidate = await this.rehearse(p, record, touched);
     } catch (err) {
-      for (const { path, message } of problemsOf(err)) this.refused(p, own, path, message);
+      for (const { path, message } of problemsOf(err)) if (!this.comesLater(own, path)) this.refused(p, own, path, message);
       return;
     }
     record.input = existing ? pickKeys(input, changed!) : input;
@@ -760,10 +762,17 @@ class Planner {
     if (existing) return;
     own.forEach((d, i) => {
       for (const c of p.columns) {
-        if (!c.required || c.made || values[i]![c.path] !== undefined || d.row.problems.some((x) => x.path === c.path)) continue;
+        if (!c.required || c.made || values[i]![c.path] !== undefined || (c.line ? d.later?.has(c.path) : own.some((x) => x.later?.has(c.path))) || d.row.problems.some((x) => x.path === c.path)) continue;
         if (c.line ? true : i === 0 && !values.some((v) => v[c.path] !== undefined)) this.problem(p, d, c.path, p.input.columns.some((x) => x.path === c.path) ? EMPTY : 'The sheet has no column for this, and it is needed');
       }
     });
+  }
+
+  /** Whether a refusal is only that a name which comes in later isn't there yet. */
+  private comesLater(own: Draft[], path: string[]) {
+    const line = path.findIndex((x) => /^\d+$/.test(x));
+    const at = path.filter((_, i) => i !== line).join('.');
+    return Boolean(at) && own.some((d) => (line < 0 || d.lineAt === undefined || d.lineAt === Number(path[line])) && d.later?.has(at));
   }
 
   /** Names the cell a refusal is about, from the field the app names. */

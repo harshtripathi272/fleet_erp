@@ -425,7 +425,8 @@ function ReviewStep({ hasCompany, saveNow, onLeave }: { hasCompany: boolean; sav
           const mine = problems.filter((p) => stepOf(p.path) === s.key);
           return (
             <SettingRow key={s.key} title={s.title} description={mine.length ? <span className="su-review-problems">{[...new Set(mine.map(sentence))].map((m) => <span key={m}>{m}</span>)}</span> : summaries[s.key] || "Nothing entered"}>
-              <Button size="sm" tone={mine.length ? "secondary" : "quiet"} aria-label={`${mine.length ? "Fix" : "Change"} ${s.title}`} onClick={() => go(s.key)}>{mine.length ? "Fix" : "Change"}</Button>
+              {/* Nothing to change on a step the platform keeps whole; the region's currencies are still the company's. */}
+              {(mine.length > 0 || !["brand", "areas", "connections"].some((k) => k === s.key && info.locked.includes(k))) && <Button size="sm" tone={mine.length ? "secondary" : "quiet"} aria-label={`${mine.length ? "Fix" : "Change"} ${s.title}`} onClick={() => go(s.key)}>{mine.length ? "Fix" : "Change"}</Button>}
             </SettingRow>
           );
         })}

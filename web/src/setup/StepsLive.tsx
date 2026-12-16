@@ -537,20 +537,21 @@ export function useSummaries(): Record<string, string> {
     const locks = Object.values((file.connectionRules ?? {}) as Record<string, { locked?: boolean }>).filter((r) => r.locked).length;
     const target = info.targets.find((t) => t.key === file.deploy?.target)?.label;
     const masterChanges = new Set([...((file.masters?.layouts ?? []) as Rec[]).map((l) => String(l.entity)), ...((file.masters?.fields ?? []) as Rec[]).map((f) => String(f.entity))]).size + ((file.masters?.customMasters ?? []) as Rec[]).length;
+    const kept = (part: string, mine: string) => (info.locked.includes(part) ? "Set by whoever runs the app" : mine);
     return {
-      start: info.purpose !== "demo" ? "Name, country and currency" : file.purpose === "demo" ? "A demonstration" : "A real company",
+      start: info.purpose !== "demo" ? (info.locked.includes("regional") ? "Name and currency" : "Name, country and currency") : file.purpose === "demo" ? "A demonstration" : "A real company",
       company: String(c.tradingName || c.legalName || ""),
       masters: masterChanges ? `${masterChanges} changed` : "The usual",
       region: [countryOf(r.country)?.name ?? r.country, r.baseCurrency].filter(Boolean).join(" · "),
-      brand: [b.files?.logo ? "Logo" : "", b.accent ? String(b.accent) : ""].filter(Boolean).join(" · ") || "The usual colour, no logo yet",
-      areas: areas ? `${areas.length} switched on` : "The usual",
+      brand: kept("brand", [b.files?.logo ? "Logo" : "", b.accent ? String(b.accent) : ""].filter(Boolean).join(" · ") || "The usual colour, no logo yet"),
+      areas: kept("areas", areas ? `${areas.length} switched on` : "The usual"),
       work: [
         cargo.length && cargo.length < 3 ? `Carries ${cargo.map((k) => CARGO_WORD[k] ?? k).join(" and ")}` : "",
         settingsChanged ? `${settingsChanged} ${settingsChanged === 1 ? "setting" : "settings"} changed` : "",
         words ? `${words} ${words === 1 ? "word" : "words"} changed` : "",
       ].filter(Boolean).join(" · ") || asIs,
       people: `Owner${staff ? ` and ${staff} ${staff === 1 ? "person" : "people"}` : ""}`,
-      connections: `${connected.length ? connected.join(", ") : "All simulated"}${locks ? ` · ${locks} locked` : ""}`,
+      connections: kept("connections", `${connected.length ? connected.join(", ") : "All simulated"}${locks ? ` · ${locks} locked` : ""}`),
       data: [file.data?.sample === "starter" ? "The usual lists" : file.data?.sample === "small" || file.data?.sample === "full" ? `${String(file.data.sample) === "full" ? "Full" : "Small"} sample` : "", spreadsheets ? `${spreadsheets} spreadsheet${spreadsheets === 1 ? "" : "s"}` : ""].filter(Boolean).join(" · ") || (info.lastApplied ? "Nothing to add" : "Starts empty"),
       where: finish === "here" ? "This copy" : target ?? "",
       guide: "Secrets and steps",
