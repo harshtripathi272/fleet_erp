@@ -130,15 +130,33 @@ describe('sign-in and sessions', () => {
     assert.notEqual(r1.body.data.refreshToken, u.refreshToken);
     await api().get('/api/v1/auth/me').set(bearer({ token: r1.body.data.accessToken })).expect(200);
     await api().get('/api/v1/auth/me').set(bearer(u)).expect(401);
+    // A phone whose answer was lost sends the same token again at once: accepted once, the device stays signed in (#226).
+    const retry = await api().post('/api/v1/auth/refresh').send({ refreshToken: u.refreshToken }).expect(200);
+    await api().get('/api/v1/auth/me').set(bearer({ token: retry.body.data.accessToken })).expect(200);
+    // A second replay is a stolen token: the whole device chain is signed out.
     await api().post('/api/v1/auth/refresh').send({ refreshToken: u.refreshToken }).expect(401);
     await api().post('/api/v1/auth/refresh').send({ refreshToken: r1.body.data.refreshToken }).expect(401);
     await api().get('/api/v1/auth/me').set(bearer({ token: r1.body.data.accessToken })).expect(401);
+    await api().get('/api/v1/auth/me').set(bearer({ token: retry.body.data.accessToken })).expect(401);
   });
 
-  test('concurrent refreshes with one token succeed at most once', async () => {
+  test('a replay after the grace window signs the device chain out (#226)', async () => {
     const u = await signUp();
-    const results = await Promise.all(Array.from({ length: 6 }, () => api().post('/api/v1/auth/refresh').send({ refreshToken: u.refreshToken })));
-    assert.equal(results.filter((r) => r.status === 200).length, 1);
+    const r1 = await api().post('/api/v1/auth/refresh').send({ refreshToken: u.refreshToken }).expect(200);
+    const { Session } = await import('../src/modules/auth/session.model.js');
+    await Session.updateMany({ revokedReason: 'rotated' }, { $set: { revokedAt: new Date(Date.now() - 5 * 60_000) } });
+    await api().post('/api/v1/auth/refresh').send({ refreshToken: u.refreshToken }).expect(401);
+    await api().post('/api/v1/auth/refresh').send({ refreshToken: r1.body.data.refreshToken }).expect(401);
+  });
+
+  test('concurrent refreshes with one token: one rotation and at most one retry within the grace window', async () => {
+    const u = await signUp();
+    const results = await Promise.all(Array.from({ length: 2 }, () => api().post('/api/v1/auth/refresh').send({ refreshToken: u.refreshToken })));
+    assert.ok(results.filter((r) => r.status === 200).length >= 1);
+    const second = await api().post('/api/v1/auth/login').send({ email: u.email, password: u.password }).expect(200);
+    const many = { refreshToken: second.body.data.refreshToken as string };
+    const burst = await Promise.all(Array.from({ length: 6 }, () => api().post('/api/v1/auth/refresh').send({ refreshToken: many.refreshToken })));
+    assert.ok(burst.filter((r) => r.status === 200).length <= 2);
   });
 
   test('logout ends this session, logout-all ends every session', async () => {

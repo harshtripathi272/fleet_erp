@@ -60,5 +60,13 @@ export const updateTyreRecordSchema = toUpdateSchema(tyreRecordShape);
 export const costsQuery = z.strictObject({ from: isoDate, to: isoDate }).refine((q) => q.from <= q.to, 'The start must be before the end');
 export type CostsQuery = z.infer<typeof costsQuery>;
 
+/** A reading put right by hand (#235): either figure, and why. */
+export const readingSchema = z.strictObject({
+  odometerKm: z.number().int().min(0).max(10_000_000).optional(),
+  engineHours: z.number().min(0).max(1_000_000).optional(),
+  reason: text(300),
+}).refine((r) => r.odometerKm !== undefined || r.engineHours !== undefined, { message: 'Give the odometer, the engine hours or both', path: ['odometerKm'] });
+export type ReadingInput = z.infer<typeof readingSchema>;
+
 export const defectSchema = z.strictObject({ note: text(1000) });
 export type DefectInput = z.infer<typeof defectSchema>;

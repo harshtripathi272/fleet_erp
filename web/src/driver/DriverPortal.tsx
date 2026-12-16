@@ -2,10 +2,10 @@ import { FieldInput } from "../desks/usePlacement";
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Camera, CloudOff, Download, LogOut, MapPin, MessageCircle, Phone, Send } from "lucide-react";
+import { Camera, CloudOff, Download, LogOut, MapPin, MessageCircle, Paperclip, Phone, Send } from "lucide-react";
 import { api, ApiError } from "../api/client";
 import { ACCEPT, downloadPdf } from "../api/files";
-import { clearNotices, connectionLost, connectionWorks, enqueue, startOutbox, useOutbox } from "./outbox";
+import { clearNotices, connectionLost, connectionWorks, discard, enqueue, sendAsPhoto, startOutbox, tryAgain, useOutbox } from "./outbox";
 import { shrinkPhoto } from "./shrink";
 import { signOut, type Me } from "../api/session";
 import { DocThumb } from "../docs/DocThumb";
@@ -31,7 +31,7 @@ interface Stop { id: string; kind: string; place: string; legKm?: number; arrive
 interface Due { consignmentId: string; legId: string; documentTypeId: string; label: string; stopId?: string }
 interface Doc { id: string; kind: Kind; status: string; at: string; note?: string; returnReason?: string; simulated?: boolean; file?: { fileId?: string; name?: string; mime?: string; sampleId?: string } }
 interface Home {
-  questions?: { entity?: string; key: string; label: string; type: string; required: boolean; options?: string[]; min?: number; max?: number; helpText?: string; accept?: string[]; maxSizeMb?: number; maxFiles?: number; withExpiry?: boolean }[];
+  questions?: { entity?: string; consignmentId?: string; consignmentNumber?: string; key: string; label: string; type: string; required: boolean; options?: string[]; min?: number; max?: number; helpText?: string; accept?: string[]; maxSizeMb?: number; maxFiles?: number; withExpiry?: boolean }[];
   canReportDefect?: boolean;
   driver: { id: string; name: string; code?: string };
   trip: null | {
@@ -42,7 +42,7 @@ interface Home {
   /** The company's words (#73); an older server sends none. */
   words?: Record<string, { singular: string; plural: string }>;
 }
-interface Msg { id: string; at: string; from: string; title?: string; text?: string; rows?: [string, string][]; upload?: Kind }
+interface Msg { id: string; at: string; from: string; title?: string; text?: string; rows?: [string, string][]; upload?: Kind; attachment?: { name?: string } }
 
 /**
  * The trip and messages, kept on the phone as well: with no signal the driver still sees the last ones,
@@ -120,6 +120,8 @@ export function DriverPortal({ me }: { me: Me }) {
       setPreparing(false);
     }
   };
+  const waiting = outbox.items.filter((i) => !i.stuck);
+  const stuck = outbox.items.filter((i) => i.stuck);
   const arrivalWaiting = (stopId: string) => outbox.items.some((i) => i.type === "arrive" && i.stopId === stopId);
 
   if (!home.data) {
@@ -142,10 +144,29 @@ export function DriverPortal({ me }: { me: Me }) {
           <CloudOff size={18} /> No connection. What you send waits on this phone and goes when the signal is back.
         </p>
       )}
-      {outbox.items.length > 0 && (
+      {waiting.length > 0 && (
         <div className="drv-outbox" role="status">
-          <strong>Waiting to send ({outbox.items.length})</strong>
-          <ul>{outbox.items.map((i) => <li key={i.id}>{i.label}</li>)}</ul>
+          <strong>Waiting to send ({waiting.length})</strong>
+          <ul>{waiting.map((i) => <li key={i.id}>{i.label}</li>)}</ul>
+        </div>
+      )}
+      {stuck.length > 0 && (
+        <div className="drv-outbox drv-stuck" role="alert">
+          <strong>Not sent ({stuck.length})</strong>
+          <p className="muted">Still on this phone. Send it again, or remove it.</p>
+          <ul>
+            {stuck.map((i) => (
+              <li key={i.id}>
+                <span>{i.label}: {i.stuck!.refused ? `not accepted. ${i.stuck!.message}` : `the office system kept failing on it. ${i.stuck!.message}`}</span>
+                <span className="drv-stuck-actions">
+                  {i.stuck!.refused
+                    ? (i.file || i.fileId) && <Button onClick={() => void sendAsPhoto(i.id)}>Send as a general photo</Button>
+                    : <Button onClick={() => void tryAgain(i.id)}>Try again</Button>}
+                  <Button tone="quiet" onClick={() => { if (window.confirm(`Remove "${i.label}" from this phone? The office won't get it.`)) void discard(i.id); }}>Remove</Button>
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {outbox.sent.length > 0 && <p className="drv-ok" role="status">Sent: {outbox.sent.join(", ")}.</p>}
@@ -323,6 +344,8 @@ function Conversation({ messages, waiting, onPick, onSend }: { messages: Msg[]; 
           <div key={m.id} className={`drv-msg ${m.from === "me" ? "mine" : ""}`}>
             {m.title && <strong>{m.title}</strong>}
             {m.text && <p>{m.text}</p>}
+            {/* A photo sent without a note said nothing in the thread: an empty bubble. */}
+            {m.attachment && <p className="drv-msg-file"><Paperclip size={14} aria-hidden /> {m.from === "me" ? "You sent a photo or document" : "A photo or document"}</p>}
             {m.rows && m.rows.length > 0 && <dl>{m.rows.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>}
             {m.upload && <Button size="sm" onClick={() => onPick(m.upload!)}><Camera /> Send the {KIND_LABEL[m.upload]?.toLowerCase() ?? "document"}</Button>}
             <small>{stamp(m.at)}</small>
@@ -351,12 +374,15 @@ function Questions({ questions }: { questions: NonNullable<Home["questions"]> })
   const open = questions.filter((q) => !sent.has(q.key));
   if (!open.length) return null;
   const answered = Object.fromEntries(Object.entries(values).filter(([k, v]) => v !== undefined && v !== "" && open.some((q) => q.key === k)));
+  // Which load the questions are about, on a truck carrying several (#270); the answer goes to that one.
+  const about = open.find((q) => q.consignmentId);
   return (
     <section className="drv-card">
       <h3>Questions from the office</h3>
+      {about?.consignmentNumber && <p className="muted">About consignment {about.consignmentNumber}</p>}
       <div className="drv-defect">
         {open.map((q) => <FieldInput key={q.key} field={q} value={values[q.key]} onChange={(v) => setValues((old) => ({ ...old, [q.key]: v }))} />)}
-        <Button disabled={!Object.keys(answered).length} onClick={() => void enqueue({ type: "fields", values: answered, label: "Answers for the office" })}>Send to the office</Button>
+        <Button disabled={!Object.keys(answered).length} onClick={() => void enqueue({ type: "fields", values: answered, label: "Answers for the office", ...(about?.consignmentId ? { consignmentId: about.consignmentId } : {}) })}>Send to the office</Button>
       </div>
     </section>
   );
