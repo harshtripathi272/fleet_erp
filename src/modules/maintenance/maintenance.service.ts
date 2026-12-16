@@ -156,6 +156,15 @@ async function liveKm(vehicleId: unknown) {
 }
 
 /**
+ * Sets the truck's reading, given without the km of the trip it is on. That trip then counts from there: when it ends
+ * it takes the reading to where it started plus what it drove, so its start moves with the reading.
+ */
+async function setReading(vehicleId: unknown, set: Plain) {
+  await Vehicle.updateOne({ _id: vehicleId }, { $set: set });
+  if (set.odometerKm !== undefined) await Trip.updateOne({ vehicleId, active: true, odometerStartKm: { $exists: true } }, { $set: { odometerStartKm: set.odometerKm } });
+}
+
+/**
  * A work order saved done moves the truck's reading on, never back. A reading taken during a trip includes the km
  * driven on it so far, which the trip adds itself when it ends: the truck keeps the reading without them, so they
  * are not counted twice (#352). Runs after the order is saved (#353).
@@ -170,7 +179,7 @@ async function readingAfterWorkOrder(order: Plain) {
       if (base >= 0 && base > (truck.odometerKm ?? -1)) set.odometerKm = base;
     }
     if (typeof order.engineHours === 'number' && order.engineHours > (truck.engineHours ?? -1)) set.engineHours = order.engineHours;
-    if (Object.keys(set).length) await Vehicle.updateOne({ _id: order.vehicleId }, { $set: set });
+    if (Object.keys(set).length) await setReading(order.vehicleId, set);
   } catch (err) {
     logger.error({ err, workOrder: order.number }, 'The truck reading was not moved on after a work order');
   }
@@ -198,7 +207,7 @@ export async function correctReading(vehicleId: string, input: S.ReadingInput, c
     set.engineHours = input.engineHours;
     changes.push({ path: 'engineHours', from: truck.engineHours, to: input.engineHours });
   }
-  await Vehicle.updateOne({ _id: vehicleId }, { $set: set });
+  await setReading(vehicleId, set);
   await audit({ entity: 'vehicles', entityId: vehicleId, action: 'update', summary: `Reading corrected: ${input.reason}`, actorId: ctx.actorId, requestId: ctx.requestId, changes });
   const said = [
     input.odometerKm !== undefined ? `odometer ${Fmt.number(input.odometerKm)} km` : '',
