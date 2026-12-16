@@ -17,6 +17,10 @@ export function Statement({ id }: { id: string }) {
   const typed = s.lines ?? [];
   const typedSum = typed.reduce((sum, l) => sum + (l.toDriver ? -l.amountBase : l.amountBase), 0);
   const before = s.openingBase + s.advancesBase - s.expensesBase + s.shortagesBase + s.writeOffsBase + typedSum;
+  // A reversed statement can still be opened and printed, so it must say so plainly (#327).
+  const reversed = Boolean(s.reversedAt);
+  const method = s.paidVia?.paymentMethodId ? byId(data.paymentMethods ?? [], s.paidVia.paymentMethodId)?.name : undefined;
+  const paidHow = [method, s.paidVia?.reference].filter(Boolean).join(" · ");
   return (
     <article className="paper statement">
       <Watermark forDocument />
@@ -33,10 +37,15 @@ export function Statement({ id }: { id: string }) {
           <span className="mono">{s.no}</span>
         </div>
         <div className="sheet-plate">
-          <span>Posted</span>
-          <strong className="small">{dayYear(s.postedAt)}</strong>
+          <span>{reversed ? "Reversed" : "Posted"}</span>
+          <strong className="small">{dayYear(reversed ? s.reversedAt! : s.postedAt)}</strong>
         </div>
       </header>
+      {reversed && (
+        <p className="statement-reversed" role="note">
+          Reversed on {dayYear(s.reversedAt!)}{s.reverseReason ? `: ${s.reverseReason}` : ""}. This statement no longer counts: its cash and lines are off the account, and its {w(data, "trip", true).toLowerCase()} can be settled again.
+        </p>
+      )}
       <section className="statement-who">
         <div>
           <span>Driver</span>
@@ -114,7 +123,7 @@ export function Statement({ id }: { id: string }) {
             </tr>
             <tr>
               <td>{s.cashBase >= 0 ? "Cash handed back" : "Paid to the driver"}</td>
-              <td />
+              <td>{s.cashBase && paidHow ? paidHow : ""}</td>
               <td className="r">{num(Math.abs(s.cashBase), 2)}</td>
             </tr>
           </tbody>
@@ -151,7 +160,7 @@ export function Statement({ id }: { id: string }) {
           <strong>{num(s.closingBase)}</strong>
         </div>
       </section>
-      <footer className="sheet-sign">
+      {!reversed && <footer className="sheet-sign">
         {[
           // A driver can't read the user list, so the name falls back to the desk: don't say it twice.
           data.settings.people.finance === "Finance" ? "Finance" : `Finance · ${data.settings.people.finance}`,
@@ -162,10 +171,10 @@ export function Statement({ id }: { id: string }) {
             <span>{who}</span>
           </div>
         ))}
-      </footer>
-      <div className="stamp-posted" aria-hidden>
-        <span>Posted</span>
-        <small>{dayYear(s.postedAt)}</small>
+      </footer>}
+      <div className={`stamp-posted ${reversed ? "stamp-reversed" : ""}`} aria-hidden>
+        <span>{reversed ? "Reversed" : "Posted"}</span>
+        <small>{dayYear(reversed ? s.reversedAt! : s.postedAt)}</small>
       </div>
     </article>
   );

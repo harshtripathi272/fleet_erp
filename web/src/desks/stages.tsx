@@ -58,13 +58,28 @@ export function StagePanel({ trip, stage, step }: { trip: Trip; stage: StageId; 
 export function ExpenseDecision({ expense }: { expense: Expense }) {
   const { run } = useApp();
   const company = usePlacement("expenses", "approve", expense.custom);
+  // Finance says why (#281): the driver reads it in the app and on WhatsApp.
+  const [rejecting, setRejecting] = useState(false);
+  const [reason, setReason] = useState("");
+  if (rejecting)
+    return (
+      <span className="inline-form">
+        <input className="input" autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why it isn't accepted, for the driver" aria-label="Reason for rejecting" />
+        <Button size="sm" tone="danger" disabled={!reason.trim()} onClick={async () => { if (await run({ type: "expense.decide", id: expense.id, approve: false, reason: reason.trim() }, "Rejected. The driver is told why.")) setRejecting(false); }}>
+          Reject
+        </Button>
+        <Button size="sm" tone="quiet" onClick={() => setRejecting(false)}>
+          Back
+        </Button>
+      </span>
+    );
   return (
     <span className="row-buttons">
       {company.block}
       <Button size="sm" tone="primary" disabled={!company.ready} onClick={() => run({ type: "expense.decide", custom: company.custom, id: expense.id, approve: true }, "Approved.")}>
         Approve
       </Button>
-      <Button size="sm" tone="danger" onClick={() => run({ type: "expense.decide", id: expense.id, approve: false, reason: "No valid receipt" }, "Rejected.")}>
+      <Button size="sm" tone="danger" onClick={() => setRejecting(true)}>
         Reject
       </Button>
     </span>
@@ -1333,7 +1348,7 @@ function OffloadingPanel({ trip }: { trip: Trip }) {
     return (
       <div className="stack">
         <StopWork trip={trip} kind="drop" />
-        {data.consignments.filter((c) => c.tripId === trip.id && c.shortage).map((c) => <ShortageCard key={c.id} consignment={c} />)}
+        {(data.shortages ?? data.consignments).filter((c) => c.tripId === trip.id && c.shortage).map((c) => <ShortageCard key={c.id} consignment={c} />)}
       </div>
     );
   }
@@ -1595,7 +1610,8 @@ function SettlePanel({ trip }: { trip: Trip }) {
   const advances = data.requests.filter((r) => r.tripId === trip.id && r.kind === "cash" && r.status === "issued");
   const expenses = data.expenses.filter((e) => e.tripId === trip.id);
   const receipts = data.docs.filter((d) => d.tripId === trip.id && (d.kind === "expense" || d.kind === "fuel") && d.status === "new");
-  const shortage = data.consignments.filter((c) => c.tripId === trip.id && c.shortage?.status === "charged");
+  // Charged shortages on every consignment of the trip, one load or several (#283), as the posted statement counts them.
+  const shortage = (data.shortages ?? data.consignments).filter((c) => c.tripId === trip.id && c.shortage?.status === "charged");
   const adv = advances.reduce((s, r) => s + toBase(data, r.amount, r.currency, r.fxAtIssue), 0);
   const exp = expenses.filter((e) => e.status === "approved").reduce((s, e) => s + e.amountBase, 0);
   const sh = shortage.reduce((s, c) => s + c.shortage!.amountBase, 0);
@@ -1679,7 +1695,7 @@ function SettlePanel({ trip }: { trip: Trip }) {
               </Button>
             )}
             {!finance && may("settlement.request") && trip.endedAt && !settlement && (
-              <Button disabled={Boolean(driver.settleRequestedAt)} onClick={() => run({ type: "settlement.request", driverId: driver.id }, "Finance asked on WhatsApp.")}>
+              <Button disabled={Boolean(driver.settleRequestedAt)} onClick={() => run({ type: "settlement.request", driverId: driver.id }, "Finance is asked.")}>
                 {driver.settleRequestedAt ? "Finance asked" : "Ask Finance to settle"}
               </Button>
             )}

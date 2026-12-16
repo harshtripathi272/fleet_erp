@@ -247,7 +247,7 @@ export function priceConsignment(facts: PricingFacts, tariff: TariffInput | null
   } else {
     if (manual) say.push(`Freight priced by hand${manual.reason ? `: ${manual.reason}` : ''}.`);
     if (!tariff) {
-      if (!manual) fail('No tariff covers this consignment; add one under Tariffs or price it by hand.');
+      if (!manual) fail("No rate covers this consignment: add its lane to the customer's rate contract, or price it by hand.");
     } else if (tariff.currencyId !== currency.id) {
       fail(`The tariff ${tariff.code} is in another currency than the one it is being priced in.`);
     } else {
