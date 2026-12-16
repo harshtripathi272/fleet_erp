@@ -15,8 +15,9 @@ import { activeTrip, placeName, routeLabel } from "../domain/helpers";
 import { holdingStop, nextStep } from "../domain/turn";
 import { useSim } from "./sim";
 import { Dashcam } from "./Dashcam";
-import { clock, day, hm, hoursText, km, L } from "../ui/format";
+import { clock, day, hm, hoursText, km, num } from "../ui/format";
 import { Button } from "../ui/kit";
+import { useBusy } from "../desks/useBusy";
 import { StopsTimeline } from "../desks/Trips";
 
 const STYLE = "https://tiles.openfreemap.org/styles/positron";
@@ -55,6 +56,7 @@ export default function Tracking({ tripId }: { tripId: string }) {
   const pos = positionAt(data, trip, at);
   const running = sim.running && sim.tripId === trip.id;
   const ops = may("trip.arrive");
+  const [busy, act] = useBusy();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
@@ -225,12 +227,12 @@ export default function Tracking({ tripId }: { tripId: string }) {
           <div className="gauge">
             <MapPin size={16} />
             <span>{next ? placeName(data, next.placeId) : "Arrived"}</span>
-            <strong>{next ? km(toNext).replace(" km", "") : "—"}</strong>
+            <strong>{next ? num(Math.round(toNext)) : "—"}</strong>
             <small>{next && eta ? `km · ${day(new Date(eta).toISOString())} ${hm(new Date(eta).toISOString())}` : ""}</small>
           </div>
           <div className="gauge">
             <Fuel size={16} />
-            <span>Tank</span>
+            <span>Tank, estimated</span>
             <strong>{Number.isFinite(fuel) ? Math.round(fuel) : "—"}</strong>
             <small>{truck.tankL > 0 ? `L of ${truck.tankL}` : "L"}</small>
             {truck.tankL > 0 && Number.isFinite(fuel) && (
@@ -248,9 +250,10 @@ export default function Tracking({ tripId }: { tripId: string }) {
           <span>{km(total - at)} to go · about {hoursText((total - at) / (data.settings.averageSpeedKmh || 62))}</span>
         </div>
         <div className="track-controls">
-          {ops && activeTrip(trip) && trip.dispatchedAt && (
+          {/* The drive is made up, so only a copy that allows simulators offers it (#294). */}
+          {me.simulators && ops && activeTrip(trip) && trip.dispatchedAt && (
             <Button tone={running ? "secondary" : "primary"} onClick={() => (running ? sim.stop() : sim.start(trip.id))}>
-              {running ? <Pause /> : <Play />} {running ? "Pause" : "Simulate"}
+              {running ? <Pause /> : <Play />} {running ? "Pause" : "Simulate drive"}
             </Button>
           )}
           {ops && running && (
@@ -274,9 +277,9 @@ export default function Tracking({ tripId }: { tripId: string }) {
         </div>
         {sim.note && sim.tripId === trip.id && sim.running ? <p className="sim-note">{sim.note}</p> : activeTrip(trip) && trip.dispatchedAt ? <p className="sim-note">{step.waiting}{step.detail ? ` · ${step.detail}` : ""}</p> : null}
         {ops && next && !blocked && !running && activeTrip(trip) && trip.dispatchedAt && (
-          <button className="link-btn" onClick={() => run({ type: "trip.arrive", tripId: trip.id, stopId: next.id }, `Marked at ${placeName(data, next.placeId)}.`)}>
+          <Button busy={busy} onClick={() => void act(() => run({ type: "trip.arrive", tripId: trip.id, stopId: next.id }, `Marked at ${placeName(data, next.placeId)}.`))}>
             Mark arrived at {placeName(data, next.placeId)}
-          </button>
+          </Button>
         )}
         <div className="track-stops">
           <StopsTimeline trip={trip} />

@@ -58,7 +58,7 @@ export async function runCommand(action: Action, ctx: { data: AppData; role: Rol
     case "nomination.accept": await api(`/nominations/${action.id}/accept`, { method: "POST", body: {} }); return;
     case "customer.reply": await api(`/nominations/${action.nominationId}/accept`, { method: "POST", body: { customerReply: true } }); return;
     case "nomination.convert": await api(`/nominations/${action.id}/convert`, { method: "POST", body: clean({ routeId: blank(action.routeId), offloadPlaceId: blank(action.offloadPlaceId) }) }); return;
-    case "nomination.cancel": await api(`/nominations/${action.id}/cancel`, { method: "POST" }); return;
+    case "nomination.cancel": await api(`/nominations/${action.id}/cancel`, { method: "POST", body: clean({ reason: blank(action.reason?.trim()), tellCustomer: action.tellCustomer || undefined }) }); return;
 
     /* Trips */
     case "trip.create":
@@ -163,7 +163,8 @@ export async function runCommand(action: Action, ctx: { data: AppData; role: Rol
     case "settlement.post":
       await api("/settlements", { method: "POST", body: clean({
         custom: action.custom, driverId: action.driverId, tripIds: action.tripIds, cashMinor: Math.round(action.cashBase * 10 ** (data.baseCurrency?.minorUnits ?? 2)), note: blank(action.note?.trim()),
-        lines: action.lines?.length ? action.lines.map((l) => clean({ kind: l.kind, label: l.label.trim(), amountMinor: Math.round(l.amountBase * 10 ** (data.baseCurrency?.minorUnits ?? 2)), toDriver: l.toDriver, reason: blank(l.reason?.trim()) })) : undefined,
+        lines: action.lines?.length ? action.lines.map((l) => clean({ kind: l.kind, label: l.label.trim(), amountMinor: Math.round(l.amountBase * 10 ** (data.baseCurrency?.minorUnits ?? 2)), toDriver: l.toDriver, reason: blank(l.reason?.trim()), recoveryKind: blank(l.recoveryKind) })) : undefined,
+        early: action.early || undefined,
         paidVia: action.paidVia && (action.paidVia.paymentMethodId || action.paidVia.reference?.trim()) ? clean({ paymentMethodId: blank(action.paidVia.paymentMethodId), reference: blank(action.paidVia.reference?.trim()) }) : undefined,
       }) });
       return;

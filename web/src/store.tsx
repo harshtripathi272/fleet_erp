@@ -40,10 +40,10 @@ async function loadApprovers(): Promise<Approver[]> {
 
 /* ---------- Trip-side records, merged from the incremental sync ---------- */
 
-type Collection = Exclude<keyof Operations, "reads" | "history">;
+type Collection = Exclude<keyof Operations, "reads" | "history" | "channels">;
 const COLLECTIONS: Collection[] = ["trips", "requests", "documents", "consignments", "expenses", "settlements", "nominations", "vehicleStates", "driverAccounts", "messages", "activity"];
 
-interface Synced { userId: string; since?: string; from?: string; history?: Operations["history"]; maps: Record<Collection, Map<string, Rec>>; reads: Operations["reads"] }
+interface Synced { userId: string; since?: string; from?: string; history?: Operations["history"]; channels?: Operations["channels"]; maps: Record<Collection, Map<string, Rec>>; reads: Operations["reads"] }
 let synced: Synced | null = null;
 
 async function syncOperations(userId: string): Promise<Operations> {
@@ -58,11 +58,12 @@ async function syncOperations(userId: string): Promise<Operations> {
   // "Load older" was pressed while this was on its way: this answer is for the old window, and the next one replaces it.
   if (state.from !== from) throw new Error("Superseded by a longer history");
   for (const c of COLLECTIONS) for (const row of (res[c] ?? []) as Rec[]) state.maps[c].set(String(row.id), row);
+  if (res.channels) state.channels = res.channels;
   state.reads = res.reads ?? [];
   state.since = res.serverTime;
   // The first load says what it left out and each driver's balance from it; the window stays put from then on.
   if (res.history) { state.history = res.history; state.from = res.history.from; }
-  return { ...(Object.fromEntries(COLLECTIONS.map((c) => [c, [...state.maps[c].values()]])) as Pick<Operations, Collection>), reads: state.reads, history: state.history };
+  return { ...(Object.fromEntries(COLLECTIONS.map((c) => [c, [...state.maps[c].values()]])) as Pick<Operations, Collection>), reads: state.reads, history: state.history, channels: state.channels };
 }
 
 export function useSharedData(me: Me) {

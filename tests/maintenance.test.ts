@@ -314,6 +314,79 @@ describe('work orders', () => {
     assert.equal(line.perKmMinor, Math.round(1000_00 / driven));
   });
 
+  test('a work order done during a trip does not count the trip\'s km twice (#352)', async () => {
+    await setOdometer(100_000);
+    const trip = ok(await newTrip(), 201);
+    ok(await as(ops).post(`/trips/${trip.id}/dispatch`));
+    ok(await as(ops).post(`/trips/${trip.id}/position`, { km: 300, speed: 60, source: 'simulator' }));
+    const live = ok(await as(ops).get(`/trips/${trip.id}`)).tracking.km;
+    // No reading typed: the order keeps the reading at the workshop, the truck's own reading is left for the trip.
+    const a = ok(await as(ops).post('/work-orders', { vehicleId: ids.v1, stopsTruck: false }), 201);
+    const doneA = ok(await as(ops).patch(`/work-orders/${a.id}`, { version: a.version, stage: 'done' }));
+    assert.equal(doneA.odometerKm, Math.round(100_000 + live));
+    assert.equal(ok(await as(owner).get(`/vehicles/${ids.v1}`)).odometerKm, 100_000, 'the trip adds its km when it ends');
+    // A reading typed at the workshop, 50 km past what the tracker says: only those 50 go on the truck now.
+    const b = ok(await as(ops).post('/work-orders', { vehicleId: ids.v1, stopsTruck: false }), 201);
+    ok(await as(ops).patch(`/work-orders/${b.id}`, { version: b.version, stage: 'done', odometerKm: Math.round(100_000 + live + 50) }));
+    assert.equal(ok(await as(owner).get(`/vehicles/${ids.v1}`)).odometerKm, 100_050);
+    ok(await as(ops).post(`/trips/${trip.id}/stop`, { reason: 'Truck broke down', closingFuelL: 100 }));
+    const driven = ok(await as(ops).get(`/trips/${trip.id}`)).tracking.km;
+    assert.equal(ok(await as(owner).get(`/vehicles/${ids.v1}`)).odometerKm, Math.round(100_050 + driven), 'the trip\'s km once');
+  });
+
+  test('a work order that fails to save leaves the truck\'s reading as it was (#353)', async () => {
+    await setOdometer(100_000);
+    const order = ok(await as(ops).post('/work-orders', { vehicleId: ids.v1 }), 201);
+    const { WorkOrder } = await import('../src/modules/maintenance/models/maintenance.model.js');
+    const save = WorkOrder.prototype.save;
+    WorkOrder.prototype.save = function () { return Promise.reject(new Error('The database went away')); } as never;
+    try {
+      assert.equal((await as(ops).patch(`/work-orders/${order.id}`, { version: order.version, stage: 'done', odometerKm: 100_900, engineHours: 5000 })).status, 500);
+    } finally {
+      WorkOrder.prototype.save = save;
+    }
+    const truck = ok(await as(owner).get(`/vehicles/${ids.v1}`));
+    assert.equal(truck.odometerKm, 100_000);
+    assert.equal(truck.engineHours, undefined);
+  });
+
+  test('a reading typed too high is put right, down too, by someone who may change the truck, with the reason kept (#235)', async () => {
+    await setOdometer(100_000);
+    const order = ok(await as(ops).post('/work-orders', { vehicleId: ids.v1 }), 201);
+    ok(await as(ops).patch(`/work-orders/${order.id}`, { version: order.version, stage: 'done', odometerKm: 1_002_500 }));
+    assert.equal(ok(await as(owner).get(`/vehicles/${ids.v1}`)).odometerKm, 1_002_500, 'the extra zero went on');
+    assert.equal((await as(fin).post(`/maintenance/vehicles/${ids.v1}/reading`, { odometerKm: 100_250, reason: 'Typed with an extra zero' })).status, 403);
+    assert.equal((await as(owner).post(`/maintenance/vehicles/${ids.v1}/reading`, { reason: 'Nothing' })).status, 422, 'a figure is needed');
+    assert.equal((await as(owner).post(`/maintenance/vehicles/${ids.v1}/reading`, { odometerKm: 100_250 })).status, 422, 'and a reason');
+    ok(await as(owner).post(`/maintenance/vehicles/${ids.v1}/reading`, { odometerKm: 100_250, reason: 'Typed with an extra zero' }));
+    assert.equal(ok(await as(owner).get(`/vehicles/${ids.v1}`)).odometerKm, 100_250);
+    const history = ok(await as(owner).get('/audit-logs', { entity: 'vehicles', entityId: ids.v1, limit: 50 })) as Array<{ summary?: string }>;
+    assert.ok(history.some((h) => /Typed with an extra zero/.test(String(h.summary))), JSON.stringify(history));
+    // On a trip, the figure is the reading now, the trip's km included.
+    const trip = ok(await newTrip(), 201);
+    ok(await as(ops).post(`/trips/${trip.id}/dispatch`));
+    ok(await as(ops).post(`/trips/${trip.id}/position`, { km: 300, speed: 60, source: 'simulator' }));
+    const live = ok(await as(ops).get(`/trips/${trip.id}`)).tracking.km;
+    assert.equal((await as(owner).post(`/maintenance/vehicles/${ids.v1}/reading`, { odometerKm: 1, reason: 'x' })).status, 422, 'never below the trip\'s own km');
+    ok(await as(owner).post(`/maintenance/vehicles/${ids.v1}/reading`, { odometerKm: Math.round(100_400 + live), reason: 'Read off the dashboard' }));
+    assert.equal(ok(await as(owner).get(`/vehicles/${ids.v1}`)).odometerKm, 100_400);
+  });
+
+  test('a truck sold or archived since still shows its costs for the period, marked (#274)', async () => {
+    const order = ok(await as(ops).post('/work-orders', { vehicleId: ids.v1, labour: { amountMinor: 700_00, currencyId: ids.ZMW } }), 201);
+    ok(await as(ops).patch(`/work-orders/${order.id}`, { version: order.version, stage: 'done' }));
+    // Sold since (the sale itself is the fleet desk's business: set directly here).
+    await Vehicle.updateOne({ _id: ids.v1 }, { $set: { operationalStatus: 'sold' } });
+    const today = new Date().toISOString().slice(0, 10);
+    const sold = ok(await as(ops).get('/maintenance/costs', { from: today, to: today })).rows.find((r: { vehicleId: string }) => r.vehicleId === ids.v1);
+    assert.equal(sold?.gone, 'sold');
+    await Vehicle.updateOne({ _id: ids.v1 }, { $set: { operationalStatus: 'available', status: 'archived' } });
+    const line = ok(await as(ops).get('/maintenance/costs', { from: today, to: today })).rows.find((r: { vehicleId: string }) => r.vehicleId === ids.v1);
+    assert.ok(line, 'still in the report');
+    assert.equal(line.costMinor, 700_00);
+    assert.equal(line.gone, 'archived');
+  });
+
   test('a driver reports a defect from the phone: it opens a work order and tells the office, and does not stop the truck by default', async () => {
     ok(await as(owner).put(`/users/driver-access/${ids.d1}`, { phone: '+260971234567', password: 'Truck2026' }));
     const driver = { token: ok<{ accessToken: string }>(await api().post('/api/v1/auth/login').send({ phone: '+260971234567', password: 'Truck2026' })).accessToken };

@@ -5,6 +5,7 @@ import { defineMaster } from '../../core/masters/define.js';
 import { GROUPS } from '../../core/masters/groups.js';
 import { boolQuery, idQuery } from '../../core/masters/query.js';
 import type { MasterDefinition, Plain } from '../../core/masters/types.js';
+import * as Fmt from '../../core/format/regional.js';
 import { Vehicle } from '../fleet/models/vehicle.model.js';
 import { VehicleType } from '../fleet/models/vehicleType.model.js';
 import { Country } from '../geography/models/country.model.js';
@@ -26,12 +27,16 @@ export const licenceClassDefinition = defineMaster({
   filters: { countryId: byId('countryId') },
 });
 
-/** Expiry state for a date: valid, expiring within 30 days, expired, or missing. */
+/**
+ * Expiry state for a date: valid, expiring within 30 days, expired, or missing. A paper is good through its whole
+ * expiry day in the company's time zone, and days left are whole days: 0 on the last day (#339).
+ */
 export function expiryState(date: unknown, now = Date.now()) {
   if (!date) return { state: 'missing' as const, daysLeft: null };
-  const time = new Date(String(date)).getTime();
-  const daysLeft = Math.floor((time - now) / DAY);
-  return { state: time < now ? 'expired' as const : daysLeft <= EXPIRY_WARNING_DAYS ? 'expiring' as const : 'valid' as const, daysLeft };
+  const at = new Date(String(date));
+  const expires = Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate());
+  const daysLeft = Math.round((expires - Fmt.companyDay(new Date(now)).getTime()) / DAY);
+  return { state: daysLeft < 0 ? 'expired' as const : daysLeft <= EXPIRY_WARNING_DAYS ? 'expiring' as const : 'valid' as const, daysLeft };
 }
 
 function ageOn(birth: Date, on = new Date()) {
@@ -63,7 +68,7 @@ export const driverDefinition = defineMaster({
     blacklisted: { schema: boolQuery, apply: (v: boolean) => ({ blacklisted: v }), description: 'Blacklisted drivers' },
     licenceExpiringWithinDays: {
       schema: z.coerce.number().int().min(0).max(365),
-      apply: (days: number) => ({ 'licence.expiryDate': { $lte: new Date(Date.now() + days * DAY) } }),
+      apply: (days: number) => ({ 'licence.expiryDate': { $lte: new Date(Fmt.companyDay(new Date()).getTime() + days * DAY) } }),
       description: 'Licence expires within N days (or has expired)',
     },
   },

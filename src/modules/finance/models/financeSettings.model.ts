@@ -20,6 +20,10 @@ export const MONEY_DEFAULTS = {
   viaPivot: true,
   /** The pivot currency; when unset, the currency with code USD. */
   pivotCurrencyId: undefined as string | undefined,
+  /** A rate older than this many days before the day converted is not used (#244); 0 or unset: any age, today's behaviour. */
+  maxRateAgeDays: 0,
+  /** A fed rate further than this percentage from the pair's last rate is held for Finance, not stored (#247); 0: store every rate. */
+  feedHoldPercent: 25,
 };
 
 export const BILLING_DEFAULTS = {
@@ -44,6 +48,8 @@ const moneyPart = new Schema({
   rateBasis: { type: String, enum: RATE_BASES },
   viaPivot: Boolean,
   pivotCurrencyId: { type: ObjectId, ref: 'Currency' },
+  maxRateAgeDays: { type: Number, min: 0, max: 366 },
+  feedHoldPercent: { type: Number, min: 0, max: 1000 },
 }, { _id: false, strict: 'throw' });
 
 const billingPart = new Schema({

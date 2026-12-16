@@ -137,7 +137,7 @@ router.patch('/nominations/:id', authorize('nominations', 'update'), validate({ 
 router.post('/nominations/:id/send', authorize('nominations', 'update'), validate(id), C.sendNomination);
 router.post('/nominations/:id/accept', authorize('nominations', 'update'), validate({ ...id, body: S.acceptSchema }), C.acceptNomination);
 router.post('/nominations/:id/convert', authorize('trips', 'create'), validate({ ...id, body: S.convertSchema }), C.convertNomination);
-router.post('/nominations/:id/cancel', authorize('nominations', 'update'), validate(id), C.cancelNomination);
+router.post('/nominations/:id/cancel', authorize('nominations', 'update'), validate({ ...id, body: S.cancelNominationSchema }), C.cancelNomination);
 
 router.get('/messages', authorize('messages', 'read'), validate({ query: S.messageListQuery }), C.listMessages);
 router.get('/messages/threads', authorize('messages', 'read'), C.listThreads);

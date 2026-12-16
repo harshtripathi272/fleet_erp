@@ -2,6 +2,9 @@ import { stepCustom } from './placements.js';
 import { Types } from 'mongoose';
 import { ForbiddenError, NotFoundError } from '../../core/errors/index.js';
 import { mayDecideAll, routeApproval } from './approvals.js';
+import * as Fmt from '../../core/format/regional.js';
+import { RecoveryRule } from '../drivers/models/recoveryRule.model.js';
+import { operationsSettings } from './settings.js';
 import type { Plain } from '../../core/masters/types.js';
 import { Company } from '../company/company.model.js';
 import { PaymentMethod } from '../finance/models/paymentMethod.model.js';
@@ -16,7 +19,7 @@ import { DriverAccount, Expense, Settlement } from './models/money.model.js';
 import { TO_SETTLE, Trip } from './models/trip.model.js';
 import { announce, moneyValues } from './notices.js';
 import {
-  activeDriver, baseCurrency, conflict, driverThread, formatMoney, log, need, nextNumber, post, present, queue, refuse, resolve, type OpsContext,
+  activeDriver, baseCurrency, conflict, convertTo, driverThread, formatMoney, log, need, nextNumber, post, present, queue, refuse, resolve, type OpsContext,
 } from './support.js';
 import type * as S from './operations.schema.js';
 
@@ -32,15 +35,43 @@ export async function listAccounts() {
     { $group: { _id: '$driverId', n: { $sum: 1 } } },
   ]);
   const unsettledBy = new Map(unsettled.map((u) => [String(u._id), u.n]));
+  const period = (await operationsSettings()).settlementPeriod;
+  const lastBy = await lastSettled();
   return Promise.all(drivers.map(async (d) => {
     const account = accounts.get(String(d._id));
+    const last = lastBy.get(String(d._id));
     return {
       driverId: String(d._id), name: d.name, code: d.code, currency: base,
       balanceMinor: sumOf(await driverLedger(d._id)), unsettledTrips: unsettledBy.get(String(d._id)) ?? 0,
       settleRequestedAt: account?.settleRequestedAt ?? null, settleRequestedByDesk: account?.settleRequestedByDesk ?? null,
+      lastSettledAt: last ?? null, nextDueAt: dueAfter(last, period),
     };
   }));
 }
+
+/** Each driver's latest settlement that still stands. */
+async function lastSettled(driverId?: unknown) {
+  const rows = await Settlement.aggregate<{ _id: unknown; at: Date }>([
+    { $match: { reversedAt: { $exists: false }, ...(driverId ? { driverId: new Types.ObjectId(String(driverId)) } : {}) } },
+    { $group: { _id: '$driverId', at: { $max: '$postedAt' } } },
+  ]);
+  return new Map(rows.map((r) => [String(r._id), r.at]));
+}
+
+/**
+ * When a driver is next due to be settled, by Company → How often drivers are settled (#297): a week, a fortnight or
+ * a calendar month after the last settlement. Null when the company settles any time, or the driver never was.
+ */
+export function dueAfter(last: Date | undefined, period: string): Date | null {
+  if (!last || period === 'any') return null;
+  const d = new Date(last);
+  if (period === 'weekly') return new Date(d.getTime() + 7 * 86_400_000);
+  if (period === 'fortnightly') return new Date(d.getTime() + 14 * 86_400_000);
+  if (period === 'monthly') return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes()));
+  return null;
+}
+
+const PERIOD_WORD: Record<string, string> = { weekly: 'each week', fortnightly: 'each fortnight', monthly: 'each month' };
 
 export async function getAccount(driverId: string) {
   const driver = await Driver.findById(driverId).select('name').lean();
@@ -48,9 +79,13 @@ export async function getAccount(driverId: string) {
   const entries = await driverLedger(driverId);
   const account = await DriverAccount.findOne({ driverId }).lean();
   const trips = await Trip.find({ driverId, ...TO_SETTLE }).select('_id number').sort({ endedAt: 1, cancelledAt: 1 }).lean();
+  const period = (await operationsSettings()).settlementPeriod;
+  const last = (await lastSettled(driverId)).get(String(driverId));
   return {
     driverId, name: driver.name, currency: await baseCurrency(), balanceMinor: sumOf(entries), entries,
     unsettledTrips: trips.map((t) => ({ id: String(t._id), number: t.number })), settleRequestedAt: account?.settleRequestedAt ?? null,
+    settlementPeriod: period, lastSettledAt: last ?? null, nextDueAt: dueAfter(last, period),
+    recoveryRules: await recoveryRules(),
   };
 }
 
@@ -97,6 +132,28 @@ export async function postSettlement(input: S.SettlementInput, ctx: OpsContext) 
   need(ctx, 'settlements', 'create', 'Finance posts settlements.');
   const at = new Date();
   const driver = await activeDriver(input.driverId);
+  // One settlement per driver at a time (#231): what the driver holds is read, checked and frozen with nobody else
+  // posting for them meanwhile. A claim left by a server that stopped mid-post lapses after a minute.
+  try {
+    await DriverAccount.findOneAndUpdate(
+      { driverId: driver._id, $or: [{ postingAt: { $exists: false } }, { postingAt: { $lt: new Date(at.getTime() - POSTING_LAPSE_MS) } }] },
+      { $set: { postingAt: at } },
+      { upsert: true },
+    );
+  } catch (err) {
+    if ((err as { code?: number }).code === 11000) throw conflict(`A settlement for ${driver.name} is being posted by someone else. Reload in a moment.`);
+    throw err;
+  }
+  try {
+    return await postFor(driver as Plain, input, ctx, at);
+  } finally {
+    await DriverAccount.updateOne({ driverId: driver._id, postingAt: at }, { $unset: { postingAt: 1 } });
+  }
+}
+
+const POSTING_LAPSE_MS = 60_000;
+
+async function postFor(driver: Plain, input: S.SettlementInput, ctx: OpsContext, at: Date) {
   const base = await baseCurrency();
   const trips = await Trip.find({ _id: { $in: input.tripIds } }).lean();
   if (trips.length !== input.tripIds.length) throw new NotFoundError('Trip not found');
@@ -122,9 +179,23 @@ export async function postSettlement(input: S.SettlementInput, ctx: OpsContext) 
   const before = opening + selectedSum + linesSum;
   if (input.cashMinor > 0 && input.cashMinor > Math.max(0, before)) throw refuse(`${driver.name} holds ${formatMoney(Math.max(0, before), base)}. No more can be returned.`);
   if (input.cashMinor < 0 && -input.cashMinor > Math.max(0, -before)) throw refuse(`The company owes ${formatMoney(Math.max(0, -before), base)}. Don't pay more.`);
-  // With a settlement policy, posting is an approval: the poster must be its final approver for this amount.
-  const approval = await routeApproval('settlement', { amountMinor: Math.abs(input.cashMinor) + lines.reduce((sum, l) => sum + l.amountMinor, 0), currencyId: base.id });
+  // By Company → How often drivers are settled (#297): before the period is up, only on purpose.
+  const period = (await operationsSettings()).settlementPeriod;
+  const due = dueAfter((await lastSettled(driver._id)).get(String(driver._id)), period);
+  const early = Boolean(due && at < due);
+  if (early && !input.early) {
+    throw refuse(`${driver.name} is settled ${PERIOD_WORD[period]}; the next settlement is due on ${Fmt.calendarDate(due!)}. To settle now, choose Settle early.`, { early: true, nextDueAt: due });
+  }
+  // With a settlement policy, posting is an approval: the poster must be its final approver for this amount. The
+  // amount is all the money it settles (#230): the advances it clears or the expenses it accepts, whichever is more,
+  // or the cash, the lines or the balance when one of those is larger. Clearing a large advance with nothing handed
+  // back is not a small settlement.
+  const given = selected.filter((e) => e.amountMinor > 0).reduce((sum, e) => sum + e.amountMinor, 0) + lines.filter((l) => !l.toDriver).reduce((sum, l) => sum + l.amountMinor, 0);
+  const spent = -selected.filter((e) => e.amountMinor < 0).reduce((sum, e) => sum + e.amountMinor, 0) + lines.filter((l) => l.toDriver).reduce((sum, l) => sum + l.amountMinor, 0);
+  const approval = await routeApproval('settlement', { amountMinor: Math.max(given, spent, Math.abs(input.cashMinor), Math.abs(before)), currencyId: base.id });
   if (!mayDecideAll(ctx, approval)) throw new ForbiddenError(`Posting this settlement needs ${approval.levels.at(-1)!.label}.`);
+  // What is recovered from the driver follows the company's driver recovery rules (#258).
+  const recovered = await checkRecoveries(lines, Math.max(0, -(opening + selectedSum + lines.filter((l) => l.toDriver).reduce((sum, l) => sum - l.amountMinor, 0))), base, ctx);
   const sumKind = (kind: string) => sumOf(selected.filter((e) => e.kind === kind));
   const starts = trips.map((t) => (t.dispatchedAt ?? t.createdAt) as Date).sort((a, b) => a.getTime() - b.getTime());
   const ends = trips.map((t) => (t.endedAt ?? t.cancelledAt) as Date).sort((a, b) => a.getTime() - b.getTime());
@@ -133,7 +204,7 @@ export async function postSettlement(input: S.SettlementInput, ctx: OpsContext) 
   const settlement = await Settlement.create({
     custom,
     number: await nextNumber('settlements', 'SET', at), driverId: driver._id, tripIds: input.tripIds, from: starts[0] ?? at, to: ends.at(-1) ?? at,
-    lines, ...(input.paidVia ? { paidVia: input.paidVia } : {}),
+    lines: recovered, ...(input.paidVia ? { paidVia: input.paidVia } : {}), ...(early ? { early: true } : {}),
     currencyId: base.id, openingMinor: opening, advancesMinor: sumKind('advance'), expensesMinor: -sumKind('expense'), shortagesMinor: sumKind('shortage'), writeOffsMinor: sumKind('write_off'),
     cashMinor: input.cashMinor, closingMinor: before - input.cashMinor, note: input.note, postedAt: at, createdBy: ctx.actorId, updatedBy: ctx.actorId,
   });
@@ -164,7 +235,7 @@ export async function postSettlement(input: S.SettlementInput, ctx: OpsContext) 
     wa: { template: 'settlement_posted', values: [String(s.number), (cash > 0 ? `you returned ${money(cash)}. ${carry}` : cash < 0 ? `${money(-cash)} paid to you. ${carry}` : `${money(Math.abs(closing))} carries forward${closing < 0 ? ' in your favour' : ''}`).replace(/\.\s*$/, '')] },
   }, ctx);
   if (trips.length) await post(queue('trips'), at, { title: `${driver.name} settled`, text: `${s.number} covers ${trips.length} trip${trips.length === 1 ? '' : 's'}. Trip sheets are final.` }, ctx);
-  await log(ctx, at, `Settled ${driver.name}: ${s.number}, ${trips.length} trips, carry forward ${money(closing)}`, { entity: 'settlements', entityId: settlement._id });
+  await log(ctx, at, `Settled ${driver.name}${early ? ' early' : ''}: ${s.number}, ${trips.length} trips, carry forward ${money(closing)}`, { entity: 'settlements', entityId: settlement._id });
   for (const t of trips) await log(ctx, at, `Settled in ${s.number}`, { tripId: t._id });
   await announce('settlement.posted', null, ctx, {
     driverId: driver._id,
@@ -241,4 +312,57 @@ async function fixPrices(tripIds: unknown[], settled: boolean) {
     for (const c of frozen) await reprice(String(c._id));
   }
   for (const id of tripIds) await refreshProfit(String(id));
+}
+
+/* ---------- Driver recovery rules (#258) ---------- */
+
+type Line = NonNullable<S.SettlementInput['lines']>[number];
+
+/**
+ * What a line against the driver recovers when it doesn't say: a fine is a fine, a repayment a loan. Money lent to the
+ * driver is a loan given, not a recovery, unless the line says it recovers something.
+ */
+const RECOVERS: Record<string, string> = { fine: 'fine', repayment: 'loan' };
+export const recoveryKindOf = (line: { kind: string; recoveryKind?: string }) => line.recoveryKind ?? (line.kind === 'loan' ? undefined : RECOVERS[line.kind] ?? 'other');
+
+const RECOVERY_WORD: Record<string, string> = { shortage: 'Shortages', damage: 'Damage', loan: 'Loan repayments', unreturned_advance: 'Unreturned advances', fine: 'Fines', other: 'Other recoveries' };
+
+/** The company's active recovery rules, for the settlement screen to show the limits before posting. */
+async function recoveryRules() {
+  const rules = await RecoveryRule.find({ status: 'active' }).select('kind name maxPercentPerSettlement maxAmountPerSettlement requiresApproval').lean();
+  return rules.map((r) => present(r));
+}
+
+/**
+ * Holds the lines against the driver to the company's recovery rule for each kind, when it has one: no more than its
+ * amount and its share of what this settlement pays the driver, and, when the rule needs approval, posted only by
+ * whoever may approve it (its approval policy, else the Driver recovery policy, else whoever posts settlements).
+ * Without rules nothing changes. Returns the lines with what each recovers.
+ */
+async function checkRecoveries(lines: Line[], payoutMinor: number, base: { id: string; code: string; minorUnits: number }, ctx: OpsContext) {
+  const out = lines.map((l) => (l.toDriver || !recoveryKindOf(l) ? l : { ...l, recoveryKind: recoveryKindOf(l) }));
+  const against = out.filter((l) => !l.toDriver && l.recoveryKind);
+  if (!against.length) return out;
+  const rules = await RecoveryRule.find({ status: 'active', kind: { $in: [...new Set(against.map((l) => l.recoveryKind!))] } }).lean() as Plain[];
+  const money = (minor: number) => formatMoney(minor, base);
+  for (const rule of rules) {
+    const kind = String(rule.kind);
+    const total = against.filter((l) => l.recoveryKind === kind).reduce((sum, l) => sum + l.amountMinor, 0);
+    const cap = rule.maxAmountPerSettlement as { amountMinor: number; currencyId: unknown } | undefined;
+    if (cap?.amountMinor !== undefined && cap.amountMinor !== null) {
+      const capBase = String(cap.currencyId) === base.id ? Number(cap.amountMinor) : await convertTo(Number(cap.amountMinor), String(cap.currencyId), base.id);
+      if (total > capBase) throw refuse(`${RECOVERY_WORD[kind]} are limited to ${money(capBase)} a settlement (${rule.name}). This one recovers ${money(total)}.`);
+    }
+    if (rule.maxPercentPerSettlement !== undefined && rule.maxPercentPerSettlement !== null) {
+      const most = Math.floor((payoutMinor * Number(rule.maxPercentPerSettlement)) / 100);
+      if (total > most) {
+        throw refuse(`${RECOVERY_WORD[kind]} are limited to ${Fmt.number(Number(rule.maxPercentPerSettlement), { max: 2 })}% of what a settlement pays the driver (${rule.name}): ${money(most)} of ${money(payoutMinor)} here. This one recovers ${money(total)}.`);
+      }
+    }
+    if (rule.requiresApproval !== false) {
+      const approval = await routeApproval('driver_recovery', { amountMinor: total, currencyId: base.id }, false, rule.approvalPolicyId);
+      if (!mayDecideAll(ctx, approval)) throw new ForbiddenError(`Recovering ${money(total)} as ${String(rule.name).toLowerCase()} needs ${approval.levels.at(-1)!.label}.`);
+    }
+  }
+  return out;
 }

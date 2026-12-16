@@ -30,6 +30,7 @@ import type { Overlay, Toast } from "./store";
 import { forDesk } from "./api/adapter";
 import { ApiError } from "./api/client";
 import { Refusal } from "./api/commands";
+import { financeWork } from "./desks/financeWork";
 import { AccountDialog, can, DESK_SESSION, desksFor, signOut, useMay, type Me } from "./api/session";
 import { useAreas, VIEW_AREA } from "./api/areas";
 import { nextStep, queueFor, type QueueItem } from "./domain/turn";
@@ -186,7 +187,8 @@ export default function Desks({ me }: { me: Me }) {
       if (target.view === "settle" || target.view === "statement") {
         setSession({ view: role === "driver" ? "driver" : "accounts", accountDriverId: target.driverId });
         if (target.view === "statement" && target.driverId) {
-          const last = data.settlements.filter((s) => s.driverId === target.driverId).at(-1);
+          // The latest statement that still stands, not one reversed since (#328).
+          const last = data.settlements.filter((s) => s.driverId === target.driverId && !s.reversedAt).at(-1);
           if (last) setOverlay({ document: { kind: "statement", id: last.id } });
           else setOverlay({});
         } else setOverlay({});
@@ -527,6 +529,8 @@ function useQueueCount(role: Role, view: View) {
   const mineFor = useMine();
   const may = useMay();
   if (!data || role === "driver") return 0;
+  // Finance's page lists its own work; the tab counts the same (#214).
+  if (role === "finance" && view === "today") return financeWork(data, may).count;
   const yours = (item: QueueItem) => {
     // Finance's request items: paying needs the permission; deciding needs the approval policy to name this person.
     const request = data.requests.find((r) => r.id === item.key);

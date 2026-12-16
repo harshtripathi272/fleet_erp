@@ -8,7 +8,8 @@ import { can } from "../api/session";
 import { byId } from "../domain/calc";
 import { w, wl } from "../domain/words";
 import { Button, Empty, Segmented, Status } from "../ui/kit";
-import { calendarDate } from "../ui/format";
+import { fullDate } from "../ui/format";
+import { DateInput } from "../ui/DateInput";
 import { cnFrom, CN_STATUS_LABEL, cnStatusTone, cnTotals, type Cn } from "./model";
 import { cnRoute, moneyText, podState, productText, qtyText } from "./TripConsignments";
 import { ConsignmentDrawer } from "./ConsignmentDrawer";
@@ -50,6 +51,8 @@ export default function ConsignmentsScreen() {
     { value: "report", label: "Report" },
   ];
   const reset = () => setPage(1);
+  const filtered = Boolean(q.trim() || customerId || productId || from || to);
+  const nothing = list.isLoading ? "Loading…" : filtered ? `No ${wl(data, "consignment", true)} match these filters.` : tab === "all" ? `No ${wl(data, "consignment", true)} yet. They are added with a ${wl(data, "trip")}, or at loading.` : "Nothing here.";
   return (
     <div className="desk consignments-screen">
       <Segmented label={w(data, "consignment", true)} value={tab} options={tabs} onChange={(v) => { setTab(v); reset(); }} />
@@ -68,15 +71,42 @@ export default function ConsignmentsScreen() {
               <option value="">All goods</option>
               {data.products.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
-            <input className="input" type="date" aria-label="Booked from" value={from} onChange={(e) => { setFrom(e.target.value); reset(); }} />
-            <input className="input" type="date" aria-label="Booked until" value={to} onChange={(e) => { setTo(e.target.value); reset(); }} />
+            {/* The two dates stay side by side: one wrapped alone under the search box read as a third filter (#337). */}
+            <div className="date-range">
+              <DateInput label="Booked from" value={from} onChange={(v) => { setFrom(v); reset(); }} />
+              <DateInput label="until" value={to} onChange={(v) => { setTo(v); reset(); }} />
+            </div>
+            {filtered && <button type="button" className="link-btn" onClick={() => { setQ(""); setCustomerId(""); setProductId(""); setFrom(""); setTo(""); reset(); }}>Clear filters</button>}
           </div>
           {list.error ? <Empty title="Could not load">{(list.error as Error).message}</Empty> : (
-            <div className="table-frame">
+            <>
+            {/* On a phone each consignment is a card, so nothing is cut off behind a sideways scroll (#186). */}
+            <ul className="cn-cards">
+              {rows.map((c) => {
+                const trip = byId(data.trips, c.tripId ?? undefined);
+                const t = cnTotals(c);
+                const r = cnRoute(data, c);
+                return (
+                  <li key={c.id}>
+                    <button type="button" onClick={() => c.tripId && setOpen(c)}>
+                      <span className="cn-card-top"><span className="mono">{c.number}</span><Status tone={cnStatusTone(c.status)}>{CN_STATUS_LABEL[c.status] ?? c.status}</Status></span>
+                      <strong>{byId(data.customers, c.customerId)?.name ?? "—"}</strong>
+                      {c.consigneeName !== byId(data.customers, c.customerId)?.name && <span className="muted">For {c.consigneeName}</span>}
+                      <span>{r.from} → {r.to}{r.more ? ` +${r.more}` : ""}</span>
+                      <span>{productText(data, c)} · {t.loaded === undefined ? `${qtyText(t.planned || undefined, t.unit)} booked` : `${qtyText(t.loaded, t.unit)} loaded${t.delivered === undefined ? "" : `, ${qtyText(t.delivered, t.unit)} delivered`}`}</span>
+                      <span className="muted">{[trip?.no, trip && byId(data.trucks, trip.truckId)?.plate, fullDate(c.deliveredAt ?? c.loadedAt ?? c.bookedAt)].filter(Boolean).join(" · ")}</span>
+                      {seesMoney && c.revenue && <span>{c.revenue.status === "unpriced" ? <span className="cn-unpriced">No price</span> : moneyText(data, c.revenue.totalMinor, c.revenue.currencyId)}</span>}
+                    </button>
+                  </li>
+                );
+              })}
+              {!rows.length && <li className="muted">{nothing}</li>}
+            </ul>
+            <div className="table-frame cn-table-frame">
               <table className="table cn-table">
                 <thead>
                   <tr>
-                    <th>Number</th><th>Booked</th><th>Status</th><th>{w(data, "customer")}</th><th>Consignor</th><th>Consignee</th><th>Goods</th><th className="num">Quantity</th>
+                    <th>Number</th><th>Booked on</th><th>Status</th><th>{w(data, "customer")}</th><th>Consignor</th><th>Consignee</th><th>Goods</th><th className="num">Booked</th><th className="num">Loaded</th><th className="num">Delivered</th>
                     <th>From → To</th><th>{w(data, "trip")}</th><th>{w(data, "truck")}</th><th>Loaded on</th><th>Delivered on</th><th>Proof of delivery</th>
                     {seesMoney && <th className="num">Revenue</th>}
                   </tr>
@@ -90,27 +120,30 @@ export default function ConsignmentsScreen() {
                     return (
                       <tr key={c.id} className="clickable" onClick={() => c.tripId && setOpen(c)}>
                         <td className="mono">{c.number}</td>
-                        <td>{calendarDate(c.bookedAt)}</td>
+                        <td>{fullDate(c.bookedAt)}</td>
                         <td><Status tone={cnStatusTone(c.status)}>{CN_STATUS_LABEL[c.status] ?? c.status}</Status></td>
                         <td className="cn-party">{byId(data.customers, c.customerId)?.name ?? "—"}</td>
                         <td className="cn-party">{c.consignorName}</td>
                         <td className="cn-party">{c.consigneeName}</td>
                         <td>{productText(data, c)}</td>
-                        <td className="num">{qtyText(t.delivered ?? t.loaded ?? (t.planned || undefined), t.unit)}</td>
+                        <td className="num">{qtyText(t.planned || undefined, t.unit)}</td>
+                        <td className="num">{qtyText(t.loaded, t.unit)}</td>
+                        <td className="num">{qtyText(t.delivered, t.unit)}</td>
                         <td>{r.from} → {r.to}{r.more ? <span className="muted"> +{r.more}</span> : null}</td>
                         <td className="mono">{trip?.no ?? "—"}</td>
                         <td>{trip ? byId(data.trucks, trip.truckId)?.plate ?? "—" : "—"}</td>
-                        <td>{c.loadedAt ? calendarDate(c.loadedAt) : "—"}</td>
-                        <td>{c.deliveredAt ? calendarDate(c.deliveredAt) : "—"}</td>
+                        <td>{c.loadedAt ? fullDate(c.loadedAt) : "—"}</td>
+                        <td>{c.deliveredAt ? fullDate(c.deliveredAt) : "—"}</td>
                         <td><Status tone={pod.tone}>{pod.label}</Status></td>
                         {seesMoney && <td className="num">{!c.revenue ? "—" : c.revenue.status === "unpriced" ? <span className="cn-unpriced">No price</span> : moneyText(data, c.revenue.totalMinor, c.revenue.currencyId)}</td>}
                       </tr>
                     );
                   })}
-                  {list.data && !rows.length && <tr><td colSpan={15} className="muted">Nothing here.</td></tr>}
+                  {!rows.length && <tr><td colSpan={17} className="muted">{nothing}</td></tr>}
                 </tbody>
               </table>
             </div>
+            </>
           )}
           {pages > 1 && (
             <div className="pager">

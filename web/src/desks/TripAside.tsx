@@ -28,7 +28,7 @@ export function TripAside({ trip }: { trip: Trip }) {
           <MiniRoute stops={trip.stops} trip={trip} height={170} />
           {trip.dispatchedAt && tracking && (
             <div className="map-card-foot">
-              <span>{live ? <>{Math.round(trip.tracking?.speed ?? 0) > 0 ? `${Math.round(trip.tracking?.speed ?? 0)} km/h` : "Stopped"} · {L(fuelNow(data, trip))} in the tank</> : null}</span>
+              <span>{live ? <>{Math.round(trip.tracking?.speed ?? 0) > 0 ? `${Math.round(trip.tracking?.speed ?? 0)} km/h` : "Stopped"} · about {L(fuelNow(data, trip))} in the tank</> : null}</span>
               <button className="link-btn" onClick={() => setOverlay({ tracking: trip.id })}>
                 <Maximize2 size={14} /> Open map
               </button>
@@ -39,9 +39,10 @@ export function TripAside({ trip }: { trip: Trip }) {
       <section className="aside-card">
         <div className="aside-money">
           <div>
-            <span>Fuel</span>
+            {/* What the trip was given, not what is in the tank now: that is under the map and goes down as it drives (#211). */}
+            <span>Fuel given to the {wl(data, "trip")}</span>
             <strong>{L(f.fuel.issued + f.fuel.onTruck)}</strong>
-            <small>of {L(f.fuel.budget)} budget</small>
+            <small>{f.fuel.budget > 0 ? `of ${L(f.fuel.budget)} budget` : "no budget set"}{f.fuel.open > 0 ? `, ${L(f.fuel.open)} more asked for` : ""}</small>
           </div>
           <div>
             {/* The driver ledger's figure (as on Driver accounts): advances paid less receipts approved. */}

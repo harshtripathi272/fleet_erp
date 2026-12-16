@@ -8,6 +8,7 @@ import { w } from "../domain/words";
 import type { AppData, Trip } from "../domain/types";
 import { Button, Empty, Field, Modal, Status, UnitInput } from "../ui/kit";
 import { num } from "../ui/format";
+import { useBusy } from "../desks/useBusy";
 import { RevenuePanel } from "./RevenuePanel";
 
 /**
@@ -52,6 +53,8 @@ export function ProfitPanel({ trip }: { trip: Trip }) {
   const { data, me, toast } = useApp();
   const profit = useTripProfit(data, trip);
   const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<{ ref: string; label: string; amountMinor: number } | null>(null);
+  const [busy, act] = useBusy();
   const [openCn, setOpenCn] = useState<string | null>(null);
   const [openGroup, setOpenGroup] = useState<string | null>(null);
   if (profit.isLoading) return <p className="muted">Working out the {w(data, "trip").toLowerCase()}'s profit…</p>;
@@ -62,14 +65,16 @@ export function ProfitPanel({ trip }: { trip: Trip }) {
   const cn = openCn ? data.cns.find((c) => c.id === openCn) : undefined;
   const mayAdd = can(me, "trip-profit", "update");
 
-  const removeCost = async (ref: string) => {
+  const removeCost = async (item: { ref: string; label: string }) => {
     try {
-      await api(`/trips/${trip.id}/costs/${ref.replace(/^costs:/, "")}`, { method: "DELETE" });
+      await api(`/trips/${trip.id}/costs/${item.ref.replace(/^costs:/, "")}`, { method: "DELETE" });
       toast("Cost removed.");
-      await profit.refetch();
     } catch (err) {
-      toast(err instanceof ApiError ? err.message : "That didn't work.", "error");
+      // Someone else took it off first: it is gone, which is what was asked for.
+      if (!(err instanceof ApiError && err.status === 404)) { toast(err instanceof ApiError ? err.message : "That didn't work.", "error"); return; }
     }
+    setRemoving(null);
+    await profit.refetch();
   };
 
   return (
@@ -120,7 +125,7 @@ export function ProfitPanel({ trip }: { trip: Trip }) {
               <thead><tr><th>Cost</th><th className="num">Amount</th></tr></thead>
               <tbody>
                 {p.costs.map((c) => (
-                  <ProfitCostRows key={c.group} c={c} m={m} open={openGroup === c.group} onToggle={() => setOpenGroup(openGroup === c.group ? null : c.group)} onRemove={mayAdd && c.group === "other" ? (ref) => void removeCost(ref) : undefined} />
+                  <ProfitCostRows key={c.group} c={c} m={m} open={openGroup === c.group} onToggle={() => setOpenGroup(openGroup === c.group ? null : c.group)} onRemove={mayAdd && c.group === "other" ? setRemoving : undefined} />
                 ))}
               </tbody>
             </table>
@@ -142,6 +147,12 @@ export function ProfitPanel({ trip }: { trip: Trip }) {
         </p>
       ) : null}
 
+      {removing && (
+        <Modal open title={`Remove ${removing.label}?`} onClose={() => setRemoving(null)}
+          footer={<><Button tone="quiet" onClick={() => setRemoving(null)}>Keep it</Button><Button tone="danger" busy={busy} onClick={() => void act(() => removeCost(removing))}>Remove the cost</Button></>}>
+          <p>{m(removing.amountMinor)} comes off this {w(data, "trip").toLowerCase()}'s costs, so its profit goes up by as much. To have it back, it is typed again.</p>
+        </Modal>
+      )}
       {adding && <AddCost trip={trip} currency={p.currency} onClose={() => setAdding(false)} onSaved={async () => { setAdding(false); await profit.refetch(); }} />}
       {cn?.revenue && (
         <Modal open width={880} title={`${cn.number} · ${cn.consigneeName}`} onClose={() => setOpenCn(null)}>
@@ -152,7 +163,7 @@ export function ProfitPanel({ trip }: { trip: Trip }) {
   );
 }
 
-function ProfitCostRows({ c, m, open, onToggle, onRemove }: { c: Profit["costs"][number]; m: (v: number) => string; open: boolean; onToggle: () => void; onRemove?: (ref: string) => void }) {
+function ProfitCostRows({ c, m, open, onToggle, onRemove }: { c: Profit["costs"][number]; m: (v: number) => string; open: boolean; onToggle: () => void; onRemove?: (item: { ref: string; label: string; amountMinor: number }) => void }) {
   return (
     <>
       <tr className={c.items.length ? "clickable" : ""} onClick={c.items.length ? onToggle : undefined}>
@@ -165,7 +176,7 @@ function ProfitCostRows({ c, m, open, onToggle, onRemove }: { c: Profit["costs"]
       </tr>
       {open && c.items.map((x) => (
         <tr key={x.ref} className="profit-item">
-          <td>{x.label}{onRemove && x.ref.startsWith("costs:") && <> · <button className="link-btn" onClick={(e) => { e.stopPropagation(); onRemove(x.ref); }}>Remove</button></>}</td>
+          <td>{x.label}{onRemove && x.ref.startsWith("costs:") && <> · <button className="link-btn" onClick={(e) => { e.stopPropagation(); onRemove(x); }}>Remove</button></>}</td>
           <td className="num">{m(x.amountMinor)}</td>
         </tr>
       ))}

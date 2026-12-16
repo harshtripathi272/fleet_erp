@@ -6,7 +6,7 @@ import type { Action, Trip } from "../domain/types";
 /** The action each step asks for, so "your turn" only shows to someone allowed to take it. */
 const MOVE_ACTION: Partial<Record<Move, Action["type"]>> = {
   plan: "trip.update", request: "request.create", issue: "request.issue", dispatch: "trip.dispatch", "confirm-load": "load.record",
-  "confirm-delivery": "delivery.record", shortage: "shortage.decide", end: "trip.end", expenses: "expense.record", settle: "settlement.post",
+  "confirm-delivery": "delivery.record", "place-drop": "delivery.record", refusal: "delivery.record", shortage: "shortage.decide", end: "trip.end", expenses: "expense.record", settle: "settlement.post",
 };
 
 /** Is this trip's next step this desk's, and may this person take it? Approvals follow the policy (`mayDecide`). */

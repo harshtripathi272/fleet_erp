@@ -72,16 +72,16 @@ export function UploadView({ source, id, kinds, onSent, onGone, onLoaded, compac
       {u.sheets.some((s) => !(s.ours && s.skip === "empty")) && (
         <div className="table-frame">
           <table className="table cd-sheets">
-            <thead><tr><th>Sheet</th><th>Holds</th><th className="num">New</th><th className="num">Changes</th><th className="num">Unchanged</th><th className="num">Problems</th><th /></tr></thead>
+            <thead><tr><th>Sheet</th><th aria-label="Match its columns" /><th>Holds</th><th className="num">New</th><th className="num">Changes</th><th className="num">Unchanged</th><th className="num">Problems</th></tr></thead>
             <tbody>
               {u.sheets.filter((s) => !(s.ours && s.skip === "empty")).map((s) => (
                 <tr key={s.name}>
                   <td>{s.name}</td>
+                  <td>{canMatch && (s.skip !== "empty" || s.headers.length > 0) && <Button size="sm" onClick={() => setMatching(matching === s.name ? null : s.name)}>{s.skip ? "Use this sheet" : "Columns"}</Button>}</td>
                   {s.skip ? <td colSpan={5} className="muted">{s.skip === "empty" ? "No rows to load" : s.skip === "person" ? "Left out" : s.skip === "unknown" ? "Not matched yet, so left out" : "Your role can't add these"}</td> : <>
                     <td>{s.kind}</td><td className="num">{n(s.counts.new)}</td><td className="num">{n(s.counts.change)}</td><td className="num">{n(s.counts.same)}</td>
                     <td className="num">{s.counts.problem ? <Status tone="bad">{n(s.counts.problem)}</Status> : 0}</td>
                   </>}
-                  <td>{canMatch && (s.skip !== "empty" || s.headers.length > 0) && <Button size="sm" onClick={() => setMatching(matching === s.name ? null : s.name)}>{s.skip ? "Use this sheet" : "Columns"}</Button>}</td>
                 </tr>
               ))}
             </tbody>
@@ -107,6 +107,7 @@ export function UploadView({ source, id, kinds, onSent, onGone, onLoaded, compac
           {u.counts.change > 0 && (!loaded || Boolean(u.done?.left)) && (
             <SwitchField label={`Also change the ${u.counts.change === 1 ? "record that is" : `${n(u.counts.change)} records that are`} already in the app`} hint="Off, they stay as they are and only new records are added. See Changes above for each one." checked={update} onChange={setUpdate} />
           )}
+          {!loaded && !u.counts.change && toLoad > 0 && <p className="muted small">{u.counts.problem ? "Rows with a problem are left out. Fix them and send them later." : "Everything in the file is ready to load."}</p>}
           {canUndo && <p className="muted small">Taking it back removes what this file added, unless it is used or was changed since. Changes to older records stay.</p>}
           <div className="cd-load-actions">
             {canUndo && (sure ? <>

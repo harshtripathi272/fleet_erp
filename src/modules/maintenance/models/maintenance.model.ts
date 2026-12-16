@@ -46,6 +46,17 @@ const workOrderSchema = masterSchema({
   costBaseMinor: { type: Number, default: 0 },
   reportedByDriverId: { type: ObjectId, ref: 'Driver' },
 });
+/**
+ * What happens to the truck once a work order is saved done: its reading moves on (#352). Set by the maintenance
+ * service; run after the save, so a work order that fails to save leaves the truck as it was (#353).
+ */
+export const afterWorkOrderDone: { run?: (order: Record<string, unknown>) => Promise<void> } = {};
+workOrderSchema.pre('save', function () {
+  this.$locals.readingMoves = this.get('stage') === 'done' && (this.isNew || this.isModified('stage') || this.isModified('odometerKm') || this.isModified('engineHours'));
+});
+workOrderSchema.post('save', async function (order) {
+  if (order.$locals.readingMoves && afterWorkOrderDone.run) await afterWorkOrderDone.run(order.toObject());
+});
 uniqueIndex(workOrderSchema, { number: 1 });
 workOrderSchema.index({ vehicleId: 1, stage: 1, stopsTruck: 1 });
 workOrderSchema.index({ vehicleId: 1, servicePlanId: 1, stage: 1, endedAt: -1 });

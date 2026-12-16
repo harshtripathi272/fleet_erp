@@ -1,4 +1,5 @@
 import { ExchangeRate } from '../src/modules/finance/models/exchangeRate.model.js';
+import { Message } from '../src/modules/operations/models/message.model.js';
 import assert from 'node:assert/strict';
 import { after, afterEach, before, beforeEach, describe, test } from 'node:test';
 import { z } from 'zod';
@@ -153,5 +154,38 @@ describe('exchange-rate feed', () => {
     assert.equal(companyDay(new Date('2025-11-03T22:30:00Z'), 'Africa/Lusaka').toISOString().slice(0, 10), '2025-11-04');
     assert.equal(companyDay(new Date('2025-11-03T22:30:00Z'), 'UTC').toISOString().slice(0, 10), '2025-11-03');
     assert.equal(companyDay(new Date('2025-11-04T03:00:00Z'), 'America/New_York').toISOString().slice(0, 10), '2025-11-03');
+  });
+
+  test('#247: a fed rate far from the last one is held for Finance, not stored; the setting decides how far', async () => {
+    await switchOn().expect(200);
+    await fetchRates({ now: new Date('2025-11-11T08:00:00Z') });
+    // A glitch: USD ten times off. The earlier rate stays in use and Finance is told; TZS, close to its last rate, is stored.
+    answer = { USD: 1 / 265, TZS: 2720 / 26.5 };
+    const run = await fetchRates({ now: new Date('2025-11-12T08:00:00Z') });
+    assert.equal(run.stored, 1);
+    assert.deepEqual(run.held?.map((h) => h.code), ['USD']);
+    assert.equal((await rates('USD')).filter((r) => String(r.effectiveDate).startsWith('2025-11-12')).length, 0);
+    const converted = (await api().get('/api/v1/exchange-rates/convert').query({ fromCurrencyId: ids.USD, toCurrencyId: ids.ZMW, amountMinor: 1000, date: '2025-11-12' }).set(bearer(owner)).expect(200)).body.data;
+    assert.equal(converted.resultMinor, 26500, 'the 11 November rate is used');
+    const told = await Message.findOne({ thread: 'queue:exchange-rates' }).lean();
+    assert.match(String(told?.text), /1 USD = 265 ZMW \(last 26\.5 on .*\): more than 25% from the last rate/);
+    // A company whose currency moves fast switches the check off: the same answer is stored.
+    const { version } = (await api().get('/api/v1/finance-settings').set(bearer(owner)).expect(200)).body.data;
+    await api().put('/api/v1/finance-settings').set(bearer(owner)).send({ money: { feedHoldPercent: 0 }, version }).expect(200);
+    const again = await fetchRates({ now: new Date('2025-11-12T09:00:00Z') });
+    assert.equal(again.stored, 2);
+    assert.equal(again.held, undefined);
+  });
+
+  test('#244: with an oldest rate to use set, a stale rate is refused with the reason; unset, any age is used', async () => {
+    await api().post('/api/v1/exchange-rates').set(bearer(owner)).send({ baseCurrencyId: ids.USD, quoteCurrencyId: ids.ZMW, rate: 26, effectiveDate: '2025-10-01', source: 'bank' }).expect(201);
+    const convert = () => api().get('/api/v1/exchange-rates/convert').query({ fromCurrencyId: ids.USD, toCurrencyId: ids.ZMW, amountMinor: 1000, date: '2025-11-01' }).set(bearer(owner));
+    const old = (await convert().expect(200)).body.data;
+    assert.equal(old.resultMinor, 26000);
+    assert.equal(old.ageDays, 31);
+    const { version } = (await api().get('/api/v1/finance-settings').set(bearer(owner)).expect(200)).body.data;
+    await api().put('/api/v1/finance-settings').set(bearer(owner)).send({ money: { maxRateAgeDays: 7 }, version }).expect(200);
+    const refused = await convert().expect(404);
+    assert.match(refused.body.error?.message ?? refused.body.message, /No USD→ZMW rate from 2025-10-25 to 2025-11-01 \(Money settings use rates at most 7 days old\)/);
   });
 });
