@@ -74,6 +74,10 @@ router.post('/payments-received', authorize('payments-received', 'create'), vali
   const payment = await Payments.receivePayment(req.body, opsContext(req));
   ApiResponse.created(res, payment, `${String((payment as Record<string, unknown>).number)} recorded`);
 }));
+router.post('/payments-received/:id/reverse', authorize('payments-received', 'create'), validate({ ...id, body: S.reversePaymentSchema }), asyncHandler(async (req, res) => {
+  const payment = await Payments.reversePayment(String(req.params.id), req.body, opsContext(req));
+  ApiResponse.success(res, payment, `${String((payment as Record<string, unknown>).number)} reversed`);
+}));
 router.get('/payments-received/:id', authorize('payments-received', 'read'), validate(id), asyncHandler(async (req, res) => {
   ApiResponse.success(res, await Payments.getPayment(String(req.params.id)));
 }));

@@ -6,6 +6,7 @@ import { can } from "../api/session";
 import { useApp } from "../store";
 import { Button, Field, Modal, Status, Switch, SwitchField, UnitInput } from "../ui/kit";
 import { num } from "../ui/format";
+import { COMING_SOON_MASTERS } from "../ui/comingSoon";
 import { REVENUE_LABEL, revenueTone, type Cn, type Revenue } from "./model";
 import { moneyText } from "./TripConsignments";
 
@@ -58,10 +59,12 @@ export function RevenuePanel({ c, onChanged }: { c: Cn; onChanged: () => void })
 
       {r.status === "unpriced" && (
         <div className="revenue-unpriced" role="status">
-          <p>{r.problem ?? "No tariff covers this consignment."}</p>
+          <p>{r.problem ?? "No rate covers this consignment: add its lane to the customer's rate contract, or price it by hand."}</p>
           {mayUpdate && (
             <div className="row-actions">
-              {can(me, "tariffs", "create") && <Button onClick={() => nav({ view: "masters", masterEntity: "tariffs" })}>Add a tariff</Button>}
+              {COMING_SOON_MASTERS.tariffs
+                ? can(me, "rate-contracts", "update") && <Button onClick={() => nav({ view: "masters", masterEntity: "rate-contracts" })}>Open rate contracts</Button>
+                : can(me, "tariffs", "create") && <Button onClick={() => nav({ view: "masters", masterEntity: "tariffs" })}>Add a tariff</Button>}
               <Button onClick={() => setDialog("manual")}>Set the price by hand</Button>
             </div>
           )}

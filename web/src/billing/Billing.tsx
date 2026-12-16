@@ -20,6 +20,7 @@ import { AccountingExport, Ageing, Revaluations } from "./Receivables";
 
 type Tab = "invoice" | "invoices" | "payments" | "ageing" | "export" | "settings";
 const PAGE = 25;
+const CUSTOMERS = 50;
 /** An amount in an invoice's or payment's currency, or in the base currency (gains and losses). */
 const money = (minor: unknown, of: Rec | "base") => {
   const units = of === "base" ? 2 : Number(of.minorUnits ?? 2);
@@ -87,19 +88,25 @@ function useAct() {
 
 function ToInvoice({ onOpen }: { onOpen: (id: string) => void }) {
   const { me } = useApp();
-  const trips = useQuery({ queryKey: ["billing", "unbilled"], queryFn: () => api<{ data: Rec[]; total: number }>("/invoices/unbilled-trips", { query: { limit: 100 } }) });
+  // Paged like the invoices (#289): a trip past the first page can still be found and drafted.
+  const [page, setPage] = useState(1);
+  const trips = useQuery({ queryKey: ["billing", "unbilled", page], queryFn: () => api<{ data: Rec[]; total: number }>("/invoices/unbilled-trips", { query: { page, limit: PAGE } }) });
   const { busy, act } = useAct();
   const writable = can(me, "invoices", "create");
   const [skipped, setSkipped] = useState<Rec[]>([]);
+  const [more, setMore] = useState(false);
   const draft = (tripIds?: string[]) => act(tripIds ? tripIds[0]! : "all", async () => {
-    const res = await request<{ drafted: Rec[]; skipped: Rec[] }>("/invoices/draft", { method: "POST", body: tripIds ? { tripIds } : {} });
+    const res = await request<{ drafted: Rec[]; skipped: Rec[]; more?: boolean }>("/invoices/draft", { method: "POST", body: tripIds ? { tripIds } : {} });
     setSkipped(res.data.skipped);
+    setMore(Boolean(res.data.more));
     if (res.data.drafted.length === 1) onOpen(String(res.data.drafted[0]!.id));
     return res;
   });
   const rows = trips.data?.data ?? [];
+  const total = trips.data?.total ?? 0;
   return (
     <Card title="Closed trips without an invoice" aside={writable && rows.length > 0 && <Button size="sm" tone="primary" busy={busy === "all"} onClick={() => void draft()}>Draft all</Button>}>
+      {more && <p className="muted">That was the oldest batch. Draft all again for the rest.</p>}
       {trips.isLoading && <p className="muted">Loading…</p>}
       {trips.error && <Empty title="Could not load the trips">{(trips.error as Error).message}</Empty>}
       {trips.data && !rows.length && <Empty title="Every closed trip is invoiced" />}
@@ -119,6 +126,13 @@ function ToInvoice({ onOpen }: { onOpen: (id: string) => void }) {
             ))}
           </tbody>
         </table>
+      )}
+      {total > PAGE && (
+        <div className="pager">
+          <span className="muted">{total} · page {page} of {Math.ceil(total / PAGE)}</span>
+          <Button size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Older</Button>
+          <Button size="sm" disabled={page * PAGE >= total} onClick={() => setPage(page + 1)}>Newer</Button>
+        </div>
       )}
     </Card>
   );
@@ -173,6 +187,9 @@ function InvoiceDrawer({ id, onClose, onOpen }: { id: string | null; onClose: ()
   const invoice = useQuery({ queryKey: ["billing", "invoice", id], enabled: Boolean(id), queryFn: () => api<Rec>(`/invoices/${id}`) });
   const { busy, act } = useAct();
   const [credit, setCredit] = useState(false);
+  // Cancelling a draft says why, for the audit trail (#290).
+  const [cancelling, setCancelling] = useState(false);
+  const [reason, setReason] = useState("");
   const i = invoice.data;
   const post = (path: string, body: object = {}) => () => request(`/invoices/${id}${path}`, { method: "POST", body });
   const download = async () => {
@@ -189,7 +206,7 @@ function InvoiceDrawer({ id, onClose, onOpen }: { id: string | null; onClose: ()
   const footer = i && (
     <>
       <Button onClick={() => void download()}><Download size={16} /> PDF</Button>
-      {isDraft && can(me, "invoices", "update") && <Button tone="danger" busy={busy === "cancel"} onClick={() => void act("cancel", post("/cancel", { version: i.version, reason: "Cancelled from the billing desk" }))}>Cancel draft</Button>}
+      {isDraft && can(me, "invoices", "update") && <Button tone="danger" onClick={() => setCancelling(true)}>Cancel draft</Button>}
       {isDraft && can(me, "invoices", "create") && <Button tone="primary" busy={busy === "approve"} onClick={() => void act("approve", post("/approve", { version: i.version }))}>Approve</Button>}
       {i.status === "approved" && can(me, "invoices", "update") && <Button busy={busy === "send"} onClick={() => void act("send", post("/send"))}><Send size={16} /> {i.sentAt ? "Send again" : "Send to customer"}</Button>}
       {i.status === "approved" && i.kind === "invoice" && Number(i.openMinor) > 0 && can(me, "invoices", "create") && <Button onClick={() => setCredit(true)}>Credit note</Button>}
@@ -243,6 +260,13 @@ function InvoiceDrawer({ id, onClose, onOpen }: { id: string | null; onClose: ()
           )}
         </>
       )}
+      {i && cancelling && (
+        <Modal open title={`Cancel ${String(i.title)}`} onClose={() => setCancelling(false)}
+          footer={<><Button tone="quiet" onClick={() => setCancelling(false)}>Keep it</Button><Button tone="danger" busy={busy === "cancel"} disabled={!reason.trim()} onClick={() => void act("cancel", post("/cancel", { version: i.version, reason: reason.trim() }), () => { setCancelling(false); setReason(""); })}>Cancel draft</Button></>}>
+          <p>The draft is kept, marked cancelled, and its trips can be invoiced again.</p>
+          <Field label="Why"><input className="input" autoFocus value={reason} placeholder="A duplicate of INV/26/0012" onChange={(e) => setReason(e.target.value)} /></Field>
+        </Modal>
+      )}
       {i && credit && <CreditNote invoice={i} onClose={() => setCredit(false)} onDone={(cid) => { setCredit(false); onOpen(cid); }} />}
     </Drawer>
   );
@@ -273,6 +297,10 @@ function Payments({ onOpen }: { onOpen: (id: string) => void }) {
   const { me } = useApp();
   const [page, setPage] = useState(1);
   const [recording, setRecording] = useState(false);
+  // A payment keyed wrongly is reversed with a reason (#342): kept, marked reversed, its invoices owed again.
+  const [reversing, setReversing] = useState<Rec | null>(null);
+  const [reason, setReason] = useState("");
+  const { busy, act } = useAct();
   const list = useQuery({ queryKey: ["billing", "payments", page], queryFn: () => api<{ data: Rec[]; total: number }>("/payments-received", { query: { page, limit: PAGE } }) });
   const rows = list.data?.data ?? [];
   const total = list.data?.total ?? 0;
@@ -283,7 +311,7 @@ function Payments({ onOpen }: { onOpen: (id: string) => void }) {
       {list.data && !rows.length && <Empty title="No payments recorded yet" />}
       {rows.length > 0 && (
         <table className="table">
-          <thead><tr><th>Receipt</th><th>Customer</th><th>Date</th><th className="right">Amount</th><th>Against</th><th className="right">Exchange</th></tr></thead>
+          <thead><tr><th>Receipt</th><th>Customer</th><th>Date</th><th className="right">Amount</th><th>Against</th><th className="right">Exchange</th><th /></tr></thead>
           <tbody>
             {rows.map((p) => {
               const amount = p.amount as Rec;
@@ -295,7 +323,11 @@ function Payments({ onOpen }: { onOpen: (id: string) => void }) {
                   <td>{day(p.date)}</td>
                   <td className="right num">{money(amount.amountMinor, p)}</td>
                   <td>{((p.allocations ?? []) as Rec[]).map((a) => <button key={String(a.invoiceId)} className="link-btn" onClick={() => onOpen(String(a.invoiceId))}>{String(a.invoiceNumber)}</button>)}{Number(p.unallocatedMinor) > 0 && <span className="muted"> · {money(p.unallocatedMinor, p)} not set against an invoice</span>}</td>
-                  <td className="right num">{gain ? `${gain > 0 ? "Gain" : "Loss"} ${money(Math.abs(gain), "base")}` : "—"}</td>
+                  <td className="right num">{p.reversedAt ? "—" : gain ? `${gain > 0 ? "Gain" : "Loss"} ${money(Math.abs(gain), "base")}` : "—"}</td>
+                  <td className="right">
+                    {p.reversedAt ? <Status tone="bad">Reversed{p.reverseReason ? `: ${String(p.reverseReason)}` : ""}</Status>
+                      : can(me, "payments-received", "create") && <Button size="sm" tone="quiet" onClick={() => setReversing(p)}>Reverse</Button>}
+                  </td>
                 </tr>
               );
             })}
@@ -310,6 +342,13 @@ function Payments({ onOpen }: { onOpen: (id: string) => void }) {
         </div>
       )}
       {recording && <RecordPayment onClose={() => setRecording(false)} />}
+      {reversing && (
+        <Modal open title={`Reverse ${String(reversing.number)}`} onClose={() => setReversing(null)}
+          footer={<><Button tone="quiet" onClick={() => setReversing(null)}>Keep it</Button><Button tone="danger" busy={busy === "reverse"} disabled={!reason.trim()} onClick={() => void act("reverse", () => request(`/payments-received/${String(reversing.id)}/reverse`, { method: "POST", body: { reason: reason.trim() } }), () => { setReversing(null); setReason(""); })}>Reverse it</Button></>}>
+          <p>{String(reversing.number)} stays on record, marked reversed. What it paid is owed again on {((reversing.allocations ?? []) as Rec[]).map((a) => String(a.invoiceNumber)).join(", ") || "no invoice"}, and its exchange gain or loss is undone. Record the right payment afterwards.</p>
+          <Field label="Why"><input className="input" autoFocus value={reason} placeholder="Recorded against the wrong customer" onChange={(e) => setReason(e.target.value)} /></Field>
+        </Modal>
+      )}
     </Card>
   );
 }
@@ -317,11 +356,17 @@ function Payments({ onOpen }: { onOpen: (id: string) => void }) {
 function RecordPayment({ onClose }: { onClose: () => void }) {
   const { data } = useApp();
   const { busy, act } = useAct();
-  const customers = useQuery({ queryKey: ["billing", "customers"], queryFn: () => api<Rec[]>("/parties", { query: { role: "customer", status: "active", limit: 100 } }) });
+  // Customers are found by name (#291): any customer, however many there are.
+  const [find, setFind] = useState("");
+  const customers = useQuery({ queryKey: ["billing", "customers", find.trim()], queryFn: () => api<Rec[]>("/parties", { query: { role: "customer", status: "active", limit: CUSTOMERS, ...(find.trim() ? { search: find.trim() } : {}) } }) });
   const currencies = useQuery({ queryKey: ["money-currencies"], queryFn: () => api<Rec[]>("/currencies", { query: { status: "active", limit: 100 } }) });
   const methods = useQuery({ queryKey: ["billing", "methods"], queryFn: () => api<Rec[]>("/payment-methods", { query: { status: "active", limit: 100 } }) });
   const [form, setForm] = useState({ customerId: "", date: new Date().toISOString().slice(0, 10), amount: "", currencyId: "", paymentMethodId: "", reference: "" });
   const set = (patch: Partial<typeof form>) => setForm({ ...form, ...patch });
+  // The customer picked stays picked while another name is searched.
+  const [chosen, setChosen] = useState<Rec | null>(null);
+  const picked = (customers.data ?? []).find((c) => c.id === form.customerId);
+  if (picked && picked !== chosen && picked.id !== chosen?.id) setChosen(picked);
   // Most payments come in the company's own currency, so it starts there.
   const currencyId = form.currencyId || String((currencies.data ?? []).find((c) => c.code === data.baseCurrency?.code)?.id ?? "");
   const currency = (currencies.data ?? []).find((c) => c.id === currencyId);
@@ -336,12 +381,16 @@ function RecordPayment({ onClose }: { onClose: () => void }) {
   }, onClose);
   return (
     <Modal open title="Record a payment" onClose={onClose} footer={<Button tone="primary" busy={busy === "pay"} disabled={!ready} onClick={() => void submit()}>Record</Button>}>
-      <Field label="Customer">
-        <select className="input" value={form.customerId} onChange={(e) => set({ customerId: e.target.value })}>
-          <option value="">Choose…</option>
-          {(customers.data ?? []).map((c) => <option key={String(c.id)} value={String(c.id)}>{String(c.name)}</option>)}
-        </select>
-      </Field>
+      <FieldGroup label="Customer" hint={(customers.data ?? []).length >= CUSTOMERS ? `The first ${CUSTOMERS} are listed: type more of the name to find another.` : undefined}>
+        <span className="range-inputs">
+          <input className="input" aria-label="Find a customer" placeholder="Find by name" value={find} onChange={(e) => setFind(e.target.value)} />
+          <select className="input" aria-label="Customer" value={form.customerId} onChange={(e) => set({ customerId: e.target.value })}>
+            <option value="">{customers.isLoading ? "Loading…" : (customers.data ?? []).length ? "Choose…" : "No customer by that name"}</option>
+            {chosen && !(customers.data ?? []).some((c) => c.id === chosen.id) && <option value={String(chosen.id)}>{String(chosen.name)}</option>}
+            {(customers.data ?? []).map((c) => <option key={String(c.id)} value={String(c.id)}>{String(c.name)}</option>)}
+          </select>
+        </span>
+      </FieldGroup>
       <Field label="Received on"><input className="input" type="date" value={form.date} onChange={(e) => set({ date: e.target.value })} /></Field>
       <FieldGroup label="Amount" hint="Set against the customer's oldest invoices first. Each part records its exchange gain or loss.">
         <span className="range-inputs">
@@ -383,7 +432,7 @@ function Unpriced() {
                 <td className="mono">{c.number}</td>
                 <td className="mono">{data.trips.find((t) => t.id === c.tripId)?.no ?? "—"}</td>
                 <td>{data.customers.find((p) => p.id === c.customerId)?.name ?? "—"}</td>
-                <td className="unpriced-why" title={c.revenue?.problem ?? undefined}>{c.revenue?.problem ?? "No tariff covers it."}</td>
+                <td className="unpriced-why" title={c.revenue?.problem ?? undefined}>{c.revenue?.problem ?? "No rate covers it."}</td>
                 <td className="right">{c.tripId && <Button size="sm" onClick={() => setOpen({ id: c.id, tripId: c.tripId! })}>Price it</Button>}</td>
               </tr>
             ))}
