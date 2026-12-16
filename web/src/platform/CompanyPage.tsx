@@ -8,6 +8,7 @@ import {
 import { CompanySettings, type Bundle } from "./CompanySettings";
 import { SettingsHistory } from "./History";
 import { ModelSection } from "./Models";
+import { ConnectionSecrets, type SavedSecret, type SecretConnection, type Vault } from "./Secrets";
 import { OpenSupport, SupportAccessList } from "./Support";
 import { PlatformTable, useTabInView } from "./Table";
 import { useLeave, useUnsaved } from "./unsaved";
@@ -476,13 +477,13 @@ function Roles({ c, dev }: { c: Company; dev: Developer }) {
 
 /* Connections */
 
-interface ConnectionRow { id: string; code: string; name: string; kind: string; provider: string; enabled: boolean; status: string; secrets: string[]; secretNames: Record<string, string>; secretsSet: Record<string, boolean>; lastTest: { ok?: boolean; at?: string; message?: string } | null; lastError: string | null; lastUsedAt: string | null }
+interface ConnectionRow extends SecretConnection { code: string; kind: string; provider: string; enabled: boolean; status: string; lastTest: { ok?: boolean; at?: string; message?: string } | null; lastError: string | null; lastUsedAt: string | null }
 interface KindStatus { kind: string; label?: string; name?: string; active?: { provider: string } | null; [k: string]: unknown }
 
 function Connections({ c, dev }: { c: Company; dev: Developer }) {
   const qc = useQueryClient();
   const key = ["tenant-connections", c.id];
-  const data = useQuery({ queryKey: key, queryFn: () => call<{ connections: ConnectionRow[]; kinds: KindStatus[]; rules: Record<string, { providers?: string[]; locked?: boolean }> }>(`/tenants/${c.id}/connections`) });
+  const data = useQuery({ queryKey: key, queryFn: () => call<{ connections: ConnectionRow[]; kinds: KindStatus[]; rules: Record<string, { providers?: string[]; locked?: boolean }>; saved: SavedSecret[]; vault: Vault }>(`/tenants/${c.id}/connections`) });
   const [message, setMessage] = useState("");
   const test = useMutation({ mutationFn: (row: ConnectionRow) => call<{ ok: boolean; message?: string }>(`/tenants/${c.id}/connections/${row.id}/test`, { method: "POST", body: {} }), onSuccess: (r, row) => { setMessage(`${row.name}: ${r.ok ? "works" : "failed"}${r.message ? `, ${r.message}` : ""}`); void qc.invalidateQueries({ queryKey: key }); } });
   const switching = useMutation({ mutationFn: (row: ConnectionRow) => call(`/tenants/${c.id}/connections/${row.id}/enabled`, { method: "POST", body: { enabled: !row.enabled } }), onSuccess: () => qc.invalidateQueries({ queryKey: key }) });
@@ -499,13 +500,13 @@ function Connections({ c, dev }: { c: Company; dev: Developer }) {
       <Problem error={data.error ?? test.error ?? switching.error} />
       {!data.data?.connections.length ? <Empty title="No connections yet: it sends e-mail and messages the simulated way" /> : (
         <PlatformTable>
-            <thead><tr><th>Connection</th><th>Kind</th><th>Provider</th><th>On</th><th>Secrets on the server</th><th>Last test</th><th>Last used</th><th /></tr></thead>
+            <thead><tr><th>Connection</th><th>Kind</th><th>Provider</th><th>On</th><th>Secrets</th><th>Last test</th><th>Last used</th><th /></tr></thead>
             <tbody>{data.data.connections.map((row) => (
               <tr key={row.id}>
                 <td><strong>{row.name}</strong> <span className="mono muted">{row.code}</span></td>
                 <td>{row.kind}</td><td>{row.provider}</td>
                 <td><Switch label={`${row.name} on`} checked={row.enabled} disabled={readOnly || switching.isPending} onChange={() => switching.mutate(row)} /></td>
-                <td>{row.secrets.length ? row.secrets.map((s) => <span key={s} className="platform-secret"><span className="mono">{row.secretNames[s]}</span> {row.secretsSet[s] ? "set" : <strong>missing</strong>}</span>) : "None needed"}</td>
+                <td>{row.secrets.length ? row.secrets.map((s) => <span key={s} className="platform-secret">{row.secretLabels?.[s] ?? s}: {row.secretsSet[s] ? (data.data?.saved.some((v) => v.connectionId === row.id && v.key === s && v.usable) ? "saved here" : "server setting") : <strong>missing</strong>}</span>) : "None needed"}</td>
                 <td>{row.lastTest ? `${row.lastTest.ok ? "Worked" : "Failed"} ${when(row.lastTest.at ?? null)}` : "Never"}{row.lastError ? <div className="signin-error">{row.lastError}</div> : null}</td>
                 <td>{when(row.lastUsedAt)}</td>
                 <td className="right">{may(dev, "support") && <Button size="sm" busy={test.isPending && test.variables?.id === row.id} onClick={() => test.mutate(row)}>Test</Button>}</td>
@@ -513,7 +514,8 @@ function Connections({ c, dev }: { c: Company; dev: Developer }) {
             ))}</tbody>
         </PlatformTable>
       )}
-      <SettingsSection title="What the company may use" description="For each kind, the providers its Owner may choose (empty: any), and whether the kind is locked so only the platform changes it. Secrets are set on the server as environment settings, never here.">
+      {data.data && <ConnectionSecrets c={c} dev={dev} connections={data.data.connections} saved={data.data.saved ?? []} vault={data.data.vault ?? { ready: false, message: "" }} queryKey={key} />}
+      <SettingsSection title="What the company may use" description="For each kind, the providers its Owner may choose (empty: any), and whether the kind is locked so only the platform changes it.">
         {kinds.map((k) => (
           <SettingRow key={k} title={k}>
             <div className="platform-stack">

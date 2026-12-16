@@ -8,6 +8,8 @@ import { listAuditLogs } from '../audit/audit.service.js';
 import { Session } from '../auth/session.model.js';
 import { connectionDefinition, connectionRules, kindsStatus, saveConnectionRules, testConnection } from '../connections/connections.service.js';
 import { Connection } from '../connections/connection.model.js';
+import { type Kind, providerFor, serverSecret } from '../../core/connections/index.js';
+import { savedSecrets, vaultStatus } from './secrets.service.js';
 import { knownResources, roleDefinition } from '../roles/roles.service.js';
 import { Role } from '../roles/role.model.js';
 import { fromInstallation } from '../setup/setup.service.js';
@@ -88,11 +90,16 @@ export const connections = (t: Tenant) => as(t, async () => ({
   connections: (await Connection.find().sort({ kind: 1, code: 1 }).lean<Plain[]>()).map((c) => ({
     id: String(c._id), code: c.code, name: c.name, kind: c.kind, provider: c.provider, enabled: Boolean(c.enabled), status: c.status,
     settings: c.settings ?? {}, secrets: Object.keys((c.secrets as Plain | undefined) ?? {}), secretNames: c.secrets ?? {},
-    secretsSet: Object.fromEntries(Object.entries((c.secrets as Record<string, string> | undefined) ?? {}).map(([k, env]) => [k, Boolean(process.env[env])])),
+    secretsSet: Object.fromEntries(Object.entries((c.secrets as Record<string, string> | undefined) ?? {}).map(([k, env]) => [k, Boolean(serverSecret(env))])),
+    // Its signing secret, for a service that calls us: saved or set like the others.
+    ...(c.webhookSecretEnv ? { signingSecret: { name: c.webhookSecretEnv, set: Boolean(serverSecret(String(c.webhookSecretEnv))) } } : {}),
+    secretLabels: Object.fromEntries((providerFor(c.kind as Kind, String(c.provider))?.secrets ?? []).map((spec) => [spec.key, spec.label])),
     lastTest: c.lastTest ?? null, lastError: c.lastError ?? null, lastUsedAt: c.lastUsedAt ?? null, version: c.version,
   })),
   kinds: await kindsStatus(),
   rules: await connectionRules(),
+  saved: await savedSecrets(t),
+  vault: vaultStatus(),
 }));
 export const setConnectionRules = (t: Tenant, rules: Record<string, { providers?: string[]; locked?: boolean }>) => as(t, async () => { await saveConnectionRules(rules); return connectionRules(); });
 export const testOne = (t: Tenant, connectionId: string, to?: string) => as(t, () => testConnection(connectionId, { to }));

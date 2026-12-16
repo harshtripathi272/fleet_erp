@@ -12,6 +12,7 @@ import { COPY_PART_KEYS, copyConfiguration, type CopyPart } from './copy.service
 import { settingsHistory } from './history.service.js';
 import { modelPreview } from './models.service.js';
 import { endSupport, openSupport, ownerOf, supportHistory } from './support.service.js';
+import { removeSecret, saveSecret } from './secrets.service.js';
 import * as Developers from './developers.service.js';
 import { DEVELOPER_ROLES } from './platform.models.js';
 import { platformSettings, savePlatformSettings } from './settings.service.js';
@@ -253,6 +254,12 @@ router.put('/tenants/:id/connection-rules', can('admin'), validate({ params: id,
   await Tenants.logPlatform(actor(req), 'connections', tenant, `Changed which connections ${tenant.name} may use`);
   ApiResponse.success(res, saved);
 });
+const secretParams = z.strictObject({ id: tenantId, connectionId: objectId, key: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,39}$/) });
+// The value is called "secret" so the logger's redaction hides it if a request body is ever logged.
+router.put('/tenants/:id/connections/:connectionId/secrets/:key', can('admin'), validate({ params: secretParams, body: z.strictObject({ secret: z.string().min(1, 'Enter the value').max(8000) }) }),
+  async (req, res) => ApiResponse.success(res, await saveSecret(await tenantOf(req), String(req.params.connectionId), String(req.params.key), req.body.secret, actor(req))));
+router.delete('/tenants/:id/connections/:connectionId/secrets/:key', can('admin'), validate({ params: secretParams }),
+  async (req, res) => ApiResponse.success(res, await removeSecret(await tenantOf(req), String(req.params.connectionId), String(req.params.key), actor(req))));
 router.post('/tenants/:id/connections/:connectionId/test', can('support'), validate({ params: idAnd('connectionId'), body: z.strictObject({ to: z.string().max(200).optional() }) }),
   async (req, res) => ApiResponse.success(res, await Controls.testOne(await tenantOf(req), String(req.params.connectionId), req.body.to)));
 router.post('/tenants/:id/connections/:connectionId/enabled', can('admin'), validate({ params: idAnd('connectionId'), body: z.strictObject({ enabled: z.boolean() }) }), async (req, res) => {
