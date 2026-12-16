@@ -9,6 +9,8 @@ export interface SessionRecord {
   expiresAt: Date;
   revokedAt: Date | null;
   revokedReason?: string;
+  /** A rotated token used once more within the grace window (#226): only once. */
+  graceUsedAt?: Date;
   userAgent?: string;
   ip?: string;
   lastUsedAt?: Date;
@@ -24,6 +26,7 @@ const sessionSchema = new Schema<SessionRecord>({
   expiresAt: { type: Date, required: true },
   revokedAt: { type: Date, default: null },
   revokedReason: String,
+  graceUsedAt: Date,
   userAgent: String,
   ip: String,
   lastUsedAt: Date,

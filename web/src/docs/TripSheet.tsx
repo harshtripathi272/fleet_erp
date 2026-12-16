@@ -2,13 +2,39 @@ import { Fragment } from "react";
 import { useCompanyFields } from "../desks/usePlacement";
 import { useApp } from "../store";
 import { Watermark } from "../ui/brand";
-import { byId, loadedKm, toBase, tripFuelUsed, tripKm, volume20 } from "../domain/calc";
+import { byId, driverLedger, loadedKm, settledCash, toBase, tripFuelUsed, tripKm } from "../domain/calc";
+import { tripCns, type Cn } from "../consignments/model";
+import type { AppData } from "../domain/types";
 import { placeName, routeLabel } from "../domain/helpers";
 import { BrandMark } from "../ui/brand";
 import { cash, clock, day, num, stamp, baseLabel } from "../ui/format";
 import { w } from "../domain/words";
 
 const n0 = (v?: number) => (v == null ? "—" : num(v));
+const qty = (v: number | undefined, unit: string) => (v == null ? "—" : `${num(v, 0, 3)}\u00a0${unit}`);
+
+/** One consignment as the sheet prints it: its figures from its own pickups and drops, its shortage as decided. */
+function loadLine(data: AppData, c: Cn) {
+  const first = c.lines[0];
+  const product = byId(data.products, first?.productId);
+  const fuel = product?.kind === "fuel";
+  const measures = (kind: "pickup" | "drop") => c.legs.filter((l) => l.kind === kind && l.status === "done").flatMap((l) => l.actual ?? []).filter((m) => m.lineId === first?.id);
+  const up = measures("pickup"), down = measures("drop");
+  const sum = (list: typeof up, of: (m: (typeof up)[number]) => number | undefined) => (list.length ? Math.round(list.reduce((s, m) => s + (of(m) ?? 0), 0) * 1000) / 1000 : undefined);
+  const refusals = c.refusals ?? [];
+  return {
+    c, fuel, unit: first?.unit ?? "", goods: `${product?.name ?? "—"}${c.lines.length > 1 ? ` and ${c.lines.length - 1} more` : ""}`,
+    loaded: sum(up, (m) => m.qty), delivered: sum(down, (m) => m.accepted ?? m.qty),
+    loaded20: fuel ? sum(up, (m) => m.certStd20L ?? m.std20L) : undefined, delivered20: fuel ? sum(down, (m) => m.certStd20L ?? m.std20L) : undefined,
+    refused: refusals.length ? refusals.reduce((s, r) => s + r.qty, 0) : undefined,
+    shortage: data.consignments.find((x) => x.id === c.id)?.shortage,
+    invoices: [...new Set(c.documents.filter((d) => d.number && c.legs.some((l) => l.kind === "pickup" && l.id === d.legId)).map((d) => d.number))].join(", ") || "—",
+    notes: [...new Set(c.legs.map((l) => l.pod?.number).filter(Boolean))].join(", ") || "—",
+    customer: byId(data.customers, c.customerId)?.name ?? "—",
+  };
+}
+type LoadLine = ReturnType<typeof loadLine>;
+const charged = (l: LoadLine) => (l.shortage?.status === "charged" ? `${n0(l.shortage.amountBase)} ${baseLabel()}` : l.shortage?.status === "waived" ? "Waived" : l.shortage?.status === "pending" ? "To decide" : "—");
 
 export function TripSheet({ tripId }: { tripId: string }) {
   const { data } = useApp();
@@ -19,7 +45,7 @@ export function TripSheet({ tripId }: { tripId: string }) {
   const driver = byId(data.drivers, trip.driverId);
   const customer = byId(data.customers, trip.customerId);
   const settlement = byId(data.settlements, trip.settlementId);
-  const consignments = data.consignments.filter((c) => c.tripId === trip.id);
+  const loads = tripCns(data.cns, trip.id).map((c) => loadLine(data, c));
   const requests = data.requests.filter((r) => r.tripId === trip.id && r.status === "issued");
   const expenses = data.expenses.filter((e) => e.tripId === trip.id);
   const docs = data.docs.filter((d) => d.tripId === trip.id);
@@ -29,16 +55,17 @@ export function TripSheet({ tripId }: { tripId: string }) {
   const fuelIssued = requests.filter((r) => r.kind === "fuel").reduce((s, r) => s + r.amount, 0);
   const advances = requests.filter((r) => r.kind === "cash").reduce((s, r) => s + toBase(data, r.amount, r.currency, r.fxAtIssue), 0);
   const approved = expenses.filter((e) => e.status === "approved").reduce((s, e) => s + e.amountBase, 0);
-  const shortage = consignments.reduce((s, c) => s + (c.shortage?.status === "charged" ? c.shortage.amountBase : 0), 0);
+  // Everything charged to the driver on this trip: shortages, refused goods and write-offs they carry.
+  const charges = (trip.driverId ? driverLedger(data, trip.driverId) : []).filter((e) => e.tripId === trip.id && e.kind !== "advance" && e.kind !== "expense").reduce((s, e) => s + e.amountBase, 0);
+  const statement = settledCash(data, trip);
   const days = trip.endedAt && trip.dispatchedAt ? Math.max(1, Math.ceil((Date.parse(trip.endedAt) - Date.parse(trip.dispatchedAt)) / 864e5)) : undefined;
-  const c = consignments[0];
-  const product = byId(data.products, c?.productId ?? trip.productId);
-  const fuelCargo = product?.kind === "fuel";
+  const only = loads.length === 1 ? loads[0]! : undefined;
   const company = useCompanyFields();
   // Company fields marked to print on the trip sheet (#67).
   const printed = (company.data ?? [])
     .filter((f) => f.printOn.includes("trip_sheet"))
-    .map((f): [string, unknown] => [f.label, f.entity === "trips" ? trip.custom?.[f.key] : f.entity === "consignments" ? c?.custom?.[f.key] : undefined])
+    .flatMap((f): [string, unknown][] => (f.entity === "trips" ? [[f.label, trip.custom?.[f.key]]]
+      : f.entity === "consignments" ? loads.map((l): [string, unknown] => [loads.length > 1 ? `${f.label}, ${l.c.number}` : f.label, l.c.custom?.[f.key]]) : []))
     .filter(([, v]) => v !== undefined)
     .map(([label, v]): [string, string] => [label, Array.isArray(v) ? v.join(", ") : v === true ? "Yes" : v === false ? "No" : String(v)]);
   return (
@@ -86,41 +113,56 @@ export function TripSheet({ tripId }: { tripId: string }) {
         <div className="sheet-box">
           <h2>Load</h2>
           <dl>
-            <dt>Product</dt>
-            <dd className="wrap">{product?.name ?? "—"}</dd>
-            {fuelCargo ? (
+            {only ? (
               <>
-                <dt>Loaded, observed</dt>
-                <dd>{n0(c?.load.ambientL)} L</dd>
-                <dt>Loaded at 20 °C</dt>
-                <dd>{n0(volume20(c?.load))} L</dd>
-                <dt>Delivered, observed</dt>
-                <dd>{n0(c?.delivered?.ambientL)} L</dd>
-                <dt>Delivered at 20 °C</dt>
-                <dd>{n0(volume20(c?.delivered))} L</dd>
-                <dt>Loss, allowance {c?.shortage?.allowancePct ?? 0.3}%</dt>
-                <dd>
-                  {n0(c?.shortage?.lossL)}, {n0(c?.shortage?.allowanceL)} {c?.shortage?.unit ?? "L"}
-                </dd>
+                <dt>{w(data, "consignment")}</dt>
+                <dd className="mono">{only.c.number}</dd>
+                <dt>Product</dt>
+                <dd className="wrap">{only.goods}</dd>
+                <dt>{only.fuel ? "Loaded, observed" : "Loaded"}</dt>
+                <dd>{qty(only.loaded, only.unit)}</dd>
+                {only.fuel && <><dt>Loaded at 20 °C</dt><dd>{qty(only.loaded20, "L")}</dd></>}
+                <dt>{only.fuel ? "Delivered, observed" : "Delivered"}</dt>
+                <dd>{qty(only.delivered, only.unit)}</dd>
+                {only.fuel && <><dt>Delivered at 20 °C</dt><dd>{qty(only.delivered20, "L")}</dd></>}
+                {only.refused !== undefined && <><dt>Refused</dt><dd>{qty(only.refused, only.unit)}</dd></>}
+                {only.shortage && (
+                  <>
+                    <dt>Loss, allowance {num(only.shortage.allowancePct, 0, 4)}%</dt>
+                    <dd>{num(only.shortage.lossL, 0, 3)}, {qty(only.shortage.allowanceL, only.shortage.unit)}</dd>
+                  </>
+                )}
                 <dt>Net shortage</dt>
-                <dd>{c?.shortage ? `${n0(c.shortage.netShortL)} ${c.shortage.unit}` : "—"}</dd>
+                <dd>{only.shortage ? qty(only.shortage.netShortL, only.shortage.unit) : "—"}</dd>
                 <dt>Charged to driver</dt>
-                <dd>{c?.shortage?.status === "charged" ? `${n0(c.shortage.amountBase)} ${baseLabel()}` : c?.shortage?.status === "waived" ? "Waived" : "—"}</dd>
+                <dd>{charged(only)}</dd>
+                <dt>Invoice</dt>
+                <dd className="mono wrap">{only.invoices}</dd>
+                <dt>Delivery note</dt>
+                <dd className="mono wrap">{only.notes}</dd>
+              </>
+            ) : loads.length ? (
+              <>
+                <dt>{w(data, "consignment", true)}</dt>
+                <dd>{loads.length}, listed below</dd>
+                {[...new Set(loads.map((l) => l.unit))].map((unit) => {
+                  const of = loads.filter((l) => l.unit === unit);
+                  return (
+                    <Fragment key={unit}>
+                      <dt>Loaded</dt>
+                      <dd>{qty(of.reduce((s, l) => s + (l.loaded ?? 0), 0), unit)}</dd>
+                      <dt>Delivered</dt>
+                      <dd>{qty(of.reduce((s, l) => s + (l.delivered ?? 0), 0), unit)}</dd>
+                    </Fragment>
+                  );
+                })}
               </>
             ) : (
               <>
+                <dt>Product</dt>
+                <dd className="wrap">{byId(data.products, trip.productId)?.name ?? "—"}</dd>
                 <dt>Loaded</dt>
-                <dd>{c ? `${num(c.load.qty, 2)} ${c.load.unit}` : "—"}</dd>
-                <dt>Delivered</dt>
-                <dd>{c?.delivered ? `${num(c.delivered.qty, 2)} ${c.delivered.unit}` : "—"}</dd>
-                {c?.shortage && (
-                  <>
-                    <dt>Net shortage</dt>
-                    <dd>{`${num(c.shortage.netShortL, 2)} ${c.shortage.unit}`}</dd>
-                    <dt>Charged to driver</dt>
-                    <dd>{c.shortage.status === "charged" ? `${n0(c.shortage.amountBase)} ${baseLabel()}` : c.shortage.status === "waived" ? "Waived" : "—"}</dd>
-                  </>
-                )}
+                <dd>—</dd>
               </>
             )}
             {printed.map(([label, value]) => (
@@ -129,10 +171,6 @@ export function TripSheet({ tripId }: { tripId: string }) {
                 <dd className="wrap">{value}</dd>
               </Fragment>
             ))}
-            <dt>Invoice</dt>
-            <dd className="mono">{c?.invoiceNo ?? "—"}</dd>
-            <dt>Delivery note</dt>
-            <dd className="mono">{c?.delivered?.podNo ?? "—"}</dd>
           </dl>
         </div>
         <div className="sheet-box">
@@ -144,7 +182,7 @@ export function TripSheet({ tripId }: { tripId: string }) {
             <dd>
               {n0(loaded)} | {n0(total - loaded)} km
             </dd>
-            <dt>Fuel at start</dt>
+            <dt>In the tank before fuelling</dt>
             <dd>{n0(trip.openingFuelL)} L</dd>
             <dt>Issued</dt>
             <dd>{n0(fuelIssued)} L</dd>
@@ -159,6 +197,40 @@ export function TripSheet({ tripId }: { tripId: string }) {
           </dl>
         </div>
       </section>
+
+      {loads.length > 1 && (
+        <section className="sheet-section">
+          <h2>{w(data, "consignment", true)}</h2>
+          <table className="sheet-loads">
+            <thead>
+              <tr>
+                <th>Number</th>
+                <th>Customer and goods</th>
+                <th className="r">Loaded</th>
+                <th className="r">Delivered</th>
+                <th className="r">Refused</th>
+                <th className="r">Net shortage</th>
+                <th className="r">Charged to driver</th>
+                <th>Invoice, delivery note</th>
+              </tr>
+            </thead>
+            <tbody>
+              {loads.map((l) => (
+                <tr key={l.c.id}>
+                  <td className="mono">{l.c.number}</td>
+                  <td className="wrap">{l.customer}<br />{l.goods}</td>
+                  <td className="r">{qty(l.loaded, l.unit)}</td>
+                  <td className="r">{qty(l.delivered, l.unit)}</td>
+                  <td className="r">{qty(l.refused, l.unit)}</td>
+                  <td className="r">{l.shortage ? qty(l.shortage.netShortL, l.shortage.unit) : "—"}</td>
+                  <td className="r">{charged(l)}</td>
+                  <td className="mono wrap">{l.invoices}<br />{l.notes}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+      )}
 
       <section className="sheet-section">
         <h2>Vehicle movement</h2>
@@ -291,13 +363,13 @@ export function TripSheet({ tripId }: { tripId: string }) {
         </div>
         <span className="op">+</span>
         <div>
-          <span>Shortage charged</span>
-          <strong>{n0(shortage)}</strong>
+          <span>Charged to the driver</span>
+          <strong>{n0(charges)}</strong>
         </div>
         <span className="op">=</span>
         <div className="final">
-          <span>Left with the driver, {baseLabel()}</span>
-          <strong>{n0(advances - approved + shortage)}</strong>
+          <span>{statement ? `Settled in ${statement.no}` : advances - approved + charges < 0 ? "Owed to the driver" : "Left with the driver"}, {baseLabel()}</span>
+          <strong>{n0(statement ? advances - approved + charges : Math.abs(advances - approved + charges))}</strong>
         </div>
       </section>
 

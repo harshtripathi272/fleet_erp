@@ -105,14 +105,15 @@ export const complianceDocumentDefinition = defineMaster({
     const issue = data.issueDate as Date | undefined;
     const expiry = data.expiryDate as Date | undefined;
     if (issue && expiry && expiry <= issue) errors.expiryDate = ['Must be after the issue date'];
-    if (issue && issue > new Date(Date.now() + DAY)) errors.issueDate = ['Cannot be in the future'];
+    // Issue dates are calendar days: today in the company's time zone is the latest (#243).
+    if (issue && Date.UTC(issue.getUTCFullYear(), issue.getUTCMonth(), issue.getUTCDate()) > Fmt.companyDay(new Date()).getTime()) errors.issueDate = ['Cannot be in the future'];
     if (Object.keys(errors).length) throw new ValidationError('Document details are not valid', errors);
     return data;
   },
 });
 
 export async function expiring(query: S.ExpiringQuery) {
-  const filter: Plain = { status: 'active', expiryDate: { $lte: new Date(Date.now() + query.withinDays * DAY) } };
+  const filter: Plain = { status: 'active', expiryDate: { $lte: new Date(Fmt.companyDay(new Date()).getTime() + query.withinDays * DAY) } };
   if (query.subjectKind) filter.subjectKind = query.subjectKind;
   const rows = await ComplianceDocument.find(filter).sort({ expiryDate: 1 }).limit(query.limit).lean();
   return rows.map((row) => serialize(complianceDocumentDefinition, row as Plain));

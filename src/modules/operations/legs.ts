@@ -154,11 +154,14 @@ export const comparable = (m: Partial<Measure> | undefined, volumeCorrected: boo
 /** A drop's quantity as the consignee took it: what was accepted, else what was offloaded. */
 export const dropQty = (m: Plain, volumeCorrected: boolean) => (m.accepted != null && !volumeCorrected ? Number(m.accepted) : comparable(m as unknown as Measure, volumeCorrected));
 
-/** Loaded and delivered totals of one goods line, summed over the legs. */
+/**
+ * One goods line's totals, summed over the legs: what was loaded, what came off the truck, and what of that the
+ * consignee took. Goods refused at a drop arrived, so a transit loss is loaded less arrived, never less delivered.
+ */
 export function lineTotals(c: { legs: LegP[] }, lineId: unknown, volumeCorrected: boolean) {
-  const sum = (kind: 'pickup' | 'drop') => round(c.legs.filter((l) => l.kind === kind && l.status === 'done').flatMap((l) => l.actual ?? []).filter((m) => id(m.lineId) === id(lineId))
-    .reduce((s, m) => s + (kind === 'drop' ? dropQty(m, volumeCorrected) : comparable(m as unknown as Measure, volumeCorrected)), 0), 3);
-  return { loaded: sum('pickup'), delivered: sum('drop') };
+  const sum = (kind: 'pickup' | 'drop', of: (m: Plain) => number) => round(c.legs.filter((l) => l.kind === kind && l.status === 'done').flatMap((l) => l.actual ?? []).filter((m) => id(m.lineId) === id(lineId)).reduce((s, m) => s + of(m), 0), 3);
+  const weighed = (m: Plain) => comparable(m as unknown as Measure, volumeCorrected);
+  return { loaded: sum('pickup', weighed), arrived: sum('drop', weighed), delivered: sum('drop', (m) => dropQty(m, volumeCorrected)) };
 }
 
 /**
@@ -169,7 +172,9 @@ export function summedMeasure(measures: Plain[]): Plain | undefined {
   if (!measures.length) return undefined;
   const add = (key: string) => (measures.some((m) => m[key] != null) ? round(measures.reduce((s, m) => s + Number(m[key] ?? 0), 0), 3) : undefined);
   const last = measures.at(-1)!;
-  const out: Plain = { qty: add('qty'), unit: last.unit, ambientL: add('ambientL'), tempC: last.tempC, density: last.density, vcf: last.vcf, std20L: add('std20L'), certStd20L: add('certStd20L'), pieces: add('pieces') };
+  // What the consignee took, when a drop says it took less than came off.
+  const accepted = measures.some((m) => m.accepted != null) ? round(measures.reduce((s, m) => s + Number(m.accepted ?? m.qty ?? 0), 0), 3) : undefined;
+  const out: Plain = { qty: add('qty'), accepted, unit: last.unit, ambientL: add('ambientL'), tempC: last.tempC, density: last.density, vcf: last.vcf, std20L: add('std20L'), certStd20L: add('certStd20L'), pieces: add('pieces') };
   if (measures.length === 1) Object.assign(out, { gross: last.gross, tare: last.tare, ticketNo: last.ticketNo });
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined));
 }

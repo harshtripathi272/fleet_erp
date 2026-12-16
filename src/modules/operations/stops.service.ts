@@ -12,7 +12,7 @@ import { Consignment } from './models/cargo.model.js';
 import { Trip } from './models/trip.model.js';
 import type * as S from './operations.schema.js';
 import { conflict, log, need, refuse, save, type OpsContext } from './support.js';
-import { placeName, presentTrip, refigureStops, truckFacts } from './trips.service.js';
+import { activeTrip, placeName, presentTrip, refigureStops, truckFacts } from './trips.service.js';
 
 /**
  * A trip's stops beyond the plan (#135, design 3.3 and 3.7.2): what holds the truck, letting it pass, re-ordering
@@ -59,7 +59,7 @@ export async function putStops(tripId: string, input: S.PutStopsInput, ctx: OpsC
   need(ctx, 'trips', 'update');
   const trip = await tripDoc(tripId);
   if (trip.get('version') !== input.version) throw conflict('This trip was changed by someone else. Reload it and try again.');
-  if (!trip.get('active')) throw conflict('This trip is closed.');
+  if (!activeTrip(trip.toObject() as Plain)) throw conflict('This trip is closed.');
   const settings = await freightSettings();
   if (trip.get('dispatchedAt') && !settings.stopsEditableOnRoad) throw refuse('This company does not change stops once the truck has left. Switch it on in Company → Freight.');
   const current = (trip.toObject() as Plain).stops as StopP[];

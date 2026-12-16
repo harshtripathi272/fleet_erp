@@ -329,6 +329,9 @@
   font-size: 8pt;
   font-weight: 600;
 }
+/* A reversed driver statement (#327): a red stamp across it and a note under the header. */
+.stamp-posted.stamp-reversed { border-color: rgba(160, 48, 32, 0.6); color: rgba(160, 48, 32, 0.7); transform: rotate(-18deg); bottom: 70mm; }
+.statement-reversed { margin: 0 0 4mm; padding: 2.5mm 4mm; border: 1px solid rgba(160, 48, 32, 0.45); border-radius: 2mm; color: #8a2a1c; font-weight: 600; }
 
 @media (max-width: 900px) {
   .doc-scroll {
@@ -399,3 +402,7 @@
 .photo-figure .sim-tag {
   font-size: 13px;
 }
+/* Several consignments on one sheet: names and paper numbers wrap, so the table keeps to the page. */
+.sheet-loads { table-layout: auto; width: 100%; }
+.sheet-loads td.wrap { white-space: normal; overflow-wrap: anywhere; }
+.sheet-loads th { white-space: normal; vertical-align: bottom; }

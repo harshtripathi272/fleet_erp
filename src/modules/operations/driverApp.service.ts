@@ -1,4 +1,4 @@
-import { driverAnswers, driverQuestions } from './placements.js';
+import { answeredConsignment, driverAnswers, driverQuestions } from './placements.js';
 import { isAreaOn } from '../company/areas.js';
 import type { DefectInput } from '../maintenance/maintenance.schema.js';
 import { reportDefect as openDefect } from '../maintenance/maintenance.service.js';
@@ -114,7 +114,7 @@ export async function legsByStopFor(trip: Plain, consignments: Plain[], docs: Pl
         consignmentId: String(c._id), legId: String(leg._id), number: c.number, kind: leg.kind, to: drop ? await placeName(drop.placeId) : undefined,
         party: contact?.name ?? (partyId ? await partyName(partyId) : undefined), phone: contact?.phone, whatsapp: contact?.whatsapp,
         product: product?.name, plannedQty: planned || undefined, unit: first?.unit ?? product?.unit, status: leg.status,
-        send: papersDue(c, leg, types, waiting).map(({ documentTypeId, label }) => ({ documentTypeId, label })),
+        send: papersDue(c, leg, types, waiting).map(({ documentTypeId, label, kind }) => ({ documentTypeId, label, kind })),
       });
       out.set(String(leg.stopId), list);
     }
@@ -148,11 +148,23 @@ async function targetFor(trip: Plain, kind: string, input: S.DriverSendInput) {
   const legs = await legsByStopFor(trip, consignments, docs);
   const stop = currentStop(trip.stops as Plain[]);
   const step = kind === 'loading' || kind === 'weighbridge' ? 'pickup' : 'drop';
-  const open = (stop ? legs.get(String(stop._id)) ?? [] : []).filter((l) => l.kind === step && ((l.send ?? []) as Plain[]).length);
+  // The paper this photo is: the one due of its kind, else (a delivery note or a POD, which drivers mix up) the one
+  // of the other. Two that fit, or none, and the office files it: never simply the first paper due, which marked
+  // the wrong one sent and left the right one asked for (#269).
+  const only = (list: Plain[]) => (list.length === 1 ? list[0] : undefined);
+  const paperFor = (send: Plain[]) => {
+    const same = send.filter((p) => p.kind === kind);
+    if (same.length || (kind !== 'delivery' && kind !== 'pod')) return only(same);
+    return only(send.filter((p) => p.kind === 'delivery' || p.kind === 'pod'));
+  };
+  const atStop = (stop ? legs.get(String(stop._id)) ?? [] : []).filter((l) => l.kind === step && ((l.send ?? []) as Plain[]).length);
+  // Where some consignments need this kind of paper and others something else, only the first are candidates.
+  const matching = atStop.filter((l) => paperFor((l.send ?? []) as Plain[]));
+  const open = matching.length ? matching : atStop;
   if (open.length === 1) {
-    const only = open[0]!;
-    const paper = ((only.send ?? []) as Plain[]).find((p) => kind === 'loading' || kind === 'pod' || kind === 'delivery') as Plain | undefined;
-    return { target: { consignmentId: String(only.consignmentId), legId: String(only.legId), documentTypeId: paper ? String(paper.documentTypeId) : undefined } };
+    const leg = open[0]!;
+    const paper = paperFor((leg.send ?? []) as Plain[]);
+    return { target: { consignmentId: String(leg.consignmentId), legId: String(leg.legId), documentTypeId: paper ? String(paper.documentTypeId) : undefined } };
   }
   return open.length > 1 ? { pick: open.map((l) => ({ consignmentId: l.consignmentId, legId: l.legId, number: l.number, party: l.party, product: l.product, qty: l.plannedQty })) } : {};
 }
@@ -259,7 +271,12 @@ export async function answerFields(actor: DriverActor, input: S.DriverFieldsInpu
   const plain = await ownTrip(actor.driverId);
   if (!plain) throw new NotFoundError('You have no trip on the road');
   const trip = await Trip.findById(plain._id);
-  const consignment = await Consignment.findOne({ tripId: plain._id, status: { $in: ['loading', 'loaded', 'in_transit', 'delivering'] } }).sort({ bookedAt: 1 });
+  // The consignment the questions were about: the one the phone showed them for, if it is still on this trip;
+  // else the same choice as when they were asked (#270).
+  const onTrip = await Consignment.find({ tripId: plain._id }).select('_id status bookedAt custom').lean() as Plain[];
+  const named = input.consignmentId ? onTrip.find((c) => String(c._id) === input.consignmentId && c.status !== 'cancelled') : undefined;
+  const open = named ?? await answeredConsignment(onTrip, input.values);
+  const consignment = open ? await Consignment.findById(open._id) : null;
   await driverAnswers(trip!, consignment, input.values);
   await save(trip!);
   if (consignment) await save(consignment);

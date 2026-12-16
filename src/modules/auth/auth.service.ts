@@ -187,10 +187,22 @@ export async function login(input: LoginInput, client: ClientInfo) {
 }
 
 /** Rotates the refresh token. Re-using an already rotated token signs out that whole device chain. */
+/** How long a just-replaced refresh token is still accepted once (#226): a retry over a slow network, or a second window. */
+const REFRESH_GRACE_MS = 60_000;
+
 export async function refresh(refreshToken: string, client: ClientInfo) {
   const session = await Session.findOne({ tokenHash: sha256(refreshToken) }).lean();
   if (!session) throw new UnauthorizedError('Session expired or invalid. Sign in again.');
   if (session.revokedAt) {
+    // A phone on a poor network sends the refresh again when the answer was lost, or two windows refresh at once.
+    // The token it just replaced is accepted once more within a short window, while the device's session is still
+    // live; past that, or a second time, it counts as stolen and the device is signed out (#226).
+    if (session.revokedReason === 'rotated' && Date.now() - session.revokedAt.getTime() < REFRESH_GRACE_MS
+      && (await Session.exists({ familyId: session.familyId, revokedAt: null, expiresAt: { $gt: new Date() } }))) {
+      const granted = await Session.updateOne({ _id: session._id, graceUsedAt: { $exists: false } }, { $set: { graceUsedAt: new Date() } });
+      const user = granted.modifiedCount ? await User.findById(session.userId).select('status').lean() : null;
+      if (user?.status === 'active') return sessionResponse(session.userId, client, session.familyId);
+    }
     if (session.revokedReason === 'rotated') {
       await Session.updateMany({ familyId: session.familyId, revokedAt: null }, { $set: { revokedAt: new Date(), revokedReason: 'reuse-detected' } });
       logger.warn({ userId: String(session.userId) }, 'Refresh token reuse detected; session family revoked');

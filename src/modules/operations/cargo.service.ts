@@ -23,7 +23,7 @@ import { attachable } from '../files/files.service.js';
 import { customValues, stepCustom } from './placements.js';
 import { operationsSettings } from './settings.js';
 
-const LABEL: Record<string, string> = { loading: 'loading invoice', delivery: 'delivery note', expense: 'receipt', fuel: 'fuel slip', other: 'message' };
+const LABEL: Record<string, string> = { loading: 'loading invoice', delivery: 'delivery note', pod: 'proof of delivery', weighbridge: 'weighbridge ticket', permit: 'permit', eway: 'e-way bill', expense: 'receipt', fuel: 'fuel slip', other: 'message' };
 
 export type CargoKind = 'volume' | 'weighed' | 'counted';
 
@@ -97,6 +97,15 @@ export async function acknowledgeDocument(driverId: unknown, kind: string, readi
   }, ctx);
 }
 
+/** The consignment a delivery note is for when the driver didn't say: the one dropped next on the route. */
+async function nextDrop(trip: Plain, chosen?: string) {
+  if (chosen) return { _id: chosen };
+  const order = new Map(((trip.stops ?? []) as Plain[]).map((s, i) => [String(s._id), i]));
+  const drops = (await Consignment.find({ tripId: trip._id, loadedAt: { $exists: true }, status: { $nin: ['cancelled', 'draft', 'written_off'] } }).select('legs').lean<Plain[]>())
+    .flatMap((c) => ((c.legs ?? []) as Plain[]).filter((l) => l.kind === 'drop' && l.status === 'planned').map((l) => ({ _id: c._id, at: order.get(String(l.stopId)) ?? Number.MAX_SAFE_INTEGER })));
+  return drops.sort((a, b) => a.at - b.at)[0];
+}
+
 export async function sendDocument(input: DocumentInput, ctx: OpsContext) {
   need(ctx, 'driver-documents', 'create');
   const at = new Date();
@@ -124,7 +133,7 @@ export async function sendDocument(input: DocumentInput, ctx: OpsContext) {
   });
   await save(doc);
   const id = String(doc._id);
-  const label = LABEL[input.kind]!;
+  const label = LABEL[input.kind] ?? 'paper';
   if (input.channel !== 'operations') await post(driverThread(driver._id), at, { from: 'me', text: input.note ?? '', attachment: file }, ctx);
   if (trip) await resolve(`${trip._id}-${input.kind}`, 'Sent');
   if (input.channel !== 'operations' && !input.holdReply) await acknowledgeDocument(driver._id, input.kind, reading, at, ctx);
@@ -165,7 +174,7 @@ export async function sendDocument(input: DocumentInput, ctx: OpsContext) {
         },
       };
     } else if (trip && reading && input.kind === 'delivery' && reading.docNo) {
-      const open = await Consignment.findOne({ tripId: trip._id, delivered: { $exists: false } }).select('_id').lean();
+      const open = await nextDrop(trip, input.consignmentId);
       if (open) {
         confirm = {
           label: 'Confirm delivery', tone: 'primary',

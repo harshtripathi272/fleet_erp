@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import { api } from "../api/client";
 import { useAreas } from "../api/areas";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -18,14 +20,16 @@ import { useApp } from "../store";
 import { can, useMay } from "../api/session";
 import { useMine } from "./mine";
 import { byId, tripKm } from "../domain/calc";
-import { activeTrip, placeName, routeLabel } from "../domain/helpers";
-import { ACTOR_NAME, nextStep, stageIndex, stageTimes, visibleStages } from "../domain/turn";
+import { activeTrip, onWhatsApp, placeName, routeLabel } from "../domain/helpers";
+import { ACTOR_NAME, nextStep, stageIndex, stageTimes, visibleStages, waitingFor } from "../domain/turn";
+import { isLoaded, onBoard, tripCns } from "../consignments/model";
 import { TripConsignments } from "../consignments/TripConsignments";
 import { ProfitLine, ProfitPanel } from "../consignments/ProfitPanel";
 import type { Move, NextStep, StageId } from "../domain/turn";
 import type { Action, Desk, Trip } from "../domain/types";
 import { Avatar, Button, Empty, Field, Modal, Segmented } from "../ui/kit";
-import { ago, day, hm, km, stamp } from "../ui/format";
+import { ago, day, hm, inBase, km, L, stamp } from "../ui/format";
+import { useBusy } from "./useBusy";
 import { CantDeliver, UndeliveredNote } from "./CantDeliver";
 import { NewTrip } from "./NewTrip";
 import { usePlacement } from "./usePlacement";
@@ -56,11 +60,15 @@ export function TripsPage({
   const { data, role } = useApp();
   const may = useMay();
   const mineFor = useMine();
-  const [filter, setFilter] = useState<Filter>(role === "owner" ? "active" : "mine");
-  const [query, setQuery] = useState("");
-  const [creating, setCreating] = useState(false);
   const messages = useMessageTrips();
   const needsMe = (trip: Trip, step: NextStep) => activeOrUnsettled(trip) && (mineFor(trip, step) || messages.has(trip.id));
+  const inTab = (tab: Filter, trip: Trip) => (tab === "closed" ? !activeOrUnsettled(trip) : activeOrUnsettled(trip) && (tab === "active" || needsMe(trip, nextStep(data, trip))));
+  const selected = byId(data.trips, tripId);
+  // The list opens on the tab that holds the open trip, so the two sides never disagree (#336).
+  const tabFor = (trip: Trip | undefined, now: Filter): Filter => (!trip || inTab(now, trip) ? now : activeOrUnsettled(trip) ? "active" : "closed");
+  const [filter, setFilter] = useState<Filter>(() => tabFor(selected, role === "owner" ? "active" : "mine"));
+  const [query, setQuery] = useState("");
+  const [creating, setCreating] = useState(false);
   const rows = useMemo(
     () =>
       data.trips
@@ -74,10 +82,7 @@ export function TripsPage({
     closed: rows.filter((r) => !activeOrUnsettled(r.trip)).length,
   };
   const q = query.trim().toLowerCase();
-  const shown = rows.filter(({ trip, step }) => {
-    if (filter === "mine" && !needsMe(trip, step)) return false;
-    if (filter === "active" && !activeOrUnsettled(trip)) return false;
-    if (filter === "closed" && activeOrUnsettled(trip)) return false;
+  const matches = ({ trip }: (typeof rows)[number]) => {
     if (!q) return true;
     const truck = byId(data.trucks, trip.truckId);
     const driver = byId(data.drivers, trip.driverId);
@@ -85,8 +90,23 @@ export function TripsPage({
       .join(" ")
       .toLowerCase()
       .includes(q);
-  });
-  const selected = byId(data.trips, tripId);
+  };
+  // A trip that leaves this tab while it is open (it was cancelled, or is someone else's turn now) stays in the list
+  // until they move on, so the trip on the right is always the one marked on the left.
+  const shown = rows.filter((r) => ((filter === "mine" ? needsMe(r.trip, r.step) : inTab(filter, r.trip)) || r.trip.id === selected?.id) && matches(r));
+  const elsewhere = q && !shown.length ? rows.filter(matches) : [];
+  // Opened from somewhere else (a message, the overview): the list goes to the tab that has it.
+  const opened = useRef(tripId);
+  useEffect(() => {
+    if (tripId === opened.current) return;
+    opened.current = tripId;
+    if (selected) setFilter((now) => tabFor(selected, now));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tripId]);
+  const pickTab = (tab: Filter) => {
+    setFilter(tab);
+    if (selected && !inTab(tab, selected)) onSelect(undefined);
+  };
   useEffect(() => {
     if (!selected && shown[0] && window.innerWidth >= 1280) onSelect(shown[0].trip.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -99,7 +119,7 @@ export function TripsPage({
           <Segmented<Filter>
             label="Filter trips"
             value={filter}
-            onChange={setFilter}
+            onChange={pickTab}
             options={[
               { value: "mine", label: role === "owner" ? "Mine" : "Needs me", count: counts.mine },
               { value: "active", label: "Active", count: counts.active },
@@ -121,9 +141,10 @@ export function TripsPage({
             <TripRow key={trip.id} trip={trip} step={step} selected={trip.id === selected?.id} onClick={() => onSelect(trip.id)} />
           ))}
           {!shown.length && (
-            <Empty title={filter === "mine" ? "Nothing waiting on you" : `No ${wl(data, "trip", true)} here`}>
+            <Empty title={q ? `No ${wl(data, "trip", true)} match "${query.trim()}" here` : filter === "mine" ? "Nothing waiting on you" : `No ${wl(data, "trip", true)} here`}>
               {!data.trips.length && !data.history?.older ? <NoTripsYet onNew={may("trip.create") ? () => setCreating(true) : undefined} />
-                : filter === "mine" && <button className="link-btn" onClick={() => setFilter("active")}>See active trips</button>}
+                : elsewhere.length ? <button className="link-btn" onClick={() => pickTab(activeOrUnsettled(elsewhere[0]!.trip) ? "active" : "closed")}>{elsewhere.length} found under {activeOrUnsettled(elsewhere[0]!.trip) ? "Active" : "Closed"}</button>
+                : filter === "mine" && !q && <button className="link-btn" onClick={() => pickTab("active")}>See active {wl(data, "trip", true)}</button>}
             </Empty>
           )}
           {filter === "closed" && <OlderRecords what={`closed ${wl(data, "trip", true)}`} />}
@@ -143,7 +164,7 @@ export function TripsPage({
             </motion.div>
           ) : (
             <div className="trip-none">
-              <Empty title="Pick a trip" />
+              <Empty title={shown.length ? `Pick a ${wl(data, "trip")}` : `No ${wl(data, "trip")} to show`} />
             </div>
           )}
         </AnimatePresence>
@@ -164,7 +185,9 @@ export function useMessageTrips() {
 }
 
 function TripRow({ trip, step, selected, onClick }: { trip: Trip; step: NextStep; selected: boolean; onClick: () => void }) {
-  const { data, role } = useApp();
+  const { data, me } = useApp();
+  // Company → Freight, "Revenue and profit on the trips list", for people who may see profit (#296).
+  const money = data.settings.freight.showProfitOnTripList && can(me, "trip-profit", "sensitive") && !trip.cancelledAt ? trip.profit : undefined;
   const message = useMessageTrips().has(trip.id);
   const truck = byId(data.trucks, trip.truckId);
   const driver = byId(data.drivers, trip.driverId);
@@ -185,6 +208,13 @@ function TripRow({ trip, step, selected, onClick }: { trip: Trip; step: NextStep
         </span>
         <span className="muted">{driver?.name ?? "No driver"}</span>
       </div>
+      {money && (
+        <div className="trip-row-money">
+          <span>Revenue <b>{inBase(money.revenueBase)}</b></span>
+          <span>Profit <b className={money.profitBase < 0 ? "profit-loss" : ""}>{inBase(money.profitBase)}</b></span>
+          {money.status !== "final" && <span className="muted">so far</span>}
+        </div>
+      )}
     </button>
   );
 }
@@ -201,7 +231,7 @@ export function Turn({ trip, step, compact }: { trip: Trip; step: NextStep; comp
   if (step.actor === "road")
     return (
       <span className="turn turn-road">
-        <Navigation size={12} /> {compact ? "On the road" : step.title}
+        {trip.waiting ? compact ? "Next for this truck" : step.title : <><Navigation size={12} /> {compact ? "On the road" : step.title}</>}
       </span>
     );
   if (mine)
@@ -244,10 +274,12 @@ function TripView({
   const [view, setView] = useState<"stages" | "consignments" | "money">("stages");
   // The Money tab is the trip's revenue and profit, for people who may see profit (design 3.11.8).
   const seesProfit = can(me, "trip-profit", "sensitive");
-  const tripCns = data.cns.filter((c) => c.tripId === trip.id && c.status !== "cancelled").length;
+  const cns = tripCns(data.cns, trip.id);
   // On the truck and not delivered, and nothing already waiting for the owner.
-  const onBoard = data.consignments.find((c) => c.tripId === trip.id && !c.delivered && activeTrip(trip));
-  const mayCantDeliver = Boolean(onBoard) && onBoard!.writeOff?.status !== "pending" && data.settings.loadedTripOutcomes.length > 0 && may("trip.undelivered")
+  const carrying = activeTrip(trip) && cns.some(onBoard);
+  const writeOffWaits = data.consignments.some((c) => c.tripId === trip.id && c.writeOff?.status === "pending");
+  const route = byId(data.routes, trip.routeId);
+  const mayCantDeliver = carrying && !writeOffWaits && data.settings.loadedTripOutcomes.length > 0 && may("trip.undelivered")
     && me.roles.some((r) => ["owner", "admin", ...data.settings.loadedTripRoles].includes(r));
   const focus = (s: StageId) => {
     onStage(s);
@@ -264,6 +296,7 @@ function TripView({
           <div className="trip-head-meta">
             <span className="mono">{trip.no}</span>
             <span>{customer?.name}</span>
+            {route && route.name !== routeLabel(data, trip) && <span>Route: {route.name}</span>}
             {nomination && <span>{nomination.no}</span>}
           </div>
           <div className="trip-chips">
@@ -284,7 +317,7 @@ function TripView({
           <Button onClick={() => setOverlay({ document: { kind: "trip-sheet", id: trip.id } })}>
             <FileText /> {w(data, "tripSheet")}
           </Button>
-          {trip.dispatchedAt && !trip.endedAt && data.settings.stopBeforeLoading && !data.consignments.some((c) => c.tripId === trip.id) && may("trip.stop") && (
+          {trip.dispatchedAt && !trip.endedAt && data.settings.stopBeforeLoading && !cns.some(isLoaded) && may("trip.stop") && (
             <button className="icon-btn with-label" onClick={() => setStopOpen(true)}>
               <XCircle size={18} />
               <span>Stop {wl(data, "trip")}</span>
@@ -302,7 +335,7 @@ function TripView({
               <span>Can't deliver</span>
             </button>
           )}
-          {!trip.dispatchedAt && !trip.cancelledAt && !onBoard && may("trip.cancel") && (
+          {!trip.dispatchedAt && !trip.cancelledAt && !carrying && may("trip.cancel") && (
             <button className="icon-btn with-label" onClick={() => setCancelOpen(true)}>
               <XCircle size={18} />
               <span>Cancel {wl(data, "trip")}</span>
@@ -315,7 +348,7 @@ function TripView({
       <div className="seg-tabs trip-tabs" role="tablist" aria-label={`${w(data, "trip")} views`}>
         <button role="tab" aria-selected={view === "stages"} className={view === "stages" ? "on" : ""} onClick={() => setView("stages")}>Stages</button>
         <button role="tab" aria-selected={view === "consignments"} className={view === "consignments" ? "on" : ""} onClick={() => setView("consignments")}>
-          {w(data, "consignment", true)}{tripCns ? <span className="muted"> {tripCns}</span> : null}
+          {w(data, "consignment", true)}{cns.length ? <span className="muted"> {cns.length}</span> : null}
         </button>
         {seesProfit && <button role="tab" aria-selected={view === "money"} className={view === "money" ? "on" : ""} onClick={() => setView("money")}>Money</button>}
       </div>
@@ -328,7 +361,8 @@ function TripView({
           <Stepper trip={trip} step={step} selected={selectedStage} onSelect={onStage} />
           <NextStepBar trip={trip} step={step} onGo={focus} viewing={selectedStage} />
           {trip.stopReason && !trip.undelivered && <p className="drawer-note">Stopped before loading: {trip.stopReason}</p>}
-          <UndeliveredNote trip={trip} load={data.consignments.find((c) => c.tripId === trip.id)} />
+          <HeldAtStop trip={trip} onOpen={focus} />
+          <UndeliveredNote trip={trip} />
 
           <div className="trip-body">
             <div className="trip-main" ref={panelRef}>
@@ -391,6 +425,9 @@ function NextStepBar({ trip, step, onGo, viewing }: { trip: Trip; step: NextStep
   const inline = mine && step.move === "dispatch";
   const target: StageId = step.move === "settle" || step.move === "expenses" ? "settle" : step.stage;
   const showGo = mine && (inline || viewing !== target);
+  // The driver sends the paper, but whoever may record it can also type it in: nobody has to wait for a photo.
+  const mayType = actor === "driver" && activeTrip(trip) && may(step.stage === "loading" ? "load.record" : "delivery.record") && viewing !== step.stage;
+  const [busy, act] = useBusy();
   const verb: Partial<Record<NextStep["move"], string>> = {
     plan: "Open the plan",
     request: "Open funding",
@@ -400,13 +437,15 @@ function NextStepBar({ trip, step, onGo, viewing }: { trip: Trip; step: NextStep
     dispatch: "Dispatch",
     "confirm-load": "Open loading",
     "confirm-delivery": "Open offloading",
+    "place-drop": "Open offloading",
+    refusal: "Open offloading",
     shortage: "Open offloading",
     end: "Open close",
     expenses: "Open settlement",
     settle: "Open settlement",
   };
   const go = () => {
-    if (step.move === "dispatch") run({ type: "trip.dispatch", tripId: trip.id, custom: leaving.custom }, `${byId(data.trucks, trip.truckId)?.plate} is on its way.`);
+    if (step.move === "dispatch") void act(() => run({ type: "trip.dispatch", tripId: trip.id, custom: leaving.custom }, `${byId(data.trucks, trip.truckId)?.plate} is on its way.`));
     else onGo(target);
   };
   const canRemind =
@@ -429,7 +468,7 @@ function NextStepBar({ trip, step, onGo, viewing }: { trip: Trip; step: NextStep
       <div className="next-text">
         <strong>{mine || actor === "done" || actor === "road" ? step.title : step.waiting}</strong>
         <span className="next-label">
-          {mine ? "Your turn" : actor === "done" ? "Complete" : actor === "road" ? "On the road" : `${ACTOR_NAME[actor]}'s turn`}
+          {mine ? "Your turn" : actor === "done" ? "Complete" : actor === "road" ? (trip.waiting ? "Next for this truck" : "On the road") : waitingFor(data, actor)}
           {step.since && actor !== "done" && <span className="muted"> · {ago(data, step.since)}</span>}
         </span>
         {step.detail && <span className="next-detail">{step.detail}</span>}
@@ -437,17 +476,20 @@ function NextStepBar({ trip, step, onGo, viewing }: { trip: Trip; step: NextStep
       </div>
       <div className="next-actions">
         {showGo && verb[step.move] && (
-          <Button tone={inline ? "brass" : "secondary"} size="lg" disabled={step.move === "dispatch" && !leaving.ready} onClick={go}>
+          <Button tone={inline ? "brass" : "secondary"} size="lg" busy={busy} disabled={step.move === "dispatch" && !leaving.ready} onClick={go}>
             {verb[step.move]}
           </Button>
         )}
-        {actor === "road" && tracking && (
+        {actor === "road" && tracking && trip.dispatchedAt && (
           <Button size="lg" onClick={() => setOverlay({ tracking: trip.id })}>
             <MapPinned /> Track
           </Button>
         )}
+        {mayType && (
+          <Button size="lg" onClick={() => onGo(step.stage)}>{step.stage === "loading" ? "Record the loading" : "Record the delivery"}</Button>
+        )}
         {canRemind && (
-          <Button size="lg" onClick={() => run({ type: "trip.remind", tripId: trip.id }, `Reminder sent to ${ACTOR_NAME[actor]} on WhatsApp.`)}>
+          <Button size="lg" busy={busy} onClick={() => void act(() => run({ type: "trip.remind", tripId: trip.id }, actor === "driver" ? `Reminder written to the driver. ${onWhatsApp(data, "It went out on WhatsApp.")}` : `${ACTOR_NAME[actor]} is reminded.`))}>
             <Bell /> Remind
           </Button>
         )}
@@ -461,23 +503,46 @@ function NextStepBar({ trip, step, onGo, viewing }: { trip: Trip; step: NextStep
   );
 }
 
-/** A trip that left but will never load: close it where the truck is now, and free the truck and driver. */
+/**
+ * What holds the truck when the next step can't say it: everything is recorded at a stop, but a paper or a rate the
+ * company asks for before leaving is missing. The office sees why the next arrival is refused, and where to fix it.
+ */
+function HeldAtStop({ trip, onOpen }: { trip: Trip; onOpen: (stage: StageId) => void }) {
+  const { data } = useApp();
+  const on = Boolean(trip.dispatchedAt) && activeTrip(trip);
+  const gate = useQuery({
+    queryKey: ["trip-gate", trip.id, tripCns(data.cns, trip.id).map((c) => c.version).join()], enabled: on,
+    queryFn: () => api<{ gate: { index: number; reason: string; why: string } | null }>(`/trips/${trip.id}/gate`).catch(() => null),
+  });
+  const held = on ? gate.data?.gate : undefined;
+  if (!held || (held.why !== "document" && held.why !== "rate")) return null;
+  const stop = trip.stops[held.index];
+  const stage: StageId = stop?.kind === "offload" ? "offloading" : "loading";
+  return (
+    <p className="drawer-note held-note">
+      <span>The truck can't go on from {placeName(data, stop?.placeId)} yet: {held.reason}</span>
+      {held.why === "document" && <button className="link-btn" onClick={() => onOpen(stage)}>Open {stage}</button>}
+    </p>
+  );
+}
+
 /** A relief driver takes over on the road (#102). The trip and its cash are theirs from now; both drivers are told. */
 function ChangeDriver({ trip, onClose }: { trip: Trip; onClose: () => void }) {
   const { data, run } = useApp();
-  const busy = new Set(data.trips.filter((t) => activeTrip(t) && t.id !== trip.id).map((t) => t.driverId));
+  const taken = new Set(data.trips.filter((t) => activeTrip(t) && t.id !== trip.id).map((t) => t.driverId));
   const [driverId, setDriverId] = useState("");
   const [reason, setReason] = useState("");
   const current = byId(data.drivers, trip.driverId);
+  const [busy, act] = useBusy();
   return (
     <Modal open title={`Change the ${wl(data, "driver")} of ${trip.no}`} onClose={onClose}
-      footer={<><Button tone="quiet" onClick={onClose}>Cancel</Button><Button tone="primary" disabled={!driverId || !reason.trim()} onClick={async () => (await run({ type: "trip.driver", tripId: trip.id, driverId, reason: reason.trim() }, "Driver changed. Both drivers are told.")) && onClose()}>Change {wl(data, "driver")}</Button></>}>
+      footer={<><Button tone="quiet" onClick={onClose}>Cancel</Button><Button tone="primary" busy={busy} disabled={!driverId || !reason.trim()} onClick={() => void act(async () => (await run({ type: "trip.driver", tripId: trip.id, driverId, reason: reason.trim() }, `Driver changed. ${onWhatsApp(data, "Both drivers are told on WhatsApp.")}`)) && onClose())}>Change {wl(data, "driver")}</Button></>}>
       <div className="form-stack">
         <p className="muted">{current?.name ?? "The driver"} hands over the truck. The new driver takes the trip and its cash from now. If {current?.name.split(" ")[0] ?? "the first driver"} keeps any cash, Finance adds it as a line on the next settlement.</p>
         <Field label={`New ${wl(data, "driver")}`}>
           <select value={driverId} onChange={(e) => setDriverId(e.target.value)}>
             <option value="">Choose…</option>
-            {data.drivers.filter((d) => d.id !== trip.driverId && !busy.has(d.id)).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+            {data.drivers.filter((d) => d.id !== trip.driverId && !taken.has(d.id)).map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
           </select>
         </Field>
         <Field label="Why"><input value={reason} placeholder="Taken ill at Nakonde" onChange={(e) => setReason(e.target.value)} /></Field>
@@ -486,13 +551,17 @@ function ChangeDriver({ trip, onClose }: { trip: Trip; onClose: () => void }) {
   );
 }
 
+/** A trip that left but will never load: close it where the truck is now, and free the truck and driver. */
 function StopTrip({ trip, onClose }: { trip: Trip; onClose: () => void }) {
   const { data, run } = useApp();
   const reached = [...trip.stops].reverse().find((s) => s.arrivedAt) ?? trip.stops[0];
   const [reason, setReason] = useState("");
   const [placeId, setPlaceId] = useState(reached?.placeId ?? "");
   const [fuel, setFuel] = useState("");
-  const ready = reason.trim() && fuel !== "" && Number(fuel) >= 0;
+  const tank = byId(data.trucks, trip.truckId)?.tankL ?? 0;
+  const tooMuch = tank > 0 && Number(fuel) > tank;
+  const ready = reason.trim() && fuel !== "" && Number(fuel) >= 0 && !tooMuch;
+  const [busy, act] = useBusy();
   return (
     <Modal
       open
@@ -501,7 +570,7 @@ function StopTrip({ trip, onClose }: { trip: Trip; onClose: () => void }) {
       footer={
         <>
           <Button tone="quiet" onClick={onClose}>Keep trip</Button>
-          <Button tone="danger" disabled={!ready} onClick={async () => (await run({ type: "trip.stop", tripId: trip.id, reason: reason.trim(), closingFuelL: Number(fuel), placeId: placeId || undefined }, "Trip stopped. The truck and driver are free.")) && onClose()}>
+          <Button tone="danger" busy={busy} disabled={!ready} onClick={() => void act(async () => (await run({ type: "trip.stop", tripId: trip.id, reason: reason.trim(), closingFuelL: Number(fuel), placeId: placeId || undefined }, `${w(data, "trip")} stopped. The ${wl(data, "truck")} and ${wl(data, "driver")} are free.`)) && onClose())}>
             Stop {wl(data, "trip")}
           </Button>
         </>
@@ -517,7 +586,7 @@ function StopTrip({ trip, onClose }: { trip: Trip; onClose: () => void }) {
             {data.places.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
         </Field>
-        <Field label="Fuel in the tank (L)">
+        <Field label="Fuel in the tank (L)" hint={tooMuch ? <span className="bad">The tank holds {L(tank)}.</span> : undefined}>
           <input type="number" min={0} value={fuel} onChange={(e) => setFuel(e.target.value)} inputMode="numeric" />
         </Field>
       </div>
@@ -528,6 +597,8 @@ function StopTrip({ trip, onClose }: { trip: Trip; onClose: () => void }) {
 function CancelTrip({ trip, open, onClose }: { trip: Trip; open: boolean; onClose: () => void }) {
   const { data, run } = useApp();
   const [reason, setReason] = useState("");
+  const [busy, act] = useBusy();
+  const paid = data.requests.filter((r) => r.tripId === trip.id && r.kind === "cash" && r.status === "issued");
   return (
     <Modal
       open={open}
@@ -540,17 +611,21 @@ function CancelTrip({ trip, open, onClose }: { trip: Trip; open: boolean; onClos
           </Button>
           <Button
             tone="danger"
+            busy={busy}
             disabled={!reason.trim()}
-            onClick={async () => (await run({ type: "trip.cancel", tripId: trip.id, reason }, "Trip cancelled.")) && onClose()}
+            onClick={() => void act(async () => (await run({ type: "trip.cancel", tripId: trip.id, reason }, `${w(data, "trip")} cancelled.`)) && onClose())}
           >
             Cancel {wl(data, "trip")}
           </Button>
         </>
       }
     >
-      <Field label="Reason">
-        <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Customer postponed" autoFocus />
-      </Field>
+      <div className="form-stack">
+        <p className="muted">Its {wl(data, "consignment", true)} and open money requests are cancelled too.{paid.length ? " The advance already paid stays with the driver and goes on their next settlement." : ""}</p>
+        <Field label="Reason">
+          <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Customer postponed" autoFocus />
+        </Field>
+      </div>
     </Modal>
   );
 }

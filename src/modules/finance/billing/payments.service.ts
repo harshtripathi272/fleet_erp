@@ -75,21 +75,8 @@ export async function receivePayment(input: S.ReceivePaymentInput, ctx: OpsConte
     left -= amountMinor;
   }
 
-  // Take each part off its invoice; if one was paid meanwhile, put back what was taken and refuse.
-  const done: Planned[] = [];
-  for (const p of plan) {
-    const res = await Invoice.updateOne(
-      { _id: p.invoice._id, status: 'approved', openMinor: { $gte: p.settledMinor } },
-      { $inc: { openMinor: -p.settledMinor, baseOpenMinor: -p.bookedBaseMinor, paidMinor: p.settledMinor }, $set: { updatedBy: ctx.actorId } },
-    );
-    if (!res.modifiedCount) {
-      for (const d of done) await Invoice.updateOne({ _id: d.invoice._id }, { $inc: { openMinor: d.settledMinor, baseOpenMinor: d.bookedBaseMinor, paidMinor: -d.settledMinor } });
-      throw conflict(`${p.invoice.number} was paid or credited meanwhile. Reload and try again.`);
-    }
-    done.push(p);
-  }
-  for (const p of plan) await setPaymentState(p.invoice._id);
-
+  // No multi-document transactions (#261): the payment is written first, marked as being applied, then each part is
+  // taken off its invoice. Any failure puts back what was taken and removes the payment, so it applies whole or not at all.
   const payment = await CustomerPayment.create({
     number: await nextNumber('payments-received', 'RCT', input.date), customerId: input.customerId, date: input.date,
     amount: input.amount, rateToBase, baseAmountMinor, paymentMethodId: input.paymentMethodId, reference: input.reference, note: input.note,
@@ -97,16 +84,35 @@ export async function receivePayment(input: S.ReceivePaymentInput, ctx: OpsConte
       invoiceId: p.invoice._id, invoiceNumber: p.invoice.number, amountMinor: p.amountMinor, settledMinor: p.settledMinor,
       bookedBaseMinor: p.bookedBaseMinor, receivedBaseMinor: p.receivedBaseMinor, gainLossBaseMinor: p.receivedBaseMinor - p.bookedBaseMinor,
     })),
-    unallocatedMinor: left, createdBy: ctx.actorId, updatedBy: ctx.actorId,
+    unallocatedMinor: left, applying: true, createdBy: ctx.actorId, updatedBy: ctx.actorId,
   });
+  const done: Planned[] = [];
   const differences = plan.filter((p) => p.receivedBaseMinor !== p.bookedBaseMinor);
-  if (differences.length) {
-    await ExchangeDifference.insertMany(differences.map((p) => ({
-      kind: 'realised', date: input.date, customerId: input.customerId, invoiceId: p.invoice._id, paymentId: payment._id,
-      currencyId: p.invoice.currencyId, baseCurrencyId: base.id, amountMinor: p.receivedBaseMinor - p.bookedBaseMinor,
-      bookedRate: p.invoice.rateToBase, actualRate: paid.id === String(p.invoice.currencyId) ? rateToBase : undefined, createdBy: ctx.actorId,
-    })));
+  try {
+    for (const p of plan) {
+      const res = await Invoice.updateOne(
+        { _id: p.invoice._id, status: 'approved', openMinor: { $gte: p.settledMinor } },
+        { $inc: { openMinor: -p.settledMinor, baseOpenMinor: -p.bookedBaseMinor, paidMinor: p.settledMinor }, $set: { updatedBy: ctx.actorId } },
+      );
+      if (!res.modifiedCount) throw conflict(`${p.invoice.number} was paid or credited meanwhile. Reload and try again.`);
+      done.push(p);
+    }
+    if (differences.length) {
+      await ExchangeDifference.insertMany(differences.map((p) => ({
+        kind: 'realised', date: input.date, customerId: input.customerId, invoiceId: p.invoice._id, paymentId: payment._id,
+        currencyId: p.invoice.currencyId, baseCurrencyId: base.id, amountMinor: p.receivedBaseMinor - p.bookedBaseMinor,
+        bookedRate: p.invoice.rateToBase, actualRate: paid.id === String(p.invoice.currencyId) ? rateToBase : undefined, createdBy: ctx.actorId,
+      })));
+    }
+    await CustomerPayment.updateOne({ _id: payment._id }, { $unset: { applying: 1 } });
+  } catch (err) {
+    for (const d of done) await Invoice.updateOne({ _id: d.invoice._id }, { $inc: { openMinor: d.settledMinor, baseOpenMinor: d.bookedBaseMinor, paidMinor: -d.settledMinor } });
+    await ExchangeDifference.deleteMany({ paymentId: payment._id });
+    await CustomerPayment.deleteOne({ _id: payment._id });
+    throw err;
   }
+  for (const p of plan) await setPaymentState(p.invoice._id);
+  payment.set('applying', undefined);
   const gain = differences.reduce((s, p) => s + p.receivedBaseMinor - p.bookedBaseMinor, 0);
   await log(ctx, new Date(), `${payment.number}: ${formatMoney(input.amount.amountMinor, paid)} received from ${await partyName(input.customerId)}${plan.length ? ` against ${plan.map((p) => p.invoice.number).join(', ')}` : ''}${gain ? ` · exchange ${gain > 0 ? 'gain' : 'loss'} ${formatMoney(Math.abs(gain), base)}` : ''}`, { entity: 'payments-received', entityId: payment._id });
   await notify({
@@ -114,6 +120,44 @@ export async function receivePayment(input: S.ReceivePaymentInput, ctx: OpsConte
     variables: { 'payment.number': String(payment.number), 'payment.amount': formatMoney(input.amount.amountMinor, paid), 'payment.invoices': plan.map((p) => p.invoice.number).join(', ') },
   });
   return presentPayment(payment.toObject() as Plain);
+}
+
+/**
+ * Reverses a payment recorded by mistake (#342): wrong customer, amount, currency or invoice. It is kept, marked
+ * reversed with the reason; what it settled is owed again on each invoice, and its exchange gains and losses are
+ * undone by entries dated the day of the reversal. Claimed first, so pressing twice reverses it once.
+ */
+export async function reversePayment(id: string, input: { reason: string }, ctx: OpsContext) {
+  need(ctx, 'payments-received', 'create');
+  const at = new Date();
+  const reason = input.reason.trim();
+  const payment = await CustomerPayment.findOneAndUpdate(
+    { _id: id, reversedAt: { $exists: false }, applying: { $ne: true } },
+    { $set: { reversedAt: at, reversedBy: ctx.actorId, reverseReason: reason, updatedBy: ctx.actorId } },
+    { returnDocument: 'after' },
+  ).lean() as Plain | null;
+  if (!payment) {
+    const exists = await CustomerPayment.findById(id).select('number reversedAt').lean() as Plain | null;
+    if (!exists) throw new NotFoundError('Payment not found');
+    throw conflict(exists.reversedAt ? `${exists.number} is already reversed.` : `${exists.number} is still being recorded. Try again in a moment.`);
+  }
+  const allocations = (payment.allocations ?? []) as Plain[];
+  for (const a of allocations) {
+    await Invoice.updateOne({ _id: a.invoiceId }, { $inc: { openMinor: Number(a.settledMinor), baseOpenMinor: Number(a.bookedBaseMinor), paidMinor: -Number(a.settledMinor) }, $set: { updatedBy: ctx.actorId } });
+    await setPaymentState(a.invoiceId);
+  }
+  const realised = await ExchangeDifference.find({ paymentId: payment._id, kind: 'realised', reversesId: { $exists: false } }).lean() as Plain[];
+  if (realised.length) {
+    const day = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()));
+    await ExchangeDifference.insertMany(realised.map((e) => ({
+      kind: 'realised', date: day, customerId: e.customerId, invoiceId: e.invoiceId, paymentId: payment._id, currencyId: e.currencyId, baseCurrencyId: e.baseCurrencyId,
+      amountMinor: -Number(e.amountMinor), bookedRate: e.bookedRate, actualRate: e.actualRate, reversesId: e._id, createdBy: ctx.actorId,
+    })));
+  }
+  const currency = await currencyUnits((payment.amount as Plain).currencyId);
+  await log(ctx, at, `${payment.number} reversed: ${reason}${allocations.length ? ` · ${allocations.map((a) => a.invoiceNumber).join(', ')} owed again` : ''}`, { entity: 'payments-received', entityId: payment._id });
+  await log(ctx, at, `${formatMoney(Number((payment.amount as Plain).amountMinor), currency)} from ${await partyName(payment.customerId)} reversed`, { entity: 'parties', entityId: payment.customerId });
+  return presentPayment(payment);
 }
 
 async function presentPayment(doc: Plain) {
@@ -125,8 +169,11 @@ async function presentPayment(doc: Plain) {
   };
 }
 
+/** A payment still being applied is not shown or counted anywhere until it is complete. */
+export const RECORDED = { applying: { $ne: true } };
+
 export async function listPayments(query: S.PaymentListQuery) {
-  const filter: Plain = query.customerId ? { customerId: query.customerId } : {};
+  const filter: Plain = { ...RECORDED, ...(query.customerId ? { customerId: query.customerId } : {}) };
   const [rows, total] = await Promise.all([
     CustomerPayment.find(filter).sort({ date: -1, _id: -1 }).skip((query.page - 1) * query.limit).limit(query.limit).lean(),
     CustomerPayment.countDocuments(filter),
@@ -135,7 +182,7 @@ export async function listPayments(query: S.PaymentListQuery) {
 }
 
 export async function getPayment(id: string) {
-  const doc = await CustomerPayment.findById(id).lean() as Plain | null;
+  const doc = await CustomerPayment.findOne({ _id: id, ...RECORDED }).lean() as Plain | null;
   if (!doc) throw new NotFoundError('Payment not found');
   return presentPayment(doc);
 }

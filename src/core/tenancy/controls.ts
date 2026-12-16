@@ -15,14 +15,19 @@ const LIMITED: Record<string, { limit: keyof TenantLimits; words: string }> = {
   branches: { limit: 'branches', words: 'branches' },
 };
 
-/** Refuses a new record past the company's limit for that master. */
-export async function assertWithinLimit(master: string, model: Model<any>) {
+/** The company's limit for a master and how many it has, or nothing when there is no limit (or the platform is working on it). */
+export async function limitOn(master: string, model: Model<any>): Promise<{ max: number; used: number; words: string } | null> {
   const rule = LIMITED[master];
   const tenant = currentTenant();
   const max = rule ? tenant.limits?.[rule.limit] : undefined;
-  if (max === undefined || tenant.viaPlatform) return;
-  const used = await model.countDocuments({ status: { $ne: 'archived' }, ...(master === 'users' ? { status: 'active' } : {}) });
-  if (used >= max) throw new ForbiddenError(`This company may have ${max} ${rule!.words}, and has ${used}. Archive one, or ask the platform to raise the limit.`);
+  if (max === undefined || tenant.viaPlatform) return null;
+  return { max, used: await model.countDocuments({ status: { $ne: 'archived' }, ...(master === 'users' ? { status: 'active' } : {}) }), words: rule!.words };
+}
+
+/** Refuses a new record past the company's limit for that master. */
+export async function assertWithinLimit(master: string, model: Model<any>) {
+  const limit = await limitOn(master, model);
+  if (limit && limit.used >= limit.max) throw new ForbiddenError(`This company may have ${limit.max} ${limit.words}, and has ${limit.used}. Archive one, or ask the platform to raise the limit.`);
 }
 
 const LOCKED_MASTERS: Record<string, keyof TenantLocks> = { roles: 'roles', connections: 'connections' };

@@ -70,7 +70,13 @@ function refresh(): Promise<boolean> {
   refreshing ??= (async () => {
     const refreshToken = tokens?.refreshToken;
     if (!refreshToken) return false;
-    const res = await fetch(`${apiBase()}/auth/refresh`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refreshToken }) });
+    let res: Response;
+    try {
+      res = await fetch(`${apiBase()}/auth/refresh`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ refreshToken }) });
+    } catch {
+      // No network (a phone in a dead spot): still signed in; the request fails and is tried again later (#225).
+      throw new ApiError("No connection to the server. You are still signed in; try again when you have a signal.", 0, "OFFLINE");
+    }
     if (!res.ok) {
       // A tab that refreshed first already stored a new pair.
       const stored = read();
@@ -78,8 +84,13 @@ function refresh(): Promise<boolean> {
         tokens = stored;
         return true;
       }
-      setTokens(null);
-      return false;
+      // Only the server saying the session is over signs out. Too many requests, or a server restarting during a
+      // deploy (429, 500, 502, 503), keeps the session: the request fails now and works on the next try (#225).
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        setTokens(null);
+        return false;
+      }
+      throw new ApiError("The server is busy or restarting. You are still signed in; try again in a moment.", res.status, "UNAVAILABLE");
     }
     setTokens((await res.json()).data as Tokens);
     return true;

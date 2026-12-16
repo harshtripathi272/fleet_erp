@@ -139,6 +139,19 @@
 }
 .drv-kinds .btn {
   justify-content: flex-start;
+  min-width: 0;
+  height: auto;
+  min-height: var(--h);
+  padding: 8px 12px;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.25;
+}
+.drv-msg-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ink-2);
 }
 .drv-docs,
 .drv-list {
@@ -301,6 +314,19 @@
   margin: 4px 0 0;
   padding-left: 18px;
   color: var(--ink-2);
+}
+.drv-stuck {
+  border-color: var(--rust);
+  background: var(--rust-50);
+}
+.drv-stuck li {
+  margin-top: 6px;
+}
+.drv-stuck-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
 }
 .drv-waiting {
   color: var(--brass);
