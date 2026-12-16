@@ -5,7 +5,6 @@ import type { Plain } from '../../core/masters/types.js';
 import { runAsPlatform, type Tenant } from '../../core/tenancy/context.js';
 import { companyModels, connectionFor, syncDatabaseIndexes } from '../../core/tenancy/model.js';
 import { listAuditLogs } from '../audit/audit.service.js';
-import { supportSession } from '../auth/auth.service.js';
 import { Session } from '../auth/session.model.js';
 import { connectionDefinition, connectionRules, kindsStatus, saveConnectionRules, testConnection } from '../connections/connections.service.js';
 import { Connection } from '../connections/connection.model.js';
@@ -62,9 +61,6 @@ export const setUserStatus = (t: Tenant, userId: string, status: 'active' | 'dis
 export const setUserRoles = (t: Tenant, userId: string, roleIds: string[]) => as(t, async () =>
   updateRecord(userDefinition, userId, { roleIds, version: await userVersion(userId) }, {}));
 
-/** Opens the company as this person, for support: both logs record it. */
-export const openAs = (t: Tenant, userId: string, client: { ip?: string; userAgent?: string }, developerEmail: string) =>
-  as(t, () => supportSession(new mongoose.Types.ObjectId(userId), client, developerEmail));
 
 /** Sign-ins of the last days: who, from where, when last used, and whether still open. */
 export const sessions = (t: Tenant) => as(t, async () => {

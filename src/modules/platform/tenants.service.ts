@@ -236,6 +236,8 @@ export interface NewTenant extends TenantControls {
   notes?: string;
   /** Another company whose set-up (settings, areas, desks, roles, lists, layouts, messages) the new one starts with. */
   templateFrom?: string;
+  /** Which parts of its set-up; left out, everything but its brand. */
+  templateParts?: import('./copy.service.js').CopyPart[];
 }
 
 const cleanLimits = (limits: TenantControls['limits']) => (limits ? Object.fromEntries(Object.entries(limits).filter(([, v]) => typeof v === 'number' && v >= 0)) : undefined);
@@ -279,15 +281,16 @@ export async function createTenant(input: NewTenant, actor: Actor) {
       await refreshRegional();
       return user;
     });
+    let copied: Awaited<ReturnType<typeof import('./copy.service.js').copyConfiguration>> | null = null;
     if (template) {
-      const { copyConfiguration } = await import('./copy.service.js');
-      await copyConfiguration(template, tenant, undefined);
+      const { copyConfiguration, MODEL_PART_KEYS } = await import('./copy.service.js');
+      copied = await copyConfiguration(template, tenant, input.templateParts ?? MODEL_PART_KEYS);
     }
     await Tenants().updateOne({ _id: record._id }, { $set: { status: 'active' }, $unset: { suspendedReason: 1 } });
     tenant.status = 'active';
     await loadTenants();
     await log(actor, 'create', tenant, `Created the company ${tenant.name} (${slug}) with the Owner ${owner.email}${template ? `, set up like ${template.name}` : ''}`);
-    return { tenant: await describe(tenant), owner: { email: owner.email, password: input.ownerPassword ? undefined : password } };
+    return { tenant: await describe(tenant), owner: { email: owner.email, password: input.ownerPassword ? undefined : password }, ...(copied ? { copied, from: template!.name } : {}) };
   } catch (err) {
     // Nothing half-made is left: the list entry and every record made for it go.
     await Tenants().deleteOne({ _id: record._id });
@@ -323,6 +326,7 @@ export async function updateTenant(id: string, changes: TenantChanges, actor: Ac
   if (changes.locks !== undefined) put('locks', changes.locks === null ? null : { ...(record?.locks ?? {}), ...changes.locks });
   if (changes.banner !== undefined) set.banner = changes.banner?.text?.trim() ? { text: changes.banner.text.trim(), tone: changes.banner.tone } : null;
   await Tenants().updateOne({ _id: id }, { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) });
+  const after = await Tenants().findById(id).lean<TenantRecord>();
   await loadTenants();
   // Areas no longer allowed are switched off in the company too, so its screens match at once.
   if (changes.allowedAreas) {
@@ -336,7 +340,21 @@ export async function updateTenant(id: string, changes: TenantChanges, actor: Ac
       clearAreasCache();
     });
   }
-  await log(actor, 'update', tenant, `Changed ${tenant.name}: ${Object.keys(changes).join(', ')}`);
+  const { changesBetween, describeChanges } = await import('./companySettings.service.js');
+  const pick = (r: TenantRecord | null) => ({ name: r?.name, notes: r?.notes, plan: r?.plan, contact: r?.contact, settings: r?.settings, limits: r?.limits, allowedAreas: r?.allowedAreas, locks: r?.locks, banner: r?.banner });
+  const diff = changesBetween(pick(record), pick(after));
+  await log(actor, 'update', tenant, `Changed ${tenant.name}: ${diff.length ? describeChanges(diff) : 'nothing changed'}`, { changes: diff });
+  return describe(await tenantById(id));
+}
+
+/** Marks a company as a model to start others from, with a line on what kind of company it suits; null unmarks it. */
+export async function setModel(id: string, description: string | null, actor: Actor) {
+  const tenant = await tenantById(id);
+  const before = (await Tenants().findById(id).select('model').lean<TenantRecord>())?.model ?? null;
+  if (description) await Tenants().updateOne({ _id: id }, { $set: { model: { description: description.trim(), markedBy: actor.developerEmail, markedAt: new Date() } } });
+  else await Tenants().updateOne({ _id: id }, { $unset: { model: 1 } });
+  await log(actor, 'model', tenant, description ? `Made ${tenant.name} a model company: ${description.trim()}` : `${tenant.name} is no longer a model company`,
+    { changes: [{ path: 'model', from: before?.description ?? null, to: description?.trim() || null }] });
   return describe(await tenantById(id));
 }
 
@@ -417,6 +435,7 @@ async function rowsFor(list: Tenant[]) {
       database: tenant.database ?? null, areasOn: f.company?.modules ?? null,
       companyName: f.company?.tradingName || f.company?.legalName || null,
       notes: record?.notes ?? null, suspendedReason: record?.suspendedReason ?? null,
+      model: record?.model?.description ? { description: record.model.description, markedBy: record.model.markedBy ?? null, markedAt: record.model.markedAt ?? null } : null,
       createdAt: record?.createdAt ?? null, createdBy: record?.createdBy ?? null, lastStartedAt: record?.lastStartedAt ?? null, lastStartError: record?.lastStartError ?? null,
       counts: { users: f.users, trucks: f.trucks, drivers: f.drivers, branches: f.branches, trips: f.trips, tripsOpen: f.tripsOpen, tripsThisMonth: f.tripsThisMonth },
       lastActivityAt: last.length ? new Date(Math.max(...last)) : null,
@@ -451,8 +470,8 @@ export async function makeLive(id: string, actor: Actor) {
   return describe(await tenantById(id));
 }
 
-export async function platformLog(query: { tenant?: string; limit?: number }) {
-  const filter = query.tenant ? { tenantSlug: query.tenant } : {};
+export async function platformLog(query: { tenant?: string; limit?: number; action?: string }) {
+  const filter = { ...(query.tenant ? { tenantSlug: query.tenant } : {}), ...(query.action ? { action: query.action } : {}) };
   return PlatformLog().find(filter).sort({ at: -1 }).limit(Math.min(query.limit ?? 100, 500)).lean();
 }
 
