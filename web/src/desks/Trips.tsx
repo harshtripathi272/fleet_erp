@@ -91,8 +91,9 @@ export function TripsPage({
       .toLowerCase()
       .includes(q);
   };
-  // A trip that stops needing this person while they have it open stays in the list until they move on.
-  const shown = rows.filter((r) => (filter === "mine" ? needsMe(r.trip, r.step) || r.trip.id === selected?.id : inTab(filter, r.trip)) && matches(r));
+  // A trip that leaves this tab while it is open (it was cancelled, or is someone else's turn now) stays in the list
+  // until they move on, so the trip on the right is always the one marked on the left.
+  const shown = rows.filter((r) => ((filter === "mine" ? needsMe(r.trip, r.step) : inTab(filter, r.trip)) || r.trip.id === selected?.id) && matches(r));
   const elsewhere = q && !shown.length ? rows.filter(matches) : [];
   // Opened from somewhere else (a message, the overview): the list goes to the tab that has it.
   const opened = useRef(tripId);

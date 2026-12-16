@@ -58,7 +58,9 @@ export function CantDeliver({ trip, onClose }: { trip: Trip; onClose: () => void
       : outcome === "transfer"
         ? { ...common, outcome: "transfer", vehicleId: truckId, driverId, trailerId: trailerId || undefined, placeId, closingFuelL: Number(fuel) }
         : { ...common, outcome: "write_off", carrier, insurerPartyId: carrier === "insurance" ? insurerId : undefined, claimReference: claim.trim() || undefined, amount: value === "" ? undefined : Number(value), placeId, closingFuelL: Number(fuel) };
-    const done = outcome === "write_off" && writeOffNeedsOwner && !isOwner ? "Sent to the owner for approval." : "Decided.";
+    const done = outcome === "write_off" && writeOffNeedsOwner && !isOwner ? "Sent to the owner for approval."
+      : outcome === "transfer" ? `The load moved to ${byId(data.trucks, truckId)?.plate ?? "the other truck"}, on a new trip.`
+      : outcome === "return" ? "The load is going back. The trip now ends where it is returned." : "Written off.";
     if (await run(action, done)) onClose();
   };
   return (
