@@ -9,6 +9,7 @@ import { setFileStore } from '../src/core/storage/index.js';
 import { runAsTenant } from '../src/core/tenancy/context.js';
 import { hashPassword } from '../src/core/security/password.js';
 import { StoredFile } from '../src/modules/files/file.model.js';
+import { DataUpload } from '../src/modules/meta/companyData/models.js';
 import { ConnectionSecrets, Developers, PlatformLog } from '../src/modules/platform/platform.models.js';
 import { loadSecrets } from '../src/modules/platform/secrets.service.js';
 import { createTenant, startPlatform, tenantById } from '../src/modules/platform/tenants.service.js';
@@ -198,15 +199,18 @@ describe('connection secrets entered on the dashboard', () => {
         await memoryStore.put(fileKey, Buffer.from(name), 'application/pdf');
         await StoredFile.create({ name, mime: 'application/pdf', size: 5, sha256: 'x', key: fileKey, uploadedBy: new Types.ObjectId(), at: new Date() });
       }
+      // A company data file it sent is kept apart from its uploads, and goes too.
+      await memoryStore.put(`${acmeId}/2026-12/data.xlsx`, Buffer.from('x'), 'application/zip');
+      await DataUpload.create({ name: 'data.xlsx', size: 1, key: `${acmeId}/2026-12/data.xlsx`, status: 'checked', byName: 'Owner', sheets: [], warnings: [], beatAt: new Date() });
     });
     memory.set('someone-else/2026-12/c.pdf', Buffer.from('c'));
     await api().post(p(`/tenants/${acmeId}/suspend`)).set(admin).send({}).expect(200);
     const deleted = await api().post(p(`/tenants/${acmeId}/delete`)).set(admin).send({ confirm: 'acme' });
     assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
-    assert.deepEqual(deleted.body.data.files, { total: 2, removed: 2, failed: [] });
+    assert.deepEqual(deleted.body.data.files, { total: 3, removed: 3, failed: [] });
     assert.deepEqual([...memory.keys()], ['someone-else/2026-12/c.pdf'], 'only its own files');
     assert.equal(await ConnectionSecrets().countDocuments({ tenantId: acmeId }), 0);
     const log = await PlatformLog().findOne({ tenantId: acmeId, action: 'delete' }).lean();
-    assert.match(log!.summary, /2 uploaded files/);
+    assert.match(log!.summary, /3 uploaded files/);
   });
 });

@@ -3,6 +3,7 @@ import { NotFoundError } from '../../../core/errors/index.js';
 import * as Fmt from '../../../core/format/regional.js';
 import type { Plain } from '../../../core/masters/types.js';
 import { storeForNew } from '../../../core/storage/index.js';
+import { companyFileKey } from '../../../core/tenancy/context.js';
 import { Company } from '../../company/company.model.js';
 import { StoredFile } from '../../files/file.model.js';
 import { PrintLayout } from '../../messaging/models/messaging.model.js';
@@ -70,10 +71,12 @@ export async function invoicePdf(id: string): Promise<{ name: string; body: Buff
 export async function invoiceFile(id: string, actorId?: string): Promise<{ fileId: string }> {
   const { name, body } = await invoicePdf(id);
   const at = new Date();
-  const key = `${at.toISOString().slice(0, 7)}/${randomUUID()}.pdf`;
-  await (await storeForNew()).store.put(key, body, 'application/pdf');
+  const key = companyFileKey(`${at.toISOString().slice(0, 7)}/${randomUUID()}.pdf`);
+  // Where it is kept is written on the file, or it would be looked for in the server's own storage.
+  const { store, connectionId } = await storeForNew();
+  await store.put(key, body, 'application/pdf');
   // Opened by whoever may read invoices, not by anyone who can guess its id (#105).
-  const file = await StoredFile.create({ name, mime: 'application/pdf', size: body.length, sha256: createHash('sha256').update(body).digest('hex'), key, uploadedBy: actorId, at, usedBy: [{ entity: 'invoices', recordId: id, field: 'pdf' }] });
+  const file = await StoredFile.create({ name, mime: 'application/pdf', size: body.length, sha256: createHash('sha256').update(body).digest('hex'), key, connectionId, uploadedBy: actorId, at, usedBy: [{ entity: 'invoices', recordId: id, field: 'pdf' }] });
   await Invoice.updateOne({ _id: id }, { $set: { fileId: file._id } });
   return { fileId: String(file._id) };
 }

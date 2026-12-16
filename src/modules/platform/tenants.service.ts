@@ -20,6 +20,7 @@ import { Role } from '../roles/role.model.js';
 import { applyCompanyFile } from '../setup/apply.js';
 import { User } from '../users/user.model.js';
 import { StoredFile } from '../files/file.model.js';
+import { DataUpload } from '../meta/companyData/models.js';
 import { storeOf } from '../../core/storage/index.js';
 import { forgetSecrets, loadSecrets } from './secrets.service.js';
 import { PlatformLog, Tenants, syncPlatformIndexes, type TenantRecord } from './platform.models.js';
@@ -386,7 +387,9 @@ export async function setTenantStatus(id: string, status: 'active' | 'read-only'
  */
 async function removeFiles(tenant: Tenant) {
   return runAsTenant(tenant, async () => {
-    const files = await StoredFile.find().select('key connectionId').lean<Array<{ key: string; connectionId?: unknown }>>();
+    // Its uploaded files, and the company data files it sent.
+    const [stored, sent] = await Promise.all([StoredFile, DataUpload].map((m) => (m as typeof StoredFile).find().select('key connectionId').lean<Array<{ key: string; connectionId?: unknown }>>()));
+    const files = [...stored!, ...sent!];
     const failed: Array<{ key: string; error: string }> = [];
     for (const f of files) {
       try { await (await storeOf(f)).remove(f.key); } catch (err) {
