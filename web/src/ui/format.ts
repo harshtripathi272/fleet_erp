@@ -63,23 +63,34 @@ export const L = (value: number | undefined | null) => (value == null ? "—" : 
 export const km = (value: number | undefined | null) => (value == null ? "—" : keep(`${num(Math.round(value))} km`));
 export const cash = (value: number, currency: string) => keep(`${num(value, 0, 2)} ${currency}`);
 
-function parts(iso: string | number | Date) {
-  let zone = regional.timeZone;
-  try { new Intl.DateTimeFormat("en-US", { timeZone: zone }); } catch { zone = "UTC"; }
-  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
-    .formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
+// One formatter per time zone, made once: a list of a few hundred rows asks for thousands of dates (#317).
+const ZONE_FORMATS = new Map<string, Intl.DateTimeFormat>();
+function zoneFormat(zone: string): Intl.DateTimeFormat {
+  let format = ZONE_FORMATS.get(zone);
+  if (!format) {
+    try {
+      format = new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+    } catch {
+      format = zoneFormat("UTC");
+    }
+    ZONE_FORMATS.set(zone, format);
+  }
+  return format;
+}
+function parts(iso: string | number | Date, zone = regional.timeZone) {
+  const p = Object.fromEntries(zoneFormat(zone).formatToParts(new Date(iso)).map((x) => [x.type, x.value]));
   return { y: p.year!, m: p.month!, d: p.day!, h: Number(p.hour) % 24, min: p.minute!, s: p.second! };
 }
 /** A full date in the company's format and time zone: 05/11/2026, 11/05/2026 or 2026-11-05. */
 export function fullDate(iso: string | number | Date) {
-  const { y, m, d } = parts(iso);
+  return dateOf(parts(iso));
+}
+function dateOf({ y, m, d }: { y: string; m: string; d: string }) {
   return regional.dateFormat === "YYYY-MM-DD" ? `${y}-${m}-${d}` : regional.dateFormat === "MM/DD/YYYY" ? `${m}/${d}/${y}` : `${d}/${m}/${y}`;
 }
 /** A calendar day stored as midnight UTC (an invoice's date, a due date), written as that day whatever the time zone. */
 export function calendarDate(iso: string | number | Date) {
-  const zone = regional.timeZone;
-  regional = { ...regional, timeZone: "UTC" };
-  try { return fullDate(iso); } finally { regional = { ...regional, timeZone: zone }; }
+  return dateOf(parts(iso, "UTC"));
 }
 /** A date without its year, for short lines: 05/11, 11/05 or 11-05. */
 export function shortDate(iso: string | number | Date) {
@@ -128,16 +139,38 @@ export function hoursText(hours: number) {
   return keep(m ? `${h} h ${m} min` : `${h} h`);
 }
 
-/** Local date-time value for <input type="datetime-local">. */
-export function localInput(iso: string) {
-  const d = new Date(iso);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+/**
+ * Date-time value for <input type="datetime-local">, on the company's clock like every time on screen (#316), so a
+ * start typed as 08:00 reads 08:00 in the list whatever the computer's own time zone.
+ */
+export function localInput(iso: string | number | Date) {
+  const { y, m, d, h, min } = parts(iso);
+  return `${y}-${m}-${d}T${String(h).padStart(2, "0")}:${min}`;
 }
-export function localDate(iso: string) {
+export function localDate(iso: string | number | Date) {
   return localInput(iso).slice(0, 10);
 }
-export const fromLocalInput = (value: string) => new Date(value).toISOString();
+/** Today in the company's time zone, as an <input type="date"> holds it. */
+export const today = () => localDate(Date.now());
+/** What was typed in a datetime-local input, read on the company's clock. */
+export function fromLocalInput(value: string) {
+  const typed = Date.parse(`${value.length === 16 ? `${value}:00` : value}Z`);
+  // A day on its own, or something that isn't a date-time: as the browser reads it.
+  if (!value.includes("T") || Number.isNaN(typed)) return new Date(value).toISOString();
+  const behind = (at: number) => {
+    const { y, m, d, h, min, s } = parts(at);
+    return Date.UTC(Number(y), Number(m) - 1, Number(d), h, Number(min), Number(s)) - Math.floor(at / 1000) * 1000;
+  };
+  // Twice, so a time next to a clock change uses the offset that holds at that time.
+  const first = typed - behind(typed);
+  return new Date(typed - behind(first)).toISOString();
+}
+/** The company's time zone, named only when this computer is on another one: "Africa/Lusaka time". */
+export function zoneHint() {
+  const at = Date.now();
+  const here = new Date(at);
+  return localInput(at) === `${here.getFullYear()}-${String(here.getMonth() + 1).padStart(2, "0")}-${String(here.getDate()).padStart(2, "0")}T${String(here.getHours()).padStart(2, "0")}:${String(here.getMinutes()).padStart(2, "0")}` ? "" : `${regional.timeZone.replace(/_/g, " ")} time`;
+}
 
 export const initials = (name: string) =>
   name

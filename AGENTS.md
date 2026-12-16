@@ -94,7 +94,7 @@ It reads GitHub and prints what is yours: issues assigned to you, your pull requ
 ## 5. Tests: the gate
 
 - `npm run check` (type-check, every test, the API build, the web build) passes locally before you mark a PR ready.
-- CI (`.github/workflows/check.yml`) runs the same check on every pull request and on every merge into `develop` and `main`. A run's summary page shows the test counts and the failing tests; the full log is attached as `test-log`.
+- CI (`.github/workflows/check.yml`) runs the same check on every pull request and on every merge into `develop` and `main`. A run's summary page shows the test counts and the failing tests; the full log is attached as `test-log`. It also builds and starts the production image, which is what the live site runs. The own-server kit has its own check (`kit.yml`), run only when its files change.
 - The run on `develop` after each merge is the **integration test**: everything merged so far, together. If it goes red, nothing else is merged until it is green again, and fixing it is the next job of whoever merged last.
 - New behaviour comes with a test (`tests/*.test.ts`). A bug fix comes with the test that would have caught it.
 - Screen changes follow [docs/ui-rules.md](docs/ui-rules.md). **Desktop first:** check them at 1440 and 1280 px, then 1024; phones matter only for the driver's app. Use the layout audit (`web/scripts/ui-audit.js`). In the PR, say what you checked and as which role, and add a screenshot.

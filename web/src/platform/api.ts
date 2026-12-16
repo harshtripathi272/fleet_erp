@@ -20,9 +20,12 @@ export interface Company {
   database: string | null; areasOn: string[] | null;
   companyName: string | null; notes: string | null; suspendedReason: string | null;
   createdAt: string | null; createdBy: string | null; lastStartedAt: string | null; lastStartError: string | null;
-  counts: { users: number; trucks: number; drivers: number; branches: number; trips: number; tripsOpen: number };
+  counts: { users: number; trucks: number; drivers: number; branches: number; trips: number; tripsOpen: number; tripsThisMonth: number };
   lastActivityAt: string | null;
+  /** Why someone should look at it: a trial ending, nobody signed in, over a limit… */
+  attention: { key: AttentionKey; text: string }[];
 }
+export type AttentionKey = "trial-ending" | "trial-ended" | "did-not-start" | "nobody-signed-in" | "no-trips" | "quiet" | "over-limit" | "failed-messages";
 export interface LogEntry { _id: string; at: string; developerEmail?: string; action: string; tenantSlug?: string; summary: string }
 
 function readSession(): Session | null {
@@ -42,7 +45,8 @@ function saveSession(s: Session | null) {
 }
 
 export class PlatformError extends Error {
-  constructor(message: string, readonly status: number) { super(message); }
+  /** The fields the server refused, by their place in the record ("operations.averageSpeedKmh"). */
+  constructor(message: string, readonly status: number, readonly fields: Record<string, string[]> = {}) { super(message); }
 }
 
 export let session = readSession();
@@ -60,9 +64,12 @@ export async function call<T>(path: string, init: { method?: string; body?: unkn
   const body = await res.json().catch(() => ({}));
   if (res.status === 401 && session) { session = null; saveSession(null); onExpired(); }
   if (!res.ok) {
-    const details = body.error?.details as Record<string, string[]> | undefined;
-    const first = details && Object.values(details).flat().find((v) => typeof v === "string");
-    throw new PlatformError(body.error?.message && first && !String(body.error.message).includes(first) ? `${body.error.message}: ${first}` : body.error?.message ?? res.statusText, res.status);
+    const raw = body.error?.details as Record<string, unknown> | undefined;
+    // Two shapes: { field: [messages] }, or a schema's { body: { fieldErrors: { field: [messages] } } }.
+    const nested = raw?.body as { fieldErrors?: Record<string, string[]> } | undefined;
+    const details: Record<string, string[]> = Object.fromEntries(Object.entries(nested?.fieldErrors ?? raw ?? {}).filter(([, v]) => Array.isArray(v)) as [string, string[]][]);
+    const first = Object.values(details).flat().find((v) => typeof v === "string");
+    throw new PlatformError(body.error?.message && first && !String(body.error.message).includes(first) ? `${body.error.message}: ${first}` : body.error?.message ?? res.statusText, res.status, details);
   }
   return body.data as T;
 }

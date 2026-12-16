@@ -102,6 +102,10 @@ export interface PlatformLogRecord {
   tenantId?: string;
   tenantSlug?: string;
   summary: string;
+  /** For a change of settings: each setting, before and after. */
+  changes?: { path: string; from: unknown; to: unknown }[];
+  /** Why a developer did it, when they were asked (support access). */
+  reason?: string;
   ip?: string;
 }
 
@@ -113,6 +117,8 @@ const platformLogSchema = new Schema<PlatformLogRecord>({
   tenantId: String,
   tenantSlug: { type: String, index: true },
   summary: { type: String, required: true },
+  changes: { type: [{ _id: false, path: String, from: Schema.Types.Mixed, to: Schema.Types.Mixed }], default: undefined },
+  reason: String,
   ip: String,
 }, { collection: 'platform_log', versionKey: false });
 
@@ -127,6 +133,8 @@ export interface PlatformSettingsRecord {
   newCompany: { trialDays: number; copyPurpose: 'demo' | 'trial' | 'production'; plan?: string; limits?: { users?: number; vehicles?: number; drivers?: number; branches?: number }; allowedAreas?: string[] | null };
   /** When a trial ends: the company turns read-only, is suspended, or carries on. */
   trialEndAction: 'read-only' | 'suspend' | 'nothing';
+  /** When the companies list says a company needs help. */
+  attention: { trialEndingDays: number; signInWithinDays: number; firstTripWithinDays: number; quietDays: number };
   updatedBy?: string;
   updatedAt?: Date;
 }
@@ -143,6 +151,7 @@ const platformSettingsSchema = new Schema<PlatformSettingsRecord>({
     allowedAreas: { type: [String], default: undefined },
   },
   trialEndAction: { type: String, enum: ['read-only', 'suspend', 'nothing'], default: 'read-only' },
+  attention: { trialEndingDays: Number, signInWithinDays: Number, firstTripWithinDays: Number, quietDays: Number },
   updatedBy: String,
 }, { timestamps: true, collection: 'platform_settings', minimize: false });
 

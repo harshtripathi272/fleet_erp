@@ -1,8 +1,6 @@
 // #53: a level that doesn't decide in time loses the request to the next one; SMS and e-mail reach approvers.
-import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
-import mongoose from 'mongoose';
 import { env } from '../src/config/env.js';
 import { setSmtpTransportFactory } from '../src/core/mail/mailer.js';
 import { z } from 'zod';
@@ -12,7 +10,7 @@ import { OutboundMessage } from '../src/modules/messaging/models/connection.mode
 import { escalateDue } from '../src/modules/operations/escalation.js';
 import { FundRequest } from '../src/modules/operations/models/funding.model.js';
 import { User } from '../src/modules/users/user.model.js';
-import { api, bearer, find, loadSample, resetDatabase, signUp, startDatabase, stopDatabase, userWithRole, type Session } from './helpers.js';
+import { api, bearer, find, loadSample, resetDatabase, runJob, signUp, startDatabase, stopDatabase, userWithRole, type Session } from './helpers.js';
 
 let owner: Session, ops: Session, fin: Session;
 const ids: Record<string, string> = {};
@@ -195,11 +193,8 @@ describe('the scheduled job', () => {
     await setLevel('FUEL-L', 1, { escalateAfterHours: 24 });
     const raised = ok(await fuelRequest(await newTrip()), 201);
     await FundRequest.updateOne({ _id: raised.id }, { $set: { 'approval.escalateAt': new Date(Date.now() - 1000) } });
-    const { host, port, name } = mongoose.connection;
-    const run = spawnSync(process.execPath, ['--import', 'tsx', 'src/jobs/escalate.ts'], {
-      env: { ...process.env, MONGODB_URI: `mongodb://${host}:${port}/${name}` }, encoding: 'utf8', timeout: 60_000,
-    });
-    assert.equal(run.status, 0, run.stderr || run.stdout);
+    const run = await runJob('src/jobs/escalate.ts');
+    assert.equal(run.status, 0, run.output);
 
     const moved = ok(await as(owner).get(`/fund-requests/${raised.id}`));
     assert.equal(moved.approval.current, 1);
@@ -214,9 +209,8 @@ describe('the scheduled job', () => {
     const trip = await newTrip();
     const raised = ok(await as(ops).post('/fund-requests', { tripId: trip.id, kind: 'cash', amount: { amountMinor: 1_234_50, currencyId: ids.ZMW }, reason: 'Fees' }), 201);
     await FundRequest.updateOne({ _id: raised.id }, { $set: { 'approval.escalateAt': new Date(Date.now() - 1000) } });
-    const { host, port, name } = mongoose.connection;
-    const run = spawnSync(process.execPath, ['--import', 'tsx', 'src/jobs/escalate.ts'], { env: { ...process.env, MONGODB_URI: `mongodb://${host}:${port}/${name}` }, encoding: 'utf8', timeout: 60_000 });
-    assert.equal(run.status, 0, run.stderr || run.stdout);
+    const run = await runJob('src/jobs/escalate.ts');
+    assert.equal(run.status, 0, run.output);
     const [told] = await inThread(ok(await as(owner).get(`/fund-requests/${raised.id}`)).approval.levels[1].thread, raised.id);
     const amount = told.rows.find(([label]: [string]) => label === 'Amount')[1];
     assert.match(amount, /1\.234,5/, amount);

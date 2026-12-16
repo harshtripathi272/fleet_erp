@@ -233,6 +233,10 @@ export async function me(userId: string) {
 }
 
 export async function updateMe(userId: string, changes: { name?: string; phone?: string | null }) {
+  if (changes.phone) {
+    const { assertPhoneFree } = await import('../users/users.service.js');
+    await assertPhoneFree(changes.phone, userId);
+  }
   const update: Plain = {};
   const unset: Plain = {};
   if (changes.name !== undefined) update.name = changes.name;

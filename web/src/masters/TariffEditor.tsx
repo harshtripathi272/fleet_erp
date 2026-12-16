@@ -108,6 +108,16 @@ export function TariffEditor({ def, defs, id, onClose }: { def: Def; defs: Def[]
   const writable = id ? Boolean(def.permissions?.update) && record.data?.status !== "archived" : Boolean(def.permissions?.create);
   const dirty = JSON.stringify(bodyFrom(form, Boolean(id))) !== JSON.stringify(bodyFrom(saved, Boolean(id)));
   const set = (key: string, value: unknown) => setForm((f) => ({ ...f, [key]: value }));
+  /** Another currency keeps every price as typed: 1,000.00 is 1,000, not 100,000, in one without cents (#314). */
+  const setCurrency = (currencyId: string) => setForm((f) => {
+    const unitsOf = (id: unknown) => 10 ** Number((data.currencies ?? []).find((c: Rec) => c.id === id)?.minorUnits ?? 2);
+    const by = unitsOf(currencyId) / unitsOf(f.currencyId);
+    const money = (m: Money | undefined) => (m ? { ...m, amountMinor: Math.round(m.amountMinor * by * 1e4) / 1e4 } : m);
+    return {
+      ...f, currencyId, minimumCharge: f.minimumCharge === "" ? "" : Math.round(Number(f.minimumCharge) * by),
+      lines: (f.lines as Line[]).map((l) => ({ ...l, price: money(l.price), minimum: money(l.minimum), maximum: money(l.maximum), slabs: l.slabs?.map((s) => ({ ...s, price: money(s.price)! })) })),
+    };
+  });
   const lines = form.lines as Line[];
   const setLines = (next: Line[]) => set("lines", next);
   const currency = (data.currencies ?? []).find((c: Rec) => c.id === form.currencyId) as Rec | undefined;
@@ -194,7 +204,7 @@ export function TariffEditor({ def, defs, id, onClose }: { def: Def; defs: Def[]
           <h3>How it is charged</h3>
           <div className="tariff-rows">
             <Row title="Currency" description="Every price, slab and minimum on this tariff is in it.">
-              <select className="input" aria-label="Currency" value={String(form.currencyId)} onChange={(e) => set("currencyId", e.target.value)}>
+              <select className="input" aria-label="Currency" value={String(form.currencyId)} onChange={(e) => setCurrency(e.target.value)}>
                 <option value="">Choose…</option>
                 {(data.currencies ?? []).filter((c: Rec) => c.status !== "archived").map((c: Rec) => <option key={c.id} value={c.id}>{c.name ? `${c.code} · ${c.name}` : c.code}</option>)}
               </select>
