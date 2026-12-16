@@ -104,6 +104,24 @@ invoiceSchema.index({ updatedAt: 1 });
 
 export const Invoice = model<any>('Invoice', invoiceSchema);
 
+/** An invoice that still bills its trips: not cancelled, and not wholly credited (#263). */
+export const BILLING = { status: { $ne: 'cancelled' }, $or: [{ status: 'draft' }, { $expr: { $lt: [{ $ifNull: ['$creditedMinor', 0] }, '$totalMinor'] } }] };
+
+/**
+ * One trip's charge to one customer, claimed while its invoice is drafted (#349). The key is unique, so two people
+ * (or a double click) drafting the same trip at once can't both bill it. Freed when the invoice is cancelled or
+ * wholly credited; a claim left by a draft that never finished is taken over after a few minutes.
+ */
+const invoiceClaimSchema = new Schema<any>({
+  key: { type: String, required: true },
+  invoiceId: { type: ObjectId, ref: 'Invoice' },
+  at: { type: Date, required: true },
+}, { versionKey: false, strict: 'throw' });
+invoiceClaimSchema.index({ key: 1 }, { unique: true });
+invoiceClaimSchema.index({ invoiceId: 1 }, { sparse: true });
+
+export const InvoiceClaim = model<any>('InvoiceClaim', invoiceClaimSchema);
+
 const allocationSchema = new Schema({
   invoiceId: { type: ObjectId, ref: 'Invoice', required: true },
   invoiceNumber: String,
@@ -133,6 +151,15 @@ const customerPaymentSchema = new Schema<any>({
   /** Received but not yet set against an invoice, in the payment's currency. */
   unallocatedMinor: { type: Number, required: true },
   note: String,
+  /**
+   * Set while the payment is being applied to its invoices (#261): it is written first, so a failure part way
+   * leaves a record to undo from, and nothing reads it until it is complete.
+   */
+  applying: { type: Boolean, default: undefined },
+  /** Reversed by Finance with a reason (#342): kept, its invoices owed again, its exchange differences undone. */
+  reversedAt: Date,
+  reversedBy: { type: ObjectId, ref: 'User' },
+  reverseReason: String,
   createdBy: { type: ObjectId, ref: 'User' },
   updatedBy: { type: ObjectId, ref: 'User' },
 }, schemaOptions);

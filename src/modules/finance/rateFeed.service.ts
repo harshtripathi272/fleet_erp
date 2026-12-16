@@ -13,6 +13,9 @@ import { Currency } from './models/currency.model.js';
 import { ExchangeRate } from './models/exchangeRate.model.js';
 import { RateFeedRun } from './models/rateFeedRun.model.js';
 import { serverSecret } from '../../core/connections/registry.js';
+import { moneySettings } from './settings.service.js';
+import { Message } from '../operations/models/message.model.js';
+import { post, queue } from '../operations/support.js';
 
 /**
  * The daily exchange-rate feed (issue #22). Rates are stored in the exchange-rates master as
@@ -162,6 +165,8 @@ export async function fetchRates(options: { now?: Date; trigger?: 'schedule' | '
   let stored = 0;
   let keptManual = 0;
   const missing: string[] = [];
+  const held: Array<{ code: string; rate: number; last: number; lastDate: Date }> = [];
+  const { feedHoldPercent } = await moneySettings();
   for (const currency of others) {
     const perBase = answer.perBase[String(currency.code)];
     if (!perBase || !Number.isFinite(perBase) || perBase <= 0) { missing.push(String(currency.code)); continue; }
@@ -169,6 +174,15 @@ export async function fetchRates(options: { now?: Date; trigger?: 'schedule' | '
     const pair = { $or: [{ baseCurrencyId: currency._id, quoteCurrencyId: base._id }, { baseCurrencyId: base._id, quoteCurrencyId: currency._id }], effectiveDate };
     if (await ExchangeRate.exists({ ...pair, source: { $ne: 'feed' } })) { keptManual += 1; continue; }
     const rate = Number((1 / perBase).toPrecision(10));
+    // A glitch in the feed (a rate ten times off) would become the day's rate everywhere: a rate that moved further
+    // from the pair's last one than Money settings allow is held for Finance to check and type in (#247).
+    if (feedHoldPercent > 0) {
+      const before = await ExchangeRate.findOne({ ...pair, effectiveDate: { $lt: effectiveDate }, status: 'active' }).sort({ effectiveDate: -1 }).lean<{ baseCurrencyId: unknown; rate: number; effectiveDate: Date }>();
+      if (before) {
+        const last = String(before.baseCurrencyId) === String(currency._id) ? before.rate : 1 / before.rate;
+        if (Math.abs(rate / last - 1) * 100 > feedHoldPercent) { held.push({ code: String(currency.code), rate, last, lastDate: before.effectiveDate }); continue; }
+      }
+    }
     const existing = await ExchangeRate.findOne({ ...pair, source: 'feed' });
     if (existing) {
       // The model keeps `version` itself (optimistic locking), so a concurrent edit is refused, not lost.
@@ -182,6 +196,22 @@ export async function fetchRates(options: { now?: Date; trigger?: 'schedule' | '
     stored += 1;
   }
   await recordUse(connection._id);
-  logger.info({ provider: provider.key, stored, keptManual, missing }, 'Exchange rates fetched');
-  return record({ outcome: 'stored', effectiveDate, stored, keptManual, missing });
+  logger.info({ provider: provider.key, stored, keptManual, missing, held: held.map((h) => h.code) }, 'Exchange rates fetched');
+  if (held.length) await tellHeld(held, String(base.code), effectiveDate, feedHoldPercent, provider.label);
+  return record({ outcome: 'stored', effectiveDate, stored, keptManual, missing, ...(held.length ? { held } : {}) });
+}
+
+const rateText = (n: number) => Number(n.toPrecision(6)).toString();
+
+/** Tells Finance (the exchange-rates queue) which fed rates were held, once a day. */
+async function tellHeld(held: Array<{ code: string; rate: number; last: number; lastDate: Date }>, baseCode: string, day: Date, percent: number, source: string) {
+  const refId = `rate-feed-held-${day.toISOString().slice(0, 10)}`;
+  if (await Message.exists({ refId, resolved: { $exists: false } })) return;
+  const lines = held.map((h) => `1 ${h.code} = ${rateText(h.rate)} ${baseCode} (last ${rateText(h.last)} on ${Fmt.calendarDate(h.lastDate)})`);
+  await post(queue('exchange-rates'), new Date(), {
+    title: `${held.length === 1 ? `The ${held[0]!.code} rate was` : 'Some rates were'} not taken from ${source}`,
+    text: `${lines.join('; ')}: more than ${percent}% from the last rate, so the earlier rate stays in use. If it is right, type it in under Exchange rates; Money settings say how far a fed rate may move.`,
+    buttons: [{ label: 'Open exchange rates', nav: { view: 'masters', masterEntity: 'exchange-rates' } }],
+    refId,
+  });
 }

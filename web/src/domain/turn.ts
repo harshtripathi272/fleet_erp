@@ -337,7 +337,8 @@ function workedStep(data: AppData, trip: Trip): NextStep {
       since: s?.postedAt,
     };
   }
-  const shortage = consignments.find((c) => c.shortage?.status === "pending");
+  // Shortages on trips with several consignments too (#285).
+  const shortage = whereIs(data.shortages ?? data.consignments, "tripId", trip.id).find((c) => c.shortage?.status === "pending");
   if (shortage)
     return {
       actor: "finance",

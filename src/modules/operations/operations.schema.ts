@@ -260,9 +260,13 @@ export const settlementSchema = z.strictObject({
     amountMinor: z.number().int().positive('Enter the amount').max(1e13),
     toDriver: z.boolean(),
     reason: text(300).optional(),
+    /** What a line against the driver recovers; by default from its kind (a fine is a fine, a repayment a loan). */
+    recoveryKind: z.enum(['shortage', 'damage', 'loan', 'unreturned_advance', 'fine', 'other']).optional(),
   })).max(30).optional(),
   paidVia: z.strictObject({ paymentMethodId: objectId.optional(), reference: text(60).optional() }).optional(),
   note: text(500).optional(),
+  /** Settle before the company's settlement period is up (#297). */
+  early: z.boolean().optional(),
   custom,
 });
 export const reverseSettlementSchema = z.strictObject({ reason: text(300).refine((v) => v.trim().length > 0, 'Say why it is reversed') });
