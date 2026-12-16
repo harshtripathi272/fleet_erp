@@ -74,14 +74,21 @@ export interface Rate {
   via?: string;
   /** Which of the day's rates was used: mid, buying or selling (a rate without that figure gives its mid). */
   basis: MoneySettings['rateBasis'];
+  /** Whole days between the rate's date and the day converted (#244): 0 is that day's own rate. */
+  ageDays?: number;
 }
+
+const DAY_MS = 86_400_000;
 
 const figure = (r: RateRecord, basis: MoneySettings['rateBasis']) =>
   Number((basis === 'buying' ? r.buyingRate : basis === 'selling' ? r.sellingRate : undefined) ?? r.rate);
 
-/** The latest rate between two currencies on or before `date`, direct or inverse, or undefined. */
-async function pairRate(from: string, to: string, date: Date, basis: MoneySettings['rateBasis']) {
-  const latest = (base: string, quote: string) => ExchangeRate.findOne({ baseCurrencyId: base, quoteCurrencyId: quote, status: 'active', effectiveDate: { $lte: date } }).sort({ effectiveDate: -1 }).lean<RateRecord>();
+/**
+ * The latest rate between two currencies on or before `date`, direct or inverse, or undefined; with `since`, none
+ * dated before it (Money settings → oldest rate to use, #244).
+ */
+async function pairRate(from: string, to: string, date: Date, basis: MoneySettings['rateBasis'], since?: Date) {
+  const latest = (base: string, quote: string) => ExchangeRate.findOne({ baseCurrencyId: base, quoteCurrencyId: quote, status: 'active', effectiveDate: { $lte: date, ...(since ? { $gte: since } : {}) } }).sort({ effectiveDate: -1 }).lean<RateRecord>();
   const direct = await latest(from, to);
   if (direct) return { rate: figure(direct, basis), method: 'direct' as const, effectiveDate: direct.effectiveDate, rateId: String(direct._id) };
   const inverse = await latest(to, from);
@@ -97,21 +104,27 @@ async function pairRate(from: string, to: string, date: Date, basis: MoneySettin
 export async function rateBetween(fromCurrencyId: string, toCurrencyId: string, date: Date, codes?: { from: string; to: string }): Promise<Rate> {
   const settings = await moneySettings();
   const basis = settings.rateBasis;
-  if (fromCurrencyId === toCurrencyId) return { rate: 1, method: 'identity', effectiveDate: null, basis };
-  const found = await pairRate(fromCurrencyId, toCurrencyId, date, basis);
-  if (found) return { ...found, basis };
+  if (fromCurrencyId === toCurrencyId) return { rate: 1, method: 'identity', effectiveDate: null, basis, ageDays: 0 };
+  // A company that sets the oldest rate to use refuses an older one, so a feed that stopped weeks ago is noticed (#244).
+  const maxAge = settings.maxRateAgeDays > 0 ? settings.maxRateAgeDays : 0;
+  const since = maxAge ? new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) - maxAge * DAY_MS) : undefined;
+  const aged = (r: Omit<Rate, 'basis' | 'ageDays'>): Rate => ({ ...r, basis, ageDays: r.effectiveDate ? Math.max(0, Math.floor((date.getTime() - r.effectiveDate.getTime()) / DAY_MS)) : 0 });
+  const found = await pairRate(fromCurrencyId, toCurrencyId, date, basis, since);
+  if (found) return aged(found);
   const label = codes ?? await currencyCodes(fromCurrencyId, toCurrencyId);
   const day = date.toISOString().slice(0, 10);
-  const missing = `No ${label.from}→${label.to} rate on or before ${day}`;
+  const missing = since
+    ? `No ${label.from}→${label.to} rate from ${since.toISOString().slice(0, 10)} to ${day} (Money settings use rates at most ${maxAge} ${maxAge === 1 ? 'day' : 'days'} old)`
+    : `No ${label.from}→${label.to} rate on or before ${day}`;
   if (!settings.viaPivot) throw new NotFoundError(`${missing}, and converting through another currency is switched off (Money settings)`);
   const pivot = await pivotCurrency(settings);
   if (!pivot || pivot.id === fromCurrencyId || pivot.id === toCurrencyId) throw new NotFoundError(missing);
-  const [first, second] = await Promise.all([pairRate(fromCurrencyId, pivot.id, date, basis), pairRate(pivot.id, toCurrencyId, date, basis)]);
+  const [first, second] = await Promise.all([pairRate(fromCurrencyId, pivot.id, date, basis, since), pairRate(pivot.id, toCurrencyId, date, basis, since)]);
   if (!first || !second) throw new NotFoundError(`${missing}, directly or through ${pivot.code} (no ${first ? pivot.code : label.from}→${first ? label.to : pivot.code} rate)`);
-  return {
-    rate: first.rate * second.rate, method: 'pivot', via: pivot.code, basis,
+  return aged({
+    rate: first.rate * second.rate, method: 'pivot', via: pivot.code,
     effectiveDate: first.effectiveDate < second.effectiveDate ? first.effectiveDate : second.effectiveDate,
-  };
+  });
 }
 
 async function currencyCodes(fromId: string, toId: string) {
@@ -141,7 +154,7 @@ export async function convertMoney(query: S.ConvertMoneyQuery) {
   const resultMinor = applyRate(query.amountMinor, r.rate, Number(from.minorUnits ?? 2), Number(to.minorUnits ?? 2));
   return {
     amountMinor: query.amountMinor, resultMinor, rate: r.rate, method: r.method, basis: r.basis, ...(r.via ? { via: r.via } : {}),
-    effectiveDate: r.effectiveDate, ...(r.rateId ? { rateId: r.rateId } : {}), from: from.code, to: to.code,
+    effectiveDate: r.effectiveDate, ageDays: r.ageDays ?? 0, ...(r.rateId ? { rateId: r.rateId } : {}), from: from.code, to: to.code,
   };
 }
 

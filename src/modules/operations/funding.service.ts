@@ -3,12 +3,14 @@ import type { Plain } from '../../core/masters/types.js';
 import { PaymentMethod } from '../finance/models/paymentMethod.model.js';
 import { approveAs, highestEligible, notifyLevel, routeApproval, waitingOn, type Approval } from './approvals.js';
 import { FundRequest, OPEN_REQUEST } from './models/funding.model.js';
+import { AdvancePolicy } from '../trips/models/policies.model.js';
+import { carriedIn } from './ledger.js';
 import { customValues, stepCustom } from './placements.js';
 import { Trip } from './models/trip.model.js';
 import { announce, moneyValues } from './notices.js';
 import { assertStageAllows, fireEvent } from './stages.js';
 import {
-  activeRecord, baseCurrency, conflict, currencyInfo, driverThread, formatMoney, litres, loadOr404, log, need, nextNumber,
+  activeRecord, baseCurrency, conflict, convertTo, currencyInfo, driverThread, formatMoney, litres, loadOr404, log, need, nextNumber,
   post, present, queue, refuse, resolve, save, toBase, type MessageButton, type OpsContext, type Via,
 } from './support.js';
 import { activeTrip, driverName, fuelInTank, fundingFor, plateOf, routeLabel, setVehicleState, truckFacts } from './trips.service.js';
@@ -45,16 +47,39 @@ export function requestButtons(request: Plain): MessageButton[] {
 const FUEL_KINDS = ['fuel_card', 'fuel_voucher', 'own_depot'];
 const usableFor = (method: Plain, kind: 'fuel' | 'cash') => (kind === 'fuel' ? Boolean(method.forFuel) || FUEL_KINDS.includes(String(method.kind)) : method.forCash !== false && !FUEL_KINDS.includes(String(method.kind)));
 
-/** One button per payment method that suits the request, with a reference the payer can keep or change. */
+/**
+ * The company's advance policy for a cash advance in this currency (#257): the active one in that currency, else the
+ * first active one. None: advances follow the trip budget alone, as before.
+ */
+export async function advancePolicyFor(currencyId: unknown): Promise<Plain | null> {
+  const policies = await AdvancePolicy.find({ status: 'active' }).sort({ code: 1 }).lean() as Plain[];
+  return policies.find((p) => String((p.maxAmount as Plain | undefined)?.currencyId) === String(currencyId)) ?? policies[0] ?? null;
+}
+
+/** The payment methods a request may be paid with: those that suit it and, for an advance, those its advance policy allows. */
+async function methodsFor(request: Plain) {
+  const kind = request.kind as 'fuel' | 'cash';
+  const methods = (await PaymentMethod.find({ status: 'active' }).sort({ code: 1 }).lean() as Plain[]).filter((m) => usableFor(m, kind));
+  const allowed = kind === 'cash' ? ((await advancePolicyFor((request.amount as Plain | undefined)?.currencyId))?.paymentMethodIds as unknown[] | undefined)?.map(String) : undefined;
+  return allowed?.length ? methods.filter((m) => allowed.includes(String(m._id))) : methods;
+}
+
+/**
+ * One button per payment method that suits the request, with a reference the payer can keep or change. WhatsApp takes
+ * three buttons, so with more methods the last one opens the request in the app to choose any of them (#229).
+ */
 export async function issueButtons(request: Plain): Promise<MessageButton[]> {
   const kind = request.kind as 'fuel' | 'cash';
-  const methods = (await PaymentMethod.find({ status: 'active' }).sort({ code: 1 }).lean()).filter((m) => usableFor(m as Plain, kind)).slice(0, 3);
+  const all = await methodsFor(request);
+  const methods = all.length > 3 ? all.slice(0, 2) : all;
   const suffix = `${String(request.number).slice(-4)}${kind === 'fuel' ? 'F' : 'C'}`;
-  return methods.map((m, index) => ({
+  const buttons: MessageButton[] = methods.map((m, index) => ({
     label: String(m.name),
     tone: index === 0 ? 'primary' : undefined,
     action: { type: 'request.issue', id: String(request._id ?? request.id), paymentMethodId: String(m._id), reference: `${m.code}-${suffix}`, via: 'whatsapp' },
   }));
+  if (all.length > 3) buttons.push({ label: 'Another way', nav: { tripId: String(request.tripId), view: 'funding' } });
+  return buttons;
 }
 
 async function requestRows(trip: Plain, amount: string, extra: Array<[string, string]> = []): Promise<Array<[string, string]>> {
@@ -125,6 +150,7 @@ export async function createRequest(input: S.CreateRequestInput, ctx: OpsContext
   assertStageAllows(trip, 'funding_requested');
   const f = await fundingFor(trip);
   let suggested: number, over: boolean;
+  let policy: Plain | null = null;
   if (input.kind === 'fuel') {
     if (!input.litres) throw refuse('Enter the litres.');
     if (f.fuel.room !== null && input.litres > f.fuel.room) throw refuse(`${await plateOf(trip.vehicleId)} can take ${litres(f.fuel.room)} more.`);
@@ -135,9 +161,12 @@ export async function createRequest(input: S.CreateRequestInput, ctx: OpsContext
     if (!input.amount?.amountMinor) throw refuse('Enter an amount.');
     await currencyInfo(input.amount.currencyId);
     suggested = f.cash.suggestedMinor;
-    over = f.cash.budgetMinor > 0 && (await toBase(input.amount.amountMinor, input.amount.currencyId)).baseMinor > suggested * 1.001;
+    const baseMinor = (await toBase(input.amount.amountMinor, input.amount.currencyId)).baseMinor;
+    over = f.cash.budgetMinor > 0 && baseMinor > suggested * 1.001;
+    policy = await advancePolicyFor(input.amount.currencyId);
+    if (policy) await holdToPolicy(policy, input.amount, trip);
   }
-  const approval = await routeApproval(input.kind === 'fuel' ? 'fuel_request' : 'cash_advance', input.kind === 'fuel' ? { litres: input.litres! } : input.amount!, over);
+  const approval = await routeApproval(input.kind === 'fuel' ? 'fuel_request' : 'cash_advance', input.kind === 'fuel' ? { litres: input.litres! } : input.amount!, over, policy?.approvalPolicyId);
   if (over && approval.requireReasonAboveBudget && !input.reason) throw refuse("Say why it's above the budget.");
   const request = new FundRequest({
     number: await nextNumber('fund-requests', input.kind === 'fuel' ? 'FUEL' : 'ADV', at),
@@ -152,6 +181,30 @@ export async function createRequest(input: S.CreateRequestInput, ctx: OpsContext
   await log(ctx, at, `Requested ${await requestAmount(plain)} ${input.kind === 'fuel' ? 'fuel' : 'advance'} (${plain.number})`, { tripId: trip._id });
   await announce('fund_request.created', trip, ctx, requestNotice(plain, await requestValues(plain), { reason: input.reason }));
   return present(plain);
+}
+
+/**
+ * An advance within the company's advance policy (#257): no more than its ceiling, and none while the driver still
+ * holds more than its cap from earlier trips. Amounts in other currencies are compared at today's rate.
+ */
+async function holdToPolicy(policy: Plain, amount: { amountMinor: number; currencyId: string }, trip: Plain) {
+  const base = await baseCurrency();
+  const inPolicy = async (m: Plain) => (String(m.currencyId) === String(amount.currencyId) ? amount.amountMinor : await convertTo(amount.amountMinor, String(amount.currencyId), String(m.currencyId)));
+  const max = policy.maxAmount as Plain;
+  if (max?.amountMinor !== undefined && await inPolicy(max) > Number(max.amountMinor)) {
+    throw refuse(`An advance is at most ${formatMoney(Number(max.amountMinor), await currencyInfo(max.currencyId))} (${policy.name}).`);
+  }
+  // The cap is on cash already held (the master's words): what the driver carries from earlier trips and hasn't
+  // settled. This trip's own advances don't count, so a top-up on the road is judged by the ceiling and the approvers.
+  const cap = policy.capOnCashHeld as Plain | undefined;
+  if (cap?.amountMinor !== undefined && cap.amountMinor !== null && trip.driverId) {
+    const capBase = String(cap.currencyId) === base.id ? Number(cap.amountMinor) : await convertTo(Number(cap.amountMinor), String(cap.currencyId), base.id);
+    const held = await carriedIn(trip.driverId, trip._id);
+    if (held > capBase) {
+      const name = (await driverName(trip.driverId)) || 'The driver';
+      throw refuse(`${name} still holds ${formatMoney(held, base)} from earlier trips, more than the ${formatMoney(capBase, base)} a driver may hold before another advance (${policy.name}). Settle ${name} first.`);
+    }
+  }
 }
 
 /* ---------- Decide ---------- */
@@ -221,6 +274,7 @@ export async function issueRequest(id: string, input: S.IssueInput, ctx: OpsCont
   if (input.paymentMethodId) {
     const method = await activeRecord(PaymentMethod, input.paymentMethodId, 'payment method');
     if (!usableFor(method, kind)) throw refuse(`${method.name} is not used for ${kind === 'fuel' ? 'fuel' : 'cash'}.`);
+    if (!(await methodsFor(request.toObject() as Plain)).some((m) => String(m._id) === String(method._id))) throw refuse(`The advance policy doesn't pay advances by ${method.name}.`);
     if (kind === 'cash' && (method.currencyIds as unknown[] | undefined)?.length && !(method.currencyIds as unknown[]).map(String).includes(String(request.get('amount').currencyId))) {
       throw refuse(`${method.name} does not pay in this currency.`);
     }

@@ -13,11 +13,16 @@ import { companyLink } from '../../core/tenancy/settings.js';
  * each naming a role or a person. Without a policy for a subject, one approval by anyone holding the
  * area's approve permission is needed. Nothing about who approves is fixed in code.
  */
-export type Subject = 'fuel_request' | 'cash_advance' | 'expense' | 'shortage_waiver' | 'settlement';
+export type Subject = 'fuel_request' | 'cash_advance' | 'expense' | 'shortage_waiver' | 'settlement' | 'driver_recovery';
 
-/** The permission that approves a subject when the company has no policy for it. */
+/**
+ * The permission that approves a subject when the company has no policy for it. These are approval permissions:
+ * `create` on them is the approval itself ("do the thing", resources.ts), so a role that can only raise requests
+ * (fund-requests, expenses) does not hold them (#228). A recovery is approved by whoever posts settlements.
+ */
 const FALLBACK: Record<Subject, string> = {
   fuel_request: 'fund-approvals', cash_advance: 'fund-approvals', expense: 'expense-approvals', shortage_waiver: 'shortage-decisions', settlement: 'settlements',
+  driver_recovery: 'settlements',
 };
 
 export interface ApprovalLevel {
@@ -72,8 +77,10 @@ async function snapshot(levels: Plain[]): Promise<ApprovalLevel[]> {
 }
 
 /** The levels an item needs: those whose threshold it reaches, or all of them above budget when the policy says so. */
-export async function routeApproval(subject: Subject, value: Measure, aboveBudget = false): Promise<Approval> {
-  const policies = await ApprovalPolicy.find({ subject, status: 'active' }).lean();
+export async function routeApproval(subject: Subject, value: Measure, aboveBudget = false, policyId?: unknown): Promise<Approval> {
+  // A master can name its own policy (a driver recovery rule, #258); otherwise the subject's, in the amount's currency first.
+  const named = policyId ? await ApprovalPolicy.findOne({ _id: policyId, status: 'active' }).lean() : null;
+  const policies = named ? [named] : await ApprovalPolicy.find({ subject, status: 'active' }).lean();
   const money = 'amountMinor' in value ? value : undefined;
   const policy = (money && policies.find((p) => String(p.currencyId) === money.currencyId)) ?? policies[0];
   if (!policy) {
@@ -98,6 +105,9 @@ export async function routeApproval(subject: Subject, value: Measure, aboveBudge
 function eligible(ctx: OpsContext, level: ApprovalLevel) {
   // The Owner can always decide: in a small company they're the Finance desk too, and an approver who has left holds nothing up.
   if (ctx.roles.includes('owner')) return true;
+  // So can a role with every permission (Administrator, #197), so a trip never says "Finance's turn" to someone who holds
+  // every permission and finds nothing to act on. Not for what the company keeps for the Owner or a named person.
+  if (ctx.can('*', 'create') && !level.approverUserId && level.approverRoleKey !== 'owner') return true;
   if (level.fallbackResource) return ctx.can(level.fallbackResource, 'create');
   if (level.approverUserId) return ctx.actorId === level.approverUserId;
   return Boolean(level.approverRoleKey && ctx.roles.includes(level.approverRoleKey));

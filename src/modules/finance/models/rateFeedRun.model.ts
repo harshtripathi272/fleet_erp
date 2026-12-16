@@ -12,6 +12,8 @@ const rateFeedRunSchema = new Schema({
   /** Pairs left alone because someone entered that day's rate by hand or from the bank. */
   keptManual: { type: Number, default: 0 },
   missing: { type: [String], default: [] },
+  /** Fed rates not stored because they moved further from the pair's last rate than Money settings allow (#247). */
+  held: { type: [{ code: String, rate: Number, last: Number, lastDate: Date, _id: false }], default: undefined },
   error: String,
   trigger: { type: String, enum: ['schedule', 'manual'], default: 'schedule' },
 }, { versionKey: false, strict: 'throw' });

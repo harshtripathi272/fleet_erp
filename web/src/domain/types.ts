@@ -147,6 +147,8 @@ export interface Settings {
   whatsappLive: boolean;
   /** Company trip settings: a trip that left but never loaded may be stopped. */
   stopBeforeLoading: boolean;
+  /** Company trip settings: how often drivers are settled (#297): any, weekly, fortnightly or monthly. */
+  settlementPeriod?: string;
   /** Company trip settings: the kinds of cargo it carries. */
   cargoKinds: string[];
   /** Company trip settings: a loaded trip that can't deliver (#64). */
@@ -404,9 +406,11 @@ export interface Settlement {
   paidVia?: { paymentMethodId?: string; reference?: string };
   reversedAt?: string;
   reverseReason?: string;
+  /** Posted before the company's settlement period was up, on purpose (#297). */
+  early?: boolean;
 }
 export type SettlementLineKind = "allowance" | "bonus" | "fine" | "loan" | "repayment" | "correction" | "other";
-export interface SettlementLine { id?: string; kind: SettlementLineKind; label: string; amountBase: number; toDriver: boolean; reason?: string }
+export interface SettlementLine { id?: string; kind: SettlementLineKind; label: string; amountBase: number; toDriver: boolean; reason?: string; recoveryKind?: string }
 
 export interface Nomination {
   custom?: Record<string, unknown>;
@@ -485,6 +489,8 @@ export interface AppData {
   consignments: Consignment[];
   /** Every consignment in the shape of #135, for the consignment screens. */
   cns: Cn[];
+  /** Every consignment with a shortage, in the one-load shape, whatever the trip's consignments look like (#285). */
+  shortages: Consignment[];
   expenses: Expense[];
   settlements: Settlement[];
   messages: Message[];
@@ -567,7 +573,7 @@ export type Action =
   | { type: "writeoff.decide"; consignmentId: string; approve: boolean; note?: string; via?: "app" | "WhatsApp" }
   | { type: "request.create"; custom?: Record<string, unknown>; tripId: string; kind: "fuel" | "cash"; amount: number; currency: Currency; reason?: string }
   | { type: "request.decide"; custom?: Record<string, unknown>; id: string; approve: boolean; note?: string; via?: "app" | "WhatsApp" }
-  | { type: "request.issue"; custom?: Record<string, unknown>; id: string; medium: string; reference: string; station?: string; via?: "app" | "WhatsApp" }
+  | { type: "request.issue"; custom?: Record<string, unknown>; id: string; medium: string; paymentMethodId?: string; reference?: string; station?: string; via?: "app" | "WhatsApp" }
   | { type: "request.cancel"; id: string }
   | { type: "trip.dispatch"; custom?: Record<string, unknown>; tripId: string }
   | { type: "trip.ping"; tripId: string; km: number; speed: number; advanceMs?: number }
@@ -635,7 +641,7 @@ export type Action =
   | { type: "expense.decide"; custom?: Record<string, unknown>; id: string; approve: boolean; reason?: string; via?: "app" | "WhatsApp" }
   | { type: "trip.end"; custom?: Record<string, unknown>; tripId: string; closingFuelL: number }
   | { type: "settlement.request"; driverId: string }
-  | { type: "settlement.post"; custom?: Record<string, unknown>; driverId: string; tripIds: string[]; cashBase: number; note?: string; lines?: SettlementLine[]; paidVia?: { paymentMethodId?: string; reference?: string } }
+  | { type: "settlement.post"; custom?: Record<string, unknown>; driverId: string; tripIds: string[]; cashBase: number; note?: string; lines?: SettlementLine[]; paidVia?: { paymentMethodId?: string; reference?: string }; early?: boolean }
   | { type: "settlement.reverse"; id: string; reason: string }
   | { type: "trip.driver"; tripId: string; driverId: string; reason: string }
   | { type: "thread.read"; thread: string }

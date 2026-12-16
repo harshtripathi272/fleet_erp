@@ -359,7 +359,7 @@ describe('tariff matching', () => {
     const c0 = ok<Consignment>(await as(ops).post('/consignments', { tripId: t.id, lines: [{ productId: ids.diesel, plannedQty: 38000 }] }), 201);
     const unpriced = ok(await as(fin).get(`/consignments/${c0.id}/revenue`));
     assert.equal(unpriced.status, 'unpriced');
-    assert.match(unpriced.problem, /No tariff covers this consignment/);
+    assert.match(unpriced.problem, /No rate covers this consignment/);
     ok(await as(fin).post('/tariffs', { code: 'ZE-ALL', name: 'Zambezi', customerId: ids.zambezi, currencyId: ids.usd, lines: [line(8)] }), 201);
     ok(await as(fin).post('/tariffs', { code: 'ZE-DAR', name: 'Zambezi Dar run', customerId: ids.zambezi, routeId: ids.routeDar, currencyId: ids.usd, lines: [line(9)] }), 201);
     const priced = ok(await as(fin).post(`/consignments/${c0.id}/reprice`));

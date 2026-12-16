@@ -6,7 +6,7 @@ import { can } from "../api/session";
 import { useApp } from "../store";
 import { SaveBar, Segmented, SettingRow, SettingsSection, Switch, UnitInput } from "../ui/kit";
 
-interface Money { rateBasis: "mid" | "buying" | "selling"; viaPivot: boolean; pivotCurrencyId?: string; pivotCurrencyCode: string | null }
+interface Money { rateBasis: "mid" | "buying" | "selling"; viaPivot: boolean; pivotCurrencyId?: string; pivotCurrencyCode: string | null; maxRateAgeDays: number; feedHoldPercent: number }
 interface Billing {
   taxMode: "none" | "single" | "per_customer_product"; taxRatePercent: number; taxLabel: string; pricesIncludeTax: boolean;
   invoiceFrom: "trip" | "nomination" | "on_demand"; paymentTermsDays: number; billOn: "delivered" | "loaded"; shortageOnInvoice: "deduct" | "none";
@@ -64,11 +64,17 @@ export function MoneySettings({ billing }: { billing: boolean }) {
           </SettingRow>
           <SettingRow title="Convert through another currency" description="With no rate between two currencies, go through this one: TZS to KES as TZS to USD to KES. Off: such a conversion is refused until the rate is added." htmlFor="money-pivot">
             <span className="range-inputs">
-              <Switch label="Convert through another currency" checked={form.money.viaPivot} onChange={(on) => setMoney({ viaPivot: on })} />
+              <Switch label="Convert through another currency" checked={form.money.viaPivot} onChange={(on) => setMoney({ viaPivot: on })} disabled={!writable} />
               <select id="money-pivot" className="input" aria-label="Through" value={pivotId} disabled={!form.money.viaPivot} onChange={(e) => setMoney({ pivotCurrencyId: e.target.value || undefined })}>
                 {list.map((c) => <option key={String(c.id)} value={String(c.id)}>{String(c.code)}</option>)}
               </select>
             </span>
+          </SettingRow>
+          <SettingRow title="Oldest rate to use" description={form.money.maxRateAgeDays > 0 ? `A conversion uses a rate at most ${form.money.maxRateAgeDays} ${form.money.maxRateAgeDays === 1 ? "day" : "days"} old; with none that recent it is refused until a rate is added, so a stopped feed is noticed.` : "Any age: a conversion uses the latest rate on or before its day, however old. Set a number of days to refuse older rates."}>
+            <UnitInput label="Oldest rate to use" unit="days" step={1} value={String(form.money.maxRateAgeDays || "")} onChange={(v) => setMoney({ maxRateAgeDays: Math.max(0, Math.round(Number(v) || 0)) })} />
+          </SettingRow>
+          <SettingRow title="Hold a fed rate that moves more than" description={form.money.feedHoldPercent > 0 ? `A rate from the feed more than ${form.money.feedHoldPercent}% away from the last rate is not stored; the last rate stays in use and Finance is asked to check it.` : "Every rate from the feed is stored, however far it moved. Set a percentage to hold sudden jumps for checking."}>
+            <UnitInput label="Hold a fed rate that moves more than" unit="%" step={1} value={String(form.money.feedHoldPercent || "")} onChange={(v) => setMoney({ feedHoldPercent: Math.max(0, Number(v) || 0) })} />
           </SettingRow>
         </SettingsSection>
         {billing && (
@@ -79,8 +85,8 @@ export function MoneySettings({ billing }: { billing: boolean }) {
             <SettingRow title="Charge on" description="The quantity a per-tonne or per-litre rate is charged on.">
               <Segmented choice label="Charge on" value={form.billing.billOn} options={[...BILL_ON]} onChange={(v) => setBilling({ billOn: v })} disabled={!writable} />
             </SettingRow>
-            <SettingRow title="Take shortages off the invoice" description="A shortage beyond the allowance is deducted from the customer's invoice at the shortage policy's price.">
-              <Switch label="Take shortages off the invoice" checked={form.billing.shortageOnInvoice === "deduct"} onChange={(on) => setBilling({ shortageOnInvoice: on ? "deduct" : "none" })} />
+            <SettingRow title="Take shortages off the invoice" description={<>A shortage beyond the allowance is deducted from the customer's invoice at the shortage policy's price.{form.billing.shortageOnInvoice === "deduct" && form.billing.billOn === "delivered" && <> With charging on delivered, the missing quantity is also left out of the freight: the customer pays no freight on it and is credited the goods' value. Charge on loaded to deduct only the goods' value.</>}</>}>
+              <Switch label="Take shortages off the invoice" checked={form.billing.shortageOnInvoice === "deduct"} onChange={(on) => setBilling({ shortageOnInvoice: on ? "deduct" : "none" })} disabled={!writable} />
             </SettingRow>
             <SettingRow title="Payment terms" description="Days from the invoice date to its due date, for a customer whose record doesn't set its own.">
               <UnitInput label="Payment terms" unit="days" step={1} value={String(form.billing.paymentTermsDays)} onChange={(v) => setBilling({ paymentTermsDays: Number(v) })} />
@@ -94,7 +100,7 @@ export function MoneySettings({ billing }: { billing: boolean }) {
                   <UnitInput label="VAT rate" unit="%" step={0.5} value={String(form.billing.taxRatePercent)} onChange={(v) => setBilling({ taxRatePercent: Number(v) })} />
                 </SettingRow>
                 <SettingRow title="Prices include tax" description="On: a customer rate is the price with tax, and the invoice shows the tax inside it. Off: tax is added on top.">
-                  <Switch label="Prices include tax" checked={form.billing.pricesIncludeTax} onChange={(on) => setBilling({ pricesIncludeTax: on })} />
+                  <Switch label="Prices include tax" checked={form.billing.pricesIncludeTax} onChange={(on) => setBilling({ pricesIncludeTax: on })} disabled={!writable} />
                 </SettingRow>
               </>
             )}

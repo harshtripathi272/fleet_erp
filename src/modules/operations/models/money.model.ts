@@ -69,6 +69,8 @@ const settlementSchema = new Schema<any>({
       amountMinor: { type: Number, required: true, min: 0 },
       toDriver: { type: Boolean, required: true },
       reason: String,
+      /** What a line against the driver recovers, for the company's driver recovery rules (#258). */
+      recoveryKind: { type: String, enum: ['shortage', 'damage', 'loan', 'unreturned_advance', 'fine', 'other'] },
     })],
     default: [],
   },
@@ -76,6 +78,8 @@ const settlementSchema = new Schema<any>({
   paidVia: { type: new Schema({ paymentMethodId: { type: ObjectId, ref: 'PaymentMethod' }, reference: String }, { _id: false }), default: undefined },
   closingMinor: { type: Number, required: true },
   note: String,
+  /** Posted before the company's settlement period was up, on purpose (#297). */
+  early: Boolean,
   postedAt: { type: Date, required: true },
   /** Reversed by Finance with a reason: its money no longer counts and its trips are open to settle again. */
   reversedAt: Date,
@@ -96,6 +100,8 @@ const driverAccountSchema = new Schema<any>({
   settleRequestedAt: Date,
   settleRequestedByDesk: { type: String, enum: DESKS },
   settleRequestedBy: { type: ObjectId, ref: 'User' },
+  /** Set while a settlement for the driver is being posted (#231), so two can't be posted at once. */
+  postingAt: Date,
 }, schemaOptions);
 driverAccountSchema.index({ driverId: 1 }, { unique: true });
 driverAccountSchema.index({ updatedAt: 1 });
