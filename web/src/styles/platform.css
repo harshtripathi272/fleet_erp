@@ -510,10 +510,23 @@
   overflow-wrap: anywhere;
 }
 @media (max-width: 900px) {
+  .platform-stack .table tr.is-picked {
+    background: var(--pine-50);
+  }
+  .platform-stack .table tr.is-picked td {
+    background: none;
+  }
   .platform-stack .table td.platform-pick {
     justify-content: flex-start;
   }
   .platform-table .table td.platform-changes {
     max-width: none;
+  }
+}
+/* On a phone the search box has a line of its own, so what was typed can be read. */
+@media (max-width: 560px) {
+  .platform-filters .platform-search {
+    flex: 1 1 100%;
+    grid-column: 1 / -1;
   }
 }
