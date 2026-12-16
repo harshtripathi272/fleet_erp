@@ -21,8 +21,8 @@ export interface Viewer { userId: string; roles: string[]; can: (resource: strin
 export function threadFilter(viewer: Viewer): Plain {
   if (viewer.can('*', 'create')) return {};
   const threads = [
-    // Work orders are a master, not one of the trip side's resources, but they have a queue too (#63).
-    ...[...OPERATIONS_RESOURCES, 'work-orders'].filter((r) => viewer.can(r, 'create')).map((r) => `queue:${r}`),
+    // Work orders are a master, not one of the trip side's resources, but they have a queue too (#63); so do invoices (#350) and exchange rates (#247).
+    ...[...OPERATIONS_RESOURCES, 'work-orders', 'invoices', 'exchange-rates'].filter((r) => viewer.can(r, 'create')).map((r) => `queue:${r}`),
     ...viewer.roles.map((key) => `role:${key}`),
     `user:${viewer.userId}`,
   ];

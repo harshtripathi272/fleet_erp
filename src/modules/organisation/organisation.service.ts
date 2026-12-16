@@ -183,7 +183,10 @@ export const approvalPolicyDefinition = defineMaster({
   model: ApprovalPolicy, createSchema: S.createApprovalPolicySchema, updateSchema: S.updateApprovalPolicySchema,
   searchFields: ['code', 'name', 'subject'],
   refs: [{ path: 'currencyId', target: 'currencies' }, { path: 'levels.approverRoleId', target: 'roles' }, { path: 'levels.approverUserId', target: 'users' }],
-  choiceLabels: { 'levels.channels': { app: 'In the app', whatsapp: 'WhatsApp', sms: 'SMS', email: 'E-mail' } },
+  choiceLabels: {
+    'levels.channels': { app: 'In the app', whatsapp: 'WhatsApp', sms: 'SMS', email: 'E-mail' },
+    subject: { fuel_request: 'Fuel request', cash_advance: 'Cash advance', expense: 'Expense', trip_budget: 'Trip budget (not in use)', shortage_waiver: 'Shortage waiver', settlement: 'Settlement', driver_recovery: 'Driver recovery (lines against the driver on a settlement)' },
+  },
   hints: {
     'levels.minAmountMinor': 'The level applies to requests from this amount (or these litres) up. Level 1 usually starts at 0.',
     'levels.escalateAfterHours': 'If nobody at this level decides a fuel request, advance or expense within these hours, it moves to the next level up, and that level is told. Nights and weekends count. Empty: it waits here until someone decides.',
@@ -192,6 +195,9 @@ export const approvalPolicyDefinition = defineMaster({
   labels: { 'levels.minAmountMinor': 'Applies from', 'levels.measure': 'Measured in', 'levels.escalateAfterHours': 'Escalate after (hours)', 'levels.approverUserId': 'Approver (a person instead of a role)' },
   filters: { subject: { schema: z.enum(APPROVAL_SUBJECTS), apply: (v: string) => ({ subject: v }), description: 'What is being approved' } },
   async prepare(data: Plain) {
+    // Nothing asks for a trip budget's approval yet (#255): a trip's budget comes from Trip budgets, and a request above
+    // it follows the fuel request or cash advance policy ("every level above budget"). A policy that would do nothing is refused.
+    if (data.subject === 'trip_budget' && (data.status ?? 'active') === 'active') throw new ValidationError('Trip budgets are not approved on their own yet. A fuel request or cash advance above the trip budget follows the Fuel request or Cash advance policy, which can make every level approve above budget.', { subject: ['Choose another subject'] });
     const levels = data.levels as Array<{ level: number; minAmountMinor: number; approverRoleId?: unknown; approverUserId?: unknown }>;
     const errors: string[] = [];
     levels.forEach((l, i) => {

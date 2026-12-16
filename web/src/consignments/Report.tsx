@@ -7,6 +7,7 @@ import { useApp } from "../store";
 import { w, wl } from "../domain/words";
 import { Button, Empty, Modal, Segmented, Switch } from "../ui/kit";
 import { calendarDate, num } from "../ui/format";
+import { DateInput } from "../ui/DateInput";
 
 /**
  * The consignment report (#135, design 3.11.6): the statement a transporter sends a customer, as a real table. Its
@@ -18,7 +19,7 @@ interface Column { key: string; label: string; money?: boolean; unit?: string }
 interface ReportData {
   columns: Column[];
   rows: Record<string, unknown>[];
-  totals: { count: number; quantities?: { unit: string; qty: number }[]; km?: number; money?: { currency: string; amountMinor: number; minorUnits?: number }[] };
+  totals: { count: number; quantities?: { unit: string; qty: number; loaded?: number; delivered?: number }[]; km?: number; money?: { currency: string; amountMinor: number; minorUnits?: number }[] };
   available: Column[];
 }
 
@@ -57,13 +58,17 @@ export function Report() {
     return String(v);
   };
   const r = report.data;
+  // Figures line up on the right, whatever the column: the server says which are money, the values say the rest.
+  const figures = new Set((r?.columns ?? []).filter((c) => c.money || r!.rows.some((row) => typeof row[c.key] === "number")).map((c) => c.key));
   return (
     <div className="cn-report">
       <div className="desk-tools">
         <Segmented choice label="Dates by" value={dateField} onChange={setDateField}
           options={[{ value: "booked", label: "Booked" }, { value: "loaded", label: "Loaded" }, { value: "delivered", label: "Delivered" }]} />
-        <input className="input" type="date" aria-label="From" value={from} onChange={(e) => setFrom(e.target.value)} />
-        <input className="input" type="date" aria-label="Until" value={to} onChange={(e) => setTo(e.target.value)} />
+        <div className="date-range">
+          <DateInput label="From" value={from} onChange={setFrom} />
+          <DateInput label="until" value={to} onChange={setTo} />
+        </div>
         <select className="input" aria-label={w(data, "customer")} value={customerId} onChange={(e) => setCustomerId(e.target.value)}>
           <option value="">Every {wl(data, "customer")}</option>
           {data.customers.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
@@ -78,19 +83,20 @@ export function Report() {
         <Button onClick={() => download("xlsx")} disabled={!r}><Download size={15} /> Download XLSX</Button>
         <Button onClick={() => download("csv")} disabled={!r}><Download size={15} /> Download CSV</Button>
       </div>
+      {r && r.totals.count > r.rows.length && <p className="framed-line">Showing the latest {num(r.rows.length)} of {num(r.totals.count)}. The totals and the downloads cover all of them.</p>}
       {report.error ? <Empty title="The report couldn't be made">{(report.error as Error).message}</Empty> : !r ? <p className="muted">Making the report…</p> : (
         <div className="table-frame">
           <table className="table cn-table">
-            <thead><tr>{r.columns.map((c) => <th key={c.key} className={c.money || c.unit ? "num" : ""}>{c.label}</th>)}</tr></thead>
+            <thead><tr>{r.columns.map((c) => <th key={c.key} className={figures.has(c.key) ? "num" : ""}>{c.label}</th>)}</tr></thead>
             <tbody>
-              {r.rows.map((row, i) => <tr key={i}>{r.columns.map((c) => <td key={c.key} className={c.money || c.unit ? "num" : ""}>{cell(c, row[c.key])}</td>)}</tr>)}
+              {r.rows.map((row, i) => <tr key={i}>{r.columns.map((c) => <td key={c.key} className={figures.has(c.key) ? "num" : ""}>{cell(c, row[c.key])}</td>)}</tr>)}
               {!r.rows.length && <tr><td colSpan={r.columns.length} className="muted">Nothing in this period.</td></tr>}
             </tbody>
             <tfoot>
               <tr>
                 <td colSpan={r.columns.length}>
                   <b>{num(r.totals.count)} {wl(data, "consignment", r.totals.count !== 1)}</b>
-                  {r.totals.quantities?.map((q) => <span key={q.unit}> · {num(q.qty, 0, 3)}&nbsp;{q.unit}</span>)}
+                  {r.totals.quantities?.map((q) => <span key={q.unit}> · {num(q.loaded ?? q.qty, 0, 3)}&nbsp;{q.unit} loaded, {num(q.delivered ?? 0, 0, 3)}&nbsp;{q.unit} delivered</span>)}
                   {r.totals.km ? <span> · {num(r.totals.km)}&nbsp;km</span> : null}
                   {r.totals.money?.map((m) => <span key={m.currency}> · {num(m.amountMinor / 10 ** (m.minorUnits ?? 2), 2, 2)}&nbsp;{m.currency}</span>)}
                 </td>

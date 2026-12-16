@@ -1,5 +1,5 @@
 import { usePlacement } from "./usePlacement";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Check, FileText, Search } from "lucide-react";
 import { useApp } from "../store";
 import { useMay } from "../api/session";
@@ -24,6 +24,10 @@ export function Accounts({ driverId, onDriver }: { driverId?: string; onDriver: 
     }))
     .filter((r) => r.driver.name.toLowerCase().includes(query.toLowerCase()))
     .sort((a, b) => b.open - a.open || Math.abs(b.balance) - Math.abs(a.balance));
+  // The order is kept while the screen is open (#215): posting a statement doesn't make the driver jump down the list.
+  const order = useRef(new Map<string, number>());
+  for (const r of rows) if (!order.current.has(r.driver.id)) order.current.set(r.driver.id, order.current.size);
+  rows.sort((a, b) => order.current.get(a.driver.id)! - order.current.get(b.driver.id)!);
   const selected = byId(data.drivers, driverId);
   useEffect(() => {
     if (!selected && rows[0] && window.innerWidth >= 1280) onDriver(rows[0].driver.id);
@@ -135,14 +139,21 @@ function StatementBuilder({ driver }: { driver: Driver }) {
         const out: string[] = [];
         if (data.expenses.some((e) => e.tripId === id && e.status === "pending")) out.push(`${t.no}: expense to decide`);
         if (data.docs.some((d) => d.tripId === id && d.status === "new" && (d.kind === "expense" || d.kind === "fuel"))) out.push(`${t.no}: receipt to check`);
-        if (data.consignments.some((c) => c.tripId === id && c.shortage?.status === "pending")) out.push(`${t.no}: fuel shortage to decide`);
+        const short = (data.shortages ?? data.consignments).find((c) => c.tripId === id && c.shortage?.status === "pending");
+        if (short) out.push(`${t.no}: ${short.shortage!.unit === "L" ? "fuel shortage" : "shortage"} to decide`);
         return out;
       }),
     [data, picked],
   );
   const finance = may("settlement.post");
   const company = usePlacement("settlements", "post");
-  const last = data.settlements.filter((x) => x.driverId === driver.id).at(-1);
+  // The latest statement that still stands (#328): a reversed one neither opens as the last nor hides the one before it.
+  const last = data.settlements.filter((x) => x.driverId === driver.id && !x.reversedAt).at(-1);
+  // Company → How often drivers are settled (#297): before the period is up, Finance settles early on purpose.
+  const period = data.settings.settlementPeriod ?? "any";
+  const nextDue = last && period !== "any" ? dueAfter(last.postedAt, period) : undefined;
+  const early = Boolean(nextDue && nextDue.getTime() > Date.now() + data.settings.clockOffsetMs);
+  const [settleEarly, setSettleEarly] = useState(false);
   const [reversing, setReversing] = useState(false);
   const [reverseReason, setReverseReason] = useState("");
   // After posting, open the new statement once it arrives from the API.
@@ -158,13 +169,26 @@ function StatementBuilder({ driver }: { driver: Driver }) {
   const post = async () => {
     const before = data.settlements.filter((s) => s.driverId === driver.id).length;
     const typed = extra.filter((l) => l.label.trim() && l.amountBase > 0).map(({ key: _key, ...l }) => l);
-    if (await run({ type: "settlement.post", custom: company.custom, driverId: driver.id, tripIds: picked, cashBase: cashValue, lines: typed, paidVia }, "Statement posted. The driver has it on WhatsApp.")) {
+    if (await run({ type: "settlement.post", custom: company.custom, driverId: driver.id, tripIds: picked, cashBase: cashValue, lines: typed, paidVia, early: early && settleEarly }, "Statement posted. The driver is told.")) {
       setAwaiting(before);
       setExtra([]);
+      setCashText("");
+      setSettleEarly(false);
       setPaidVia({ paymentMethodId: "", reference: "" });
     }
   };
-  const incomplete = extra.some((l) => !l.label.trim() || !(l.amountBase > 0));
+  // Why the statement can't be posted yet, in words, beside the button (#254, #212).
+  const lineProblems = extra.flatMap((l, i) => {
+    const which = extra.length > 1 ? `Line ${i + 1}: ` : "";
+    if (!(l.amountBase > 0)) return [`${which}enter an amount above 0. "Which way" says whether it is for or against the driver.`];
+    if (!l.label.trim()) return [`${which}say what the line is.`];
+    return [];
+  });
+  const cashProblem = cashText === "" ? undefined
+    : due >= 0 && cashValue > due + 0.005 ? `${driver.name.split(" ")[0]} holds ${inBase(Math.max(0, due))}. No more can be returned.`
+      : due < 0 && -cashValue > -due + 0.005 ? `The company owes ${inBase(-due)}. Don't pay more.`
+        : undefined;
+  const incomplete = lineProblems.length > 0 || Boolean(cashProblem);
   // A driver with money on the account and no ended trip can still be settled by Finance (#102).
   if (!closed.length && !(finance && (Math.abs(balance) > 0.005 || extra.length)))
     return (
@@ -264,6 +288,13 @@ function StatementBuilder({ driver }: { driver: Driver }) {
                       <option value="from">Against the driver (the driver owes more)</option>
                     </select>
                   </Field>
+                  {!l.toDriver && l.kind !== "loan" && (
+                    <Field label="What it recovers">
+                      <select value={l.recoveryKind ?? DEFAULT_RECOVERY[l.kind] ?? "other"} onChange={(e) => set1({ recoveryKind: e.target.value })}>
+                        {RECOVERY_KINDS.map((k) => <option key={k.value} value={k.value}>{k.label}</option>)}
+                      </select>
+                    </Field>
+                  )}
                   <Field label="Reason"><input value={l.reason ?? ""} onChange={(e) => set1({ reason: e.target.value })} /></Field>
                   <Button size="sm" tone="quiet" onClick={() => setExtra((all) => all.filter((x) => x.key !== l.key))}>Remove</Button>
                 </div>
@@ -278,8 +309,10 @@ function StatementBuilder({ driver }: { driver: Driver }) {
               <span className="suffix">
                 <input
                   type="number"
+                  min={0}
+                  aria-invalid={Boolean(cashProblem)}
                   value={cashText === "" ? String(Math.abs(due)) : String(Math.abs(Number(cashText)))}
-                  onChange={(e) => setCashText(String((due >= 0 ? 1 : -1) * Number(e.target.value)))}
+                  onChange={(e) => setCashText(String((due >= 0 ? 1 : -1) * Math.abs(Number(e.target.value))))}
                 />
                 <span>{baseLabel()}</span>
               </span>
@@ -297,7 +330,7 @@ function StatementBuilder({ driver }: { driver: Driver }) {
             )}
             <div className="carry">
               <span>Carries forward</span>
-              <strong className="num">{closing ? `${inBase(Math.abs(closing))}${closing < 0 ? " owed to driver" : ""}` : "Nothing"}</strong>
+              <strong className="num">{cashProblem ? "—" : closing ? `${inBase(Math.abs(closing))}${closing < 0 ? " owed to driver" : ""}` : "Nothing"}</strong>
             </div>
           </div>
         ) : (
@@ -306,25 +339,33 @@ function StatementBuilder({ driver }: { driver: Driver }) {
             <strong>{driver.settleRequestedAt ? `Asked ${ago(data, driver.settleRequestedAt)} ago` : ""}</strong>
           </div>
         )}
-        {blockers.length > 0 && (
-          <ul className="blockers">
-            {blockers.map((b) => (
+        {finance && early && (
+          <label className="check-line">
+            <input type="checkbox" checked={settleEarly} onChange={(e) => setSettleEarly(e.target.checked)} />
+            <span>
+              Settle early. {driver.name.split(" ")[0]} was last settled on {dayYear(last!.postedAt)}; drivers are settled {PERIOD_WORD[period]}, so the next is due on {dayYear(nextDue!.toISOString())}.
+            </span>
+          </label>
+        )}
+        {(blockers.length > 0 || (finance && (lineProblems.length > 0 || cashProblem))) && (
+          <ul className="blockers" role="status">
+            {[...blockers, ...(finance ? [...lineProblems, ...(cashProblem ? [cashProblem] : [])] : [])].map((b) => (
               <li key={b}>{b}</li>
             ))}
           </ul>
         )}
         <footer>
           {finance ? (
-            <Button tone="primary" size="lg" disabled={(!picked.length && !extra.length && !(Math.abs(balance) > 0.005)) || incomplete || blockers.length > 0 || !company.ready} onClick={post}>
+            <Button tone="primary" size="lg" disabled={(!picked.length && !extra.length && !(Math.abs(balance) > 0.005)) || incomplete || blockers.length > 0 || (early && !settleEarly) || !company.ready} onClick={post}>
               <Check /> Post statement
             </Button>
           ) : may("settlement.request") ? (
-            <Button disabled={Boolean(driver.settleRequestedAt)} onClick={() => run({ type: "settlement.request", driverId: driver.id }, "Finance asked on WhatsApp.")}>
+            <Button disabled={Boolean(driver.settleRequestedAt)} onClick={() => run({ type: "settlement.request", driverId: driver.id }, "Finance is asked.")}>
               {driver.settleRequestedAt ? "Finance has been asked" : "Ask Finance to settle"}
             </Button>
           ) : null}
-          {data.settlements.some((s) => s.driverId === driver.id) && (
-            <Button tone="quiet" onClick={() => setOverlay({ document: { kind: "statement", id: data.settlements.filter((s) => s.driverId === driver.id).at(-1)!.id } })}>
+          {last && (
+            <Button tone="quiet" onClick={() => setOverlay({ document: { kind: "statement", id: last.id } })}>
               <FileText /> Last statement
             </Button>
           )}
@@ -340,6 +381,23 @@ function StatementBuilder({ driver }: { driver: Driver }) {
       )}
     </div>
   );
+}
+
+/** What a line against the driver recovers, for the company's driver recovery rules (#258). */
+const RECOVERY_KINDS = [
+  { value: "fine", label: "A fine" }, { value: "damage", label: "Damage" }, { value: "shortage", label: "A shortage" },
+  { value: "loan", label: "A loan" }, { value: "unreturned_advance", label: "An advance not returned" }, { value: "other", label: "Something else" },
+];
+const DEFAULT_RECOVERY: Record<string, string> = { fine: "fine", repayment: "loan" };
+const PERIOD_WORD: Record<string, string> = { weekly: "each week", fortnightly: "each fortnight", monthly: "each month" };
+
+/** When a driver is next due to be settled after `last`, by the company's settlement period (as the server works it out). */
+function dueAfter(last: string, period: string): Date | undefined {
+  const d = new Date(last);
+  if (period === "weekly") return new Date(d.getTime() + 7 * 86_400_000);
+  if (period === "fortnightly") return new Date(d.getTime() + 14 * 86_400_000);
+  if (period === "monthly") return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate(), d.getUTCHours(), d.getUTCMinutes()));
+  return undefined;
 }
 
 /** The lines Finance can type on a statement, and which way each usually goes. */
@@ -414,7 +472,11 @@ function History({ driver }: { driver: Driver }) {
                 {s.tripIds.length} trip{s.tripIds.length === 1 ? "" : "s"} · posted {dayYear(s.postedAt)}
               </span>
             </span>
-            <Status tone={s.closingBase ? "info" : "ok"}>{s.closingBase ? `${inBase(Math.abs(s.closingBase))} carried` : "Cleared"}</Status>
+            {s.reversedAt ? (
+              <Status tone="bad">Reversed{s.reverseReason ? `: ${s.reverseReason}` : ""}</Status>
+            ) : (
+              <Status tone={s.closingBase ? "info" : "ok"}>{s.closingBase ? `${inBase(Math.abs(s.closingBase))} carried` : "Cleared"}</Status>
+            )}
           </button>
         ))}
       </div>

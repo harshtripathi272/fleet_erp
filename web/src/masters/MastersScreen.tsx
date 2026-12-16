@@ -20,6 +20,7 @@ import { PermissionMatrix } from "./PermissionMatrix";
 import { RateFeed } from "./RateFeed";
 import { MoneySettings } from "../billing/MoneySettings";
 import { ImportDialog } from "./ImportDialog";
+import { CompanyDataPage } from "./CompanyData";
 import { CompanySetup, useReadiness } from "./CompanySetup";
 import MessagingSettings from "../settings/MessagingSettings";
 import ConnectionsSettings from "../settings/ConnectionsSettings";
@@ -157,6 +158,7 @@ export function MastersScreen({ initialEntity, initialId }: { initialEntity?: st
           // Settings pages that are not masters: the company, and how messages are sent (#19).
           const pages = [
             { key: "setup", label: "Ready for a first trip", badge: readiness.data?.missing.length ?? 0, show: can(me, "company", "read") },
+            { key: "company-data", label: "Company data", show: defs.some((d) => d.permissions?.create && !d.managed?.create) },
             { key: "company", label: "Company", show: can(me, "company", "read") },
             { key: "freight", label: "Freight", show: can(me, "company", "read") },
             { key: "workspace", label: "Words, stages and desks", show: can(me, "company", "read") },
@@ -195,6 +197,7 @@ export function MastersScreen({ initialEntity, initialId }: { initialEntity?: st
       <section className="masters-main">
         <button className="masters-back link-btn" onClick={() => { setBrowsing(true); window.scrollTo({ top: 0 }); }}><ChevronLeft size={16} /> All masters</button>
         {selected === "setup" ? <CompanySetup defs={defs} onOpen={(key) => setSelected(key)} />
+          : selected === "company-data" ? <CompanyDataPage />
           : selected === "company" ? <CompanyPanel />
           : selected === "freight" ? <FreightSettings />
           : selected === "workspace" ? <WorkspacePanel />

@@ -120,7 +120,7 @@ export const updateNomination = asyncHandler(async (req, res) => ApiResponse.suc
 export const sendNomination = asyncHandler(async (req, res) => ApiResponse.success(res, await Nominations.sendNomination(param(req), opsContext(req)), 'Sent to the customer'));
 export const acceptNomination = asyncHandler(async (req, res) => ApiResponse.success(res, await Nominations.acceptNomination(param(req), req.body, opsContext(req)), 'Accepted'));
 export const convertNomination = asyncHandler(async (req, res) => ApiResponse.success(res, await Nominations.convertNomination(param(req), req.body, opsContext(req)), 'Trips created'));
-export const cancelNomination = asyncHandler(async (req, res) => ApiResponse.success(res, await Nominations.cancelNomination(param(req), opsContext(req)), 'Nomination cancelled'));
+export const cancelNomination = asyncHandler(async (req, res) => ApiResponse.success(res, await Nominations.cancelNomination(param(req), req.body, opsContext(req)), 'Nomination cancelled'));
 
 /* Messages, activity, dashboards, WhatsApp */
 const viewer = (req: Request): Messages.Viewer => ({ userId: req.auth!.userId, roles: req.auth!.roles, can: req.auth!.can });

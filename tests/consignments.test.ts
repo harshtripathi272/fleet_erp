@@ -2,6 +2,7 @@
 // the capacity and stop-gate policies; tariff matching. A company with one load and one drop sees what it saw before.
 import assert from 'node:assert/strict';
 import { after, before, beforeEach, describe, test } from 'node:test';
+import { readFile } from '../src/core/export/readWorkbook.js';
 import { api, bearer, find, loadSample, resetDatabase, signUp, startDatabase, stopDatabase, userWithRole, type Session } from './helpers.js';
 import { matchTariff } from '../src/modules/freight/match.js';
 
@@ -359,7 +360,7 @@ describe('tariff matching', () => {
     const c0 = ok<Consignment>(await as(ops).post('/consignments', { tripId: t.id, lines: [{ productId: ids.diesel, plannedQty: 38000 }] }), 201);
     const unpriced = ok(await as(fin).get(`/consignments/${c0.id}/revenue`));
     assert.equal(unpriced.status, 'unpriced');
-    assert.match(unpriced.problem, /No tariff covers this consignment/);
+    assert.match(unpriced.problem, /No rate covers this consignment/);
     ok(await as(fin).post('/tariffs', { code: 'ZE-ALL', name: 'Zambezi', customerId: ids.zambezi, currencyId: ids.usd, lines: [line(8)] }), 201);
     ok(await as(fin).post('/tariffs', { code: 'ZE-DAR', name: 'Zambezi Dar run', customerId: ids.zambezi, routeId: ids.routeDar, currencyId: ids.usd, lines: [line(9)] }), 201);
     const priced = ok(await as(fin).post(`/consignments/${c0.id}/reprice`));
@@ -642,7 +643,7 @@ describe('the consignment report (#135 Part 4)', () => {
     ] }, true, owner);
     for (const stop of t.stops) if (stop.kind === 'load' || stop.kind === 'offload') await recordStop(t, stop, (c) => fuel(c.lines[0] && c.number.endsWith('1') ? 20000 : 10000));
     const report = ok(await as(owner).get('/consignments/report', { tripId: t.id }));
-    assert.deepEqual(report.columns.map((c: { key: string }) => c.key), ['tripNo', 'vehicleNo', 'invoiceDate', 'lrNo', 'product', 'quantity', 'unit', 'route', 'leadKm']);
+    assert.deepEqual(report.columns.map((c: { key: string }) => c.key), ['tripNo', 'vehicleNo', 'invoiceDate', 'lrNo', 'product', 'loadedQty', 'deliveredQty', 'unit', 'route', 'leadKm']);
     assert.equal(report.rows.length, 2);
     assert.ok(report.rows.every((r: Record<string, unknown>) => r.tripNo && r.vehicleNo && r.product && r.route && r.invoiceDate));
     assert.ok(report.rows.some((r: Record<string, unknown>) => r.lrNo === 'LR-0091'));
@@ -661,7 +662,7 @@ describe('the consignment report (#135 Part 4)', () => {
     assert.equal(book.status, 200);
     assert.match(String(book.headers['content-type']), /spreadsheetml/);
     assert.equal((book.body as Buffer).subarray(0, 2).toString(), 'PK');
-    assert.ok((book.body as Buffer).includes(Buffer.from('Consignment no.')));
+    assert.match(JSON.stringify(readFile(book.body as Buffer, 'report.xlsx').sheets), /Consignment no\./);
     const sheet = await asFile('/consignments/report.csv');
     const text = (sheet.body as Buffer).toString('utf8');
     assert.ok(text.startsWith('﻿"Consignment no.","Loaded on","Delivered on","Hours on the road","Total","Currency"'));

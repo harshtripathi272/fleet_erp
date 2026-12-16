@@ -4,6 +4,7 @@ import { authorize } from '../../middleware/authorize.js';
 import { validate } from '../../middleware/validate.js';
 import { MAX_ROWS } from '../../core/masters/import.js';
 import { layoutInputSchema } from '../../core/masters/layout.js';
+import companyDataRouter from './companyData/router.js';
 import * as MetaController from './meta.controller.js';
 
 const router = Router();
@@ -31,6 +32,8 @@ router.get('/layouts/:master', authorize('company', 'read'), validate({ params: 
 router.put('/layouts/:master', authorize('company', 'update'), validate({ params: importParams, body: layoutInputSchema }), MetaController.saveLayout);
 router.get('/import/:master', validate({ params: importParams }), MetaController.importInfo);
 router.get('/import/:master/template', validate({ params: importParams }), MetaController.importTemplate);
+/** All of a company's data in one Excel file: the workbook, uploads checked row by row, the load and taking it back. */
+router.use('/company-data', companyDataRouter);
 router.post('/import/:master', validate({ params: importParams, body: importBody }), MetaController.importRun);
 export default router;
 

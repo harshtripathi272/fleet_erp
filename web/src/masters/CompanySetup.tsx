@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Circle, ListPlus, Upload } from "lucide-react";
+import { CheckCircle2, Circle, FileSpreadsheet, ListPlus, Upload } from "lucide-react";
 import { api } from "../api/client";
 import type { Rec } from "../api/adapter";
 import { Button, Status } from "../ui/kit";
@@ -69,6 +69,12 @@ export function CompanySetup({ defs, onOpen }: { defs: Rec[]; onOpen: (key: stri
         <div className="setup-usual">
           <p><strong>Start with the usual lists?</strong> Payment methods, vehicle types and makes, units, expense types, document types, numbering and approvals: what nearly every transport company uses. Nothing made up, and every one can be changed. Then add only your own places, customers, trucks and drivers.</p>
           <Button size="sm" tone="primary" busy={adding === "Adding…"} onClick={() => void addUsual()}><ListPlus size={14} /> Add the usual lists</Button>
+        </div>
+      )}
+      {defs.some((d) => d.permissions?.create && !d.managed?.create) && (
+        <div className="setup-usual">
+          <p><strong>Have your lists in Excel?</strong> Send your places, customers, trucks, drivers, routes and contracts all at once, with one workbook to fill in or the lists you already keep.</p>
+          <Button size="sm" onClick={() => onOpen("company-data")}><FileSpreadsheet size={14} /> Company data</Button>
         </div>
       )}
       {adding && adding !== "Adding…" && <p className="muted small" role="status">{adding}</p>}

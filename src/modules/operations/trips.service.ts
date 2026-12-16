@@ -18,7 +18,7 @@ import { Party } from '../parties/models/party.model.js';
 import { FuelNorm } from '../trips/models/fuel.model.js';
 import { TripBudget } from '../trips/models/tripBudget.model.js';
 import {
-  cumulativeKm, fuelEstimate, haversineKm, round, stampArrival, tripKm, validateStops,
+  cumulativeKm, fuelEstimate, haversineKm, legLoaded, round, stampArrival, tripKm, validateStops,
   type StopLeg, type StopPlan,
 } from './calc.js';
 import { waitingOn, type Approval } from './approvals.js';
@@ -34,6 +34,7 @@ import { Consignment } from './models/cargo.model.js';
 import { tripGate } from './gate.js';
 import { isFinished, isLoaded, working } from './legs.js';
 import { freightSettings } from '../freight/settings.js';
+import { refreshProfit } from '../freight/profit/profit.service.js';
 import { cancelPlanned, createOnTrip, prepareConsignment, reattachAll } from './consignments.service.js';
 import { FundRequest, OPEN_REQUEST, VehicleState } from './models/funding.model.js';
 import { Expense, Nomination } from './models/money.model.js';
@@ -295,9 +296,20 @@ async function assertNotHeld(vehicleId: unknown, plate: string) {
   if (order) throw conflict(`${plate} is ${order.stage === 'in_workshop' ? 'in the workshop' : 'waiting for the workshop'} on work order ${order.number}. Finish the order, or say it doesn't stop the truck, before giving it a trip.`);
 }
 
-/** The km a finished trip drove go on the truck's reading. A truck with no reading yet has nothing to add to. */
-async function addToOdometer(vehicleId: unknown, km: number) {
-  if (km > 0) await Vehicle.updateOne({ _id: vehicleId, odometerKm: { $exists: true } }, { $inc: { odometerKm: Math.round(km) } });
+/**
+ * The km a finished trip drove go on the truck's reading. A truck with no reading yet has nothing to add to. A reading
+ * taken during the trip (a finished work order, the dashboard) already holds some of its km, so the trip takes the
+ * reading to where it started plus what it drove, never past that twice (#236). A reading corrected to below where the
+ * trip started is a new start.
+ */
+async function addToOdometer(trip: HydratedDocument<any>, km: number) {
+  if (!(km > 0)) return;
+  const vehicle = await Vehicle.findById(trip.get('vehicleId')).select('odometerKm').lean<{ odometerKm?: number }>();
+  const reading = vehicle?.odometerKm;
+  if (reading === undefined) return;
+  const start = trip.get('odometerStartKm') as number | undefined;
+  const add = start === undefined || reading < start ? Math.round(km) : Math.max(0, Math.round(start + km) - reading);
+  if (add) await Vehicle.updateOne({ _id: trip.get('vehicleId') }, { $inc: { odometerKm: add } });
 }
 
 /**
@@ -323,9 +335,42 @@ export async function slotFor(input: { vehicleId: unknown; driverId?: unknown; t
   return busy;
 }
 
-/** A trip waiting behind one that just ended or was cancelled now becomes the truck's trip (#102). */
-async function startNextTrip(tripId: unknown) {
-  await Trip.updateOne({ startsAfterTripId: tripId, active: false, cancelledAt: { $exists: false } }, { $set: { active: true }, $inc: { version: 1 } }).catch(() => undefined);
+/**
+ * A trip waiting behind one that just ended, was stopped or was cancelled now becomes the truck's trip (#102). It leaves
+ * from where the truck really is, with what is really in its tank. A driver or trailer that went on another trip
+ * meanwhile comes off it, so the office picks another, instead of the trip waiting for ever.
+ */
+export async function startNextTrip(tripId: unknown, ctx: OpsContext) {
+  const next = await Trip.findOne({ startsAfterTripId: tripId, active: false, cancelledAt: { $exists: false }, endedAt: { $exists: false } });
+  if (!next) return;
+  const at = new Date();
+  const lost: string[] = [];
+  for (const [field, name] of [['driverId', driverName], ['trailerId', trailerPlate]] as const) {
+    const id = next.get(field);
+    const on = id ? await Trip.findOne({ [field]: id, active: true, _id: { $ne: next._id } }).select('number').lean<Plain>() : null;
+    if (!on) continue;
+    lost.push(`${await name(id)} is on ${String(on.number)}`);
+    next.set(field, undefined);
+  }
+  const state = await VehicleState.findOne({ vehicleId: next.get('vehicleId') }).lean();
+  // Fuel issued to it while it waited (older versions allowed that) was counted on the trip before: it goes in now.
+  const issued = (await FundRequest.find({ tripId: next._id, kind: 'fuel', status: 'issued' }).select('litres').lean()).reduce((s, r) => s + Number(r.litres ?? 0), 0);
+  if (state) {
+    next.set('openingFuelL', round(Number(state.fuelL ?? 0), 0));
+    if (issued) await setVehicleState(next.get('vehicleId'), { fuelL: Number(state.fuelL ?? 0) + issued }, ctx.actorId);
+  }
+  const stops = next.get('stops') as Array<{ placeId: unknown; legKm: number }>;
+  const moved = Boolean(state?.placeId && stops.length && String(stops[0]!.placeId) !== String(state.placeId) && (await operationsSettings()).tripStartsFromTruck);
+  if (moved) {
+    stops[0]!.placeId = state!.placeId;
+    // A place archived since would refuse the figures; the plan still has to follow the truck.
+    await refigureStops(stops).catch((err) => logger.warn({ err, trip: next.get('number') }, 'The next trip keeps its old distances'));
+    next.markModified('stops');
+  }
+  next.set({ active: true, updatedBy: ctx.actorId });
+  await save(next, 'The next trip of this truck could not start: its truck, driver or trailer is on another trip.');
+  if (moved) await log(ctx, at, `Now leaves from ${await placeName(state!.placeId)}, where the truck is`, { tripId: next._id });
+  if (lost.length) await log(ctx, at, `${lost.join('; ')}: choose another before this trip leaves`, { tripId: next._id });
 }
 
 /**
@@ -389,17 +434,27 @@ export async function createTrip(input: S.CreateTripInput, ctx: OpsContext, extr
     ...(behind ? { startsAfterTripId: behind._id, active: false } : {}),
   };
   const trip = new Trip({
-    ...draft, ...(await budgets(draft, truck)), number: await nextNumber('trips', 'TRIP', at),
+    ...draft, ...(await budgets(draft, truck)), number: '—',
     // A transfer or a nomination's trip has no one to ask here: anything required is asked before it leaves.
     custom: extra.transferredFromTripId || extra.nominationId ? input.custom : await stepCustom('trips', 'create', input.custom),
     openingFuelL: truck.fuelL, tripTypeId: tripType?._id, stages: await stageSnapshot(tripType?._id), transferredFromTripId: extra.transferredFromTripId, createdBy: ctx.actorId, updatedBy: ctx.actorId,
   });
   // Its consignments are checked before anything is saved, so a refused one doesn't leave a trip behind (#135).
+  const { maxConsignmentsPerTrip: most } = await freightSettings();
+  if (most && (input.consignments?.length ?? 0) > most) throw refuse(most === 1 ? 'This company carries one consignment per trip.' : `This company puts at most ${most} consignments on one trip.`);
   const prepared = [];
   for (const c of input.consignments ?? []) prepared.push({ input: c, ready: await prepareConsignment(c, trip.toObject() as Plain, ctx) });
   recordEvent(trip, 'created', at, ctx.actorId);
+  trip.set('number', await nextNumber('trips', 'TRIP', at));
   await save(trip, `${truck.plate}, its driver or its trailer is already on a trip.`);
-  for (const { input: c, ready } of prepared) await createOnTrip(trip, c, ctx, ready);
+  try {
+    for (const { input: c, ready } of prepared) await createOnTrip(trip, c, ctx, ready);
+  } catch (err) {
+    // All of it or none: nobody has been told yet, so a trip whose consignments can't be booked isn't left half made.
+    await Consignment.deleteMany({ tripId: trip._id });
+    await Trip.deleteOne({ _id: trip._id });
+    throw err;
+  }
   if (tripStartsFromTruck && !truck.placeId && plan[0] && !behind) await setVehicleState(truck.vehicle._id, { placeId: plan[0].placeId }, ctx.actorId);
   if (driver) {
     await post(driverThread(driver._id), at, {
@@ -453,7 +508,10 @@ export async function updateTrip(id: string, input: S.UpdateTripInput, ctx: OpsC
     trip.set('routeId', input.routeId ?? undefined);
   }
   if (input.stops) {
-    if ((await operationsSettings()).tripStartsFromTruck && truck.placeId && input.stops[0]?.placeId !== truck.placeId) throw refuse(`${truck.plate} is at ${await placeName(truck.placeId)}. The trip starts there.`);
+    // Behind another trip it starts where that one ends, not where the truck is now (#102).
+    const before = isWaiting(trip.toObject()) ? await Trip.findById(trip.get('startsAfterTripId')).select('stops').lean<Plain>() : null;
+    const from = before ? String(((before.stops ?? []) as Plain[]).at(-1)?.placeId ?? '') : truck.placeId;
+    if ((await operationsSettings()).tripStartsFromTruck && from && input.stops[0]?.placeId !== from) throw refuse(before ? `${truck.plate} will be at ${await placeName(from)} when the trip before this one ends. This trip starts there.` : `${truck.plate} is at ${await placeName(from)}. The trip starts there.`);
     trip.set('stops', await buildStops(input.stops, { tripsWithoutCargo: (await freightSettings()).tripsWithoutCargo }));
     // The plan changed: its consignments' pickups and drops find their stops again.
     await reattachAll(trip, ctx);
@@ -487,7 +545,7 @@ export async function cancelTrip(id: string, input: S.ReasonInput, ctx: OpsConte
   );
   trip.set({ cancelledAt: at, cancelReason: input.reason, active: false, settleAfterCancel: cashOnTrip || undefined, updatedBy: ctx.actorId });
   await save(trip);
-  await startNextTrip(trip._id);
+  await startNextTrip(trip._id, ctx);
   await cancelPlanned(trip._id, `Trip cancelled: ${input.reason}`, ctx);
   for (const request of await FundRequest.find({ tripId: trip._id, status: { $in: OPEN_REQUEST } })) {
     request.set('status', 'cancelled');
@@ -502,20 +560,27 @@ export async function cancelTrip(id: string, input: S.ReasonInput, ctx: OpsConte
   return presentTrip(trip.toObject());
 }
 
-/**
- * A trip that left but will never load (the customer cancelled, the truck broke down on the way) is
- * stopped: it closes where the truck is, open money requests are cancelled, and the truck, trailer
- * and driver are free. Cash already paid stays with the driver and the trip goes on their next
- * settlement, like an ended trip. A company can switch this off (operations.stopBeforeLoading).
- */
+interface EarlyClose { reason: string; placeId: unknown; closingFuelL: number; requestNote: string }
+
 /** Closes a trip that won't reach its end: the truck is where it is, open money requests are cancelled, and cash paid goes to settlement. */
-export async function closeEarly(trip: HydratedDocument<any>, close: { reason: string; placeId: unknown; closingFuelL: number; requestNote: string }, at: Date, ctx: OpsContext) {
+export async function closeEarly(trip: HydratedDocument<any>, close: EarlyClose, at: Date, ctx: OpsContext) {
+  await closeTripOnly(trip, close, at, ctx);
+  await afterEarlyClose(trip, close, at, ctx);
+}
+
+/** The first half: only the trip itself changes, so a caller with more that can fail can still put it back. */
+export async function closeTripOnly(trip: HydratedDocument<any>, close: EarlyClose, at: Date, ctx: OpsContext) {
   trip.set({ endedAt: at, stopReason: close.reason, closingFuelL: close.closingFuelL, active: false, updatedBy: ctx.actorId });
   const tracking = trip.get('tracking');
   if (tracking) trip.set('tracking.speed', 0);
   await save(trip);
+}
+
+/** The second half: the truck's place, tank and reading, its next trip, and the trip's open money requests. */
+export async function afterEarlyClose(trip: HydratedDocument<any>, close: EarlyClose, at: Date, ctx: OpsContext) {
+  await addToOdometer(trip, Number(trip.get('tracking')?.km ?? 0));
   await setVehicleState(trip.get('vehicleId'), { placeId: close.placeId, fuelL: close.closingFuelL }, ctx.actorId);
-  await startNextTrip(trip._id);
+  await startNextTrip(trip._id, ctx);
   for (const request of await FundRequest.find({ tripId: trip._id, status: { $in: OPEN_REQUEST } })) {
     request.set('status', 'cancelled');
     request.get('trail').push({ desk: ctx.desk, userId: ctx.actorId, name: ctx.name, what: 'cancelled', at, note: close.requestNote, via: 'app' });
@@ -526,6 +591,12 @@ export async function closeEarly(trip: HydratedDocument<any>, close: { reason: s
   await resolve(`${trip._id}-end`, 'Trip stopped');
 }
 
+/**
+ * A trip that left but will never load (the customer cancelled, the truck broke down on the way) is
+ * stopped: it closes where the truck is, open money requests are cancelled, and the truck, trailer
+ * and driver are free. Cash already paid stays with the driver and the trip goes on their next
+ * settlement, like an ended trip. A company can switch this off (operations.stopBeforeLoading).
+ */
 export async function stopTrip(id: string, input: S.StopTripInput, ctx: OpsContext) {
   need(ctx, 'trips', 'update');
   const at = new Date();
@@ -539,7 +610,6 @@ export async function stopTrip(id: string, input: S.StopTripInput, ctx: OpsConte
   const stops = trip.get('stops') as Array<{ placeId: unknown; arrivedAt?: Date }>;
   // Where the truck is: the place given, or the last stop it reached.
   const placeId = input.placeId ?? [...stops].reverse().find((s) => s.arrivedAt)?.placeId ?? stops[0]!.placeId;
-  await addToOdometer(trip.get('vehicleId'), Number(trip.get('tracking')?.km ?? 0));
   await closeEarly(trip, { reason: input.reason, placeId, closingFuelL: input.closingFuelL, requestNote: 'Trip stopped before loading' }, at, ctx);
   await cancelPlanned(trip._id, `Trip stopped before loading: ${input.reason}`, ctx);
   const place = await placeName(placeId);
@@ -552,12 +622,26 @@ export async function stopTrip(id: string, input: S.StopTripInput, ctx: OpsConte
 
 /* ---------- Funding suggestion ---------- */
 
-/** Fuel in the tank now: on a trip under way, the level less what the km driven used, as the desks show it (#92). */
+/** Planned behind the trip its truck is on (#102): the truck, and its tank, aren't this trip's yet. */
+const isWaiting = (trip: Plain) => Boolean(trip.startsAfterTripId) && trip.active === false && activeTrip(trip);
+
+/**
+ * Fuel in the tank now: on a trip under way, the level less what each stretch driven used, loaded or empty, as the
+ * desks show it (#92). A trip waiting behind another has no tank to read or fill yet: the fuel would be counted on the
+ * trip on the road, and again when this one leaves (#273).
+ */
 export function fuelInTank(trip: Plain, truck: Truck) {
+  if (isWaiting(trip)) throw conflict(`${truck.plate} is still on the trip before this one. Issue this fuel once that trip ends, so it is counted on the right trip.`);
   if (!trip.dispatchedAt || trip.endedAt) return truck.fuelL;
   const km = Number((trip.tracking as Plain | undefined)?.km ?? 0);
-  const kmPerL = truck.kmPerLLoaded ?? truck.kmPerLEmpty;
-  return kmPerL ? Math.max(0, Math.round(truck.fuelL - km / kmPerL)) : truck.fuelL;
+  const stops = (trip.stops ?? []) as StopLeg[];
+  const cum = cumulativeKm(stops);
+  const used = stops.reduce((sum, stop, i) => {
+    const covered = i ? Math.max(0, Math.min(km, cum[i]!) - cum[i - 1]!) : 0;
+    const kmPerL = legLoaded(stops, i) ? truck.kmPerLLoaded ?? truck.kmPerLEmpty : truck.kmPerLEmpty ?? truck.kmPerLLoaded;
+    return sum + (kmPerL ? covered / kmPerL : 0);
+  }, 0);
+  return Math.max(0, Math.round(truck.fuelL - used));
 }
 
 /** A driver's trip for a message or document: the one under way, or else the latest ended one not yet settled (#92). */
@@ -576,7 +660,9 @@ export async function fundingFor(trip: Plain) {
   const cashIssued = requests.filter((r) => r.kind === 'cash' && r.status === 'issued').reduce((s, r) => s + Number(r.baseAmountMinor ?? 0), 0);
   const fuelIssued = litresOf(['issued']);
   const fuelOpen = litresOf(OPEN_REQUEST);
-  const room = truck.tankL ? Math.max(0, truck.tankL - fuelInTank(trip, truck) - fuelOpen) : Number.MAX_SAFE_INTEGER;
+  // A waiting trip's fuel is asked for now and issued once the truck is back: only the tank's size limits it.
+  const inTank = isWaiting(trip) ? 0 : fuelInTank(trip, truck);
+  const room = truck.tankL ? Math.max(0, truck.tankL - inTank - fuelOpen) : Number.MAX_SAFE_INTEGER;
   const fuelSuggested = Math.min(room, Math.max(0, Math.ceil(Number(trip.fuelBudgetL) - Number(trip.openingFuelL) - fuelIssued - fuelOpen)));
   const holds = trip.driverId ? await carriedIn(trip.driverId, trip._id ?? trip.id) : 0;
   const cashBudget = Number((trip.cashBudget as { amountMinor: number }).amountMinor);
@@ -630,7 +716,7 @@ export async function dispatchTrip(id: string, ctx: OpsContext, input?: S.Dispat
   const consignments = working(await Consignment.find({ tripId: trip._id }).lean() as never, trip._id);
   if ((await freightSettings()).consignmentBy === 'dispatch' && !consignments.length) throw refuse('Add the consignment for this trip first: this company books consignments before the truck leaves.');
   if (consignments.some((c) => isLoaded(c))) recordEvent(trip, 'loaded', at, ctx.actorId);
-  trip.set({ dispatchedAt: at, openingFuelL: Math.max(0, round(truck.fuelL - issued, 0)), tracking: { km: 0, speed: 0, heading: 0, at }, updatedBy: ctx.actorId });
+  trip.set({ dispatchedAt: at, odometerStartKm: truck.vehicle.odometerKm, openingFuelL: Math.max(0, round(truck.fuelL - issued, 0)), tracking: { km: 0, speed: 0, heading: 0, at }, updatedBy: ctx.actorId });
   await save(trip);
   await resolve(`${trip._id}-dispatch`, 'Dispatched');
   const plain = trip.toObject() as Plain;
@@ -662,7 +748,7 @@ export async function dispatchTrip(id: string, ctx: OpsContext, input?: S.Dispat
 }
 
 /** Messages when a truck reaches a loading point, an offloading point or the end. */
-async function announceArrival(trip: Plain, index: number, at: Date, ctx: OpsContext, via: ArrivalSource) {
+async function announceArrival(trip: Plain, index: number, at: Date, ctx: OpsContext, via: ArrivalSource, recorded = false) {
   const stops = trip.stops as Array<{ kind: string; placeId: unknown }>;
   const stop = stops[index]!;
   // A demo drive says so wherever its arrivals show up, so nobody acts on them as real.
@@ -671,6 +757,11 @@ async function announceArrival(trip: Plain, index: number, at: Date, ctx: OpsCon
   if (stop.kind === 'load' || stop.kind === 'offload') {
     const loading = stop.kind === 'load';
     await log(ctx, at, `Reached ${place} for ${loading ? 'loading' : 'offloading'}`, { tripId: trip._id });
+    // Its figures are being recorded right now: nobody is asked for the photo, or told one is on its way (#210).
+    if (recorded) {
+      await announce(loading ? 'trip.arrived_loading' : 'trip.arrived_offloading', trip, ctx, { variables: { 'place.name': place } });
+      return;
+    }
     if (trip.driverId) {
       await post(driverThread(trip.driverId), at, {
         title: `You've reached ${place}`,
@@ -710,8 +801,11 @@ export async function arrivalRefusal(trip: HydratedDocument<any>, index: number,
   return ctx.asDriver ? gate.driverReason : gate.reason;
 }
 
-/** Stamps arrival at a stop (and the stops passed before it) and sends the messages for it. Refuses a stop the cargo hasn't reached. */
-export async function arriveAt(trip: HydratedDocument<any>, index: number, at: Date, ctx: OpsContext, via: ArrivalSource, quiet = false) {
+/**
+ * Stamps arrival at a stop (and the stops passed before it) and sends the messages for it. Refuses a stop the cargo
+ * hasn't reached. `recorded`: the arrival comes from the loading or drop recorded there, so nobody is asked for it.
+ */
+export async function arriveAt(trip: HydratedDocument<any>, index: number, at: Date, ctx: OpsContext, via: ArrivalSource, why: 'reported' | 'recorded' = 'reported') {
   const stops = trip.get('stops') as Array<{ legKm: number; arrivedAt?: Date; leftAt?: Date; arrivedVia?: ArrivalSource; kind: string }>;
   if (!stops[index]?.arrivedAt) {
     const refusal = await arrivalRefusal(trip, index, ctx);
@@ -722,7 +816,7 @@ export async function arriveAt(trip: HydratedDocument<any>, index: number, at: D
   if (!stamped) return;
   for (const stop of stops.slice(0, index + 1)) if (stop.arrivedAt && !stop.arrivedVia) stop.arrivedVia = via;
   if (stops[index]?.kind === 'offload') recordEvent(trip, 'arrived_offloading', at, ctx.actorId);
-  if (!quiet) await announceArrival(trip.toObject() as Plain, index, at, ctx, via);
+  await announceArrival(trip.toObject() as Plain, index, at, ctx, via, why === 'recorded');
 }
 
 /**
@@ -871,10 +965,11 @@ export async function endTrip(id: string, input: S.EndTripInput, ctx: OpsContext
   trip.markModified('stops');
   await save(trip);
   await setVehicleState(trip.get('vehicleId'), { placeId: endPlace, fuelL: input.closingFuelL }, ctx.actorId);
-  await addToOdometer(trip.get('vehicleId'), tripKm(stops));
+  await addToOdometer(trip, tripKm(stops));
   // The trip planned behind this one is now the truck's (#102).
-  await startNextTrip(trip._id);
+  await startNextTrip(trip._id, ctx);
   await resolve(`${trip._id}-end`, 'Trip ended');
+  await refreshProfit(String(trip._id));
   const plain = trip.toObject() as Plain;
   const place = await placeName(endPlace);
   if (plain.driverId) {

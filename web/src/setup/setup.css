@@ -1432,3 +1432,10 @@
   font-weight: 540;
   cursor: pointer;
 }
+
+/* The company data page, opened where the set-up ends. */
+.su-data {
+  width: 100%;
+  min-width: 0;
+  text-align: left;
+}

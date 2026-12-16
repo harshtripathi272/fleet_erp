@@ -12,6 +12,7 @@ import "./styles/phone.css";
 import "./styles/paper.css";
 import "./styles/map.css";
 import "./styles/masters.css";
+import "./styles/company-data.css";
 import "./styles/driver.css";
 import "./styles/consignments.css";
 import { QueryClientProvider } from "@tanstack/react-query";

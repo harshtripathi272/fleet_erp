@@ -5,7 +5,8 @@ import { ArrowRight, Check, CircleDollarSign, Droplets } from "lucide-react";
 import { useApp } from "../store";
 import { useMay } from "../api/session";
 import { byId, driverBalance, funding } from "../domain/calc";
-import { routeLabel, toSettle } from "../domain/helpers";
+import { routeLabel } from "../domain/helpers";
+import { financeWork } from "./financeWork";
 import { wl } from "../domain/words";
 import type { FundRequest } from "../domain/types";
 import { Avatar, Button, Status } from "../ui/kit";
@@ -16,19 +17,12 @@ export function FinanceToday() {
   const { data, role, run, nav } = useApp();
   const may = useMay();
   // Only the work this person may do: approvals by the company's approval policy, the rest by permission.
-  const toApprove = data.requests.filter((r) => (r.status === "pending" || r.status === "owner") && r.mayDecide);
-  const toPay = may("request.issue") ? data.requests.filter((r) => r.status === "approved") : [];
-  const receipts = may("expense.record") ? data.docs.filter((d) => d.status === "new" && (d.kind === "expense" || d.kind === "fuel")) : [];
-  const expenses = data.expenses.filter((e) => e.status === "pending" && e.mayDecide);
-  const shortages = data.consignments.filter((c) => c.shortage?.status === "pending" && (may("shortage.decide") || c.shortage.mayWaive));
-  const settle = may("settlement.post")
-    ? data.drivers
-      .map((d) => ({ driver: d, trips: data.trips.filter((t) => t.driverId === d.id && toSettle(t)) }))
-      .filter((x) => x.trips.length)
-    : [];
+  const { toApprove, toPay, receipts, expenses, shortages, settle } = financeWork(data, may);
+  // Requests waiting on someone else: shown, so "Finance's turn" on a trip never meets an empty page (#197).
+  const waitingElsewhere = data.requests.filter((r) => (r.status === "pending" || r.status === "owner") && !r.mayDecide);
   const [picked, setPicked] = useState<string[]>([]);
   const pickable = toApprove;
-  const allClear = !toApprove.length && !toPay.length && !receipts.length && !expenses.length && !shortages.length && !settle.length;
+  const allClear = !toApprove.length && !toPay.length && !receipts.length && !expenses.length && !shortages.length && !settle.length && !waitingElsewhere.length;
   const approvePicked = async () => {
     let ok = 0;
     for (const id of picked) if (await run({ type: "request.decide", id, approve: true })) ok++;
@@ -77,6 +71,26 @@ export function FinanceToday() {
                 onPick={pickable.includes(r) ? () => setPicked((p) => (p.includes(r.id) ? p.filter((x) => x !== r.id) : [...p, r.id])) : undefined}
               />
             ))}
+          </div>
+        </Card>
+      )}
+      {waitingElsewhere.length > 0 && (
+        <Card title="Waiting on another approver">
+          <div className="approvals">
+            {waitingElsewhere.map((r) => {
+              const trip = byId(data.trips, r.tripId);
+              return (
+                <div key={r.id} className="doc-line">
+                  <span className={`req-kind ${r.kind}`}>{r.kind === "fuel" ? <Droplets size={16} /> : <CircleDollarSign size={16} />}</span>
+                  <div className="doc-line-text">
+                    <strong>
+                      <span className="num">{r.kind === "fuel" ? L(r.amount) : cash(r.amount, r.currency)}</span> {r.kind === "fuel" ? "fuel" : "advance"} · {trip?.no}
+                    </strong>
+                    <span className="muted">Waiting for {r.waitingOn ?? "the approver"} · asked {ago(data, r.createdAt)} ago</span>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </Card>
       )}
@@ -260,15 +274,26 @@ function PayRow({ request }: { request: FundRequest }) {
   const trip = byId(data.trips, request.tripId)!;
   const truck = byId(data.trucks, trip.truckId);
   const driver = byId(data.drivers, trip.driverId);
-  // The company's payment methods that suit the request.
+  // The company's payment methods that suit the request, by id: names can repeat and lists arrive late (#198, #199).
   const fuelKinds = ["fuel_card", "fuel_voucher", "own_depot"];
   const methods = (data.paymentMethods ?? []).filter((m) => (request.kind === "fuel" ? m.forFuel || fuelKinds.includes(m.kind) : m.forCash && !fuelKinds.includes(m.kind)));
-  const media = methods.length ? methods.map((m) => m.name) : request.kind === "fuel" ? ["Own depot", "Fuel card", "Voucher"] : ["Cash", "Bank transfer"];
-  const [medium, setMedium] = useState(media[0]);
+  const fallback = request.kind === "fuel" ? ["Own depot", "Fuel card", "Voucher"] : ["Cash", "Bank transfer"];
+  const [picked, setPicked] = useState<string>();
   const [reference, setReference] = useState("");
+  const [problem, setProblem] = useState<string>();
+  // Nothing is chosen for the payer unless there is only one way to pay.
+  const options = methods.length ? methods.map((m) => ({ id: m.id, name: m.name, needsReference: m.referenceRequired !== false })) : fallback.map((name) => ({ id: name, name, needsReference: true }));
+  const chosen = options.find((o) => o.id === picked) ?? (options.length === 1 ? options[0] : undefined);
   const amount = request.kind === "fuel" ? L(request.amount) : cash(request.amount, request.currency);
-  const code = methods.find((m) => m.name === medium)?.name.replace(/[^A-Za-z]/g, "").slice(0, 2).toUpperCase() || "PV";
-  const suggestion = `${code}-${request.no.slice(-4)}`;
+  const pay = () => {
+    if (!chosen) return setProblem("Choose how it was paid.");
+    if (chosen.needsReference && !reference.trim()) return setProblem(`Add the ${chosen.name} reference.`);
+    setProblem(undefined);
+    return run(
+      { type: "request.issue", custom: paying.custom, id: request.id, ...(methods.length ? { paymentMethodId: chosen.id } : {}), medium: chosen.name, reference: reference.trim() || undefined, station: undefined },
+      request.kind === "fuel" ? "Fuel issued. The driver is told." : "Paid. The driver is told.",
+    );
+  };
   return (
     <div className="approval pay">
       <span />
@@ -281,28 +306,20 @@ function PayRow({ request }: { request: FundRequest }) {
           <span className="mono muted">{request.no}</span>
         </div>
         <div className="pay-form">
-          <div className="segmented small">
-            {media.map((m) => (
-              <button key={m} className={m === medium ? "on" : ""} onClick={() => setMedium(m)}>
-                {m}
+          <div className="segmented small" role="radiogroup" aria-label="How it was paid">
+            {options.map((o) => (
+              <button key={o.id} role="radio" aria-checked={o.id === chosen?.id} className={o.id === chosen?.id ? "on" : ""} onClick={() => { setPicked(o.id); setProblem(undefined); }}>
+                {o.name}
               </button>
             ))}
           </div>
-          <input className="input" value={reference} onChange={(e) => setReference(e.target.value)} placeholder={suggestion} aria-label="Reference" />
+          <input className="input" value={reference} onChange={(e) => { setReference(e.target.value); setProblem(undefined); }} placeholder={chosen?.needsReference === false ? "Reference (optional)" : "Reference"} aria-label="Reference" />
         </div>
+        {problem && <p className="field-error" role="alert">{problem}</p>}
       </div>
       <div className="approval-actions">
         {paying.block}
-        <Button
-          tone="primary"
-          disabled={!paying.ready}
-          onClick={() =>
-            run(
-              { type: "request.issue", custom: paying.custom, id: request.id, medium, reference: reference.trim() || suggestion, station: undefined },
-              request.kind === "fuel" ? "Fuel issued. The driver is told." : "Paid. The driver is told.",
-            )
-          }
-        >
+        <Button tone="primary" disabled={!paying.ready} onClick={pay}>
           <Check /> {request.kind === "fuel" ? "Issued" : "Paid"}
         </Button>
       </div>

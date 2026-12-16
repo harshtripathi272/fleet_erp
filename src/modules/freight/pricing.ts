@@ -441,3 +441,16 @@ export async function markInvoiced(consignmentIds: unknown[], invoiceId: unknown
   if (!consignmentIds.length) return;
   await Consignment.updateMany({ _id: { $in: consignmentIds } }, { $set: { 'revenue.status': 'invoiced' }, $addToSet: { 'revenue.invoiceIds': invoiceId }, $inc: { version: 1 } });
 }
+
+/**
+ * Takes an invoice off its consignments: its approval failed, or credit notes took the whole of it off (#262, #263).
+ * A consignment on no other invoice can be priced again; its price stays until someone changes it.
+ */
+export async function unmarkInvoiced(consignmentIds: unknown[], invoiceId: unknown) {
+  if (!consignmentIds.length) return;
+  await Consignment.updateMany({ _id: { $in: consignmentIds } }, { $pull: { 'revenue.invoiceIds': invoiceId }, $inc: { version: 1 } });
+  await Consignment.updateMany(
+    { _id: { $in: consignmentIds }, 'revenue.status': 'invoiced', 'revenue.invoiceIds.0': { $exists: false } },
+    { $set: { 'revenue.status': 'priced' }, $unset: { 'revenue.frozenAt': 1, 'revenue.frozenFor': 1 }, $inc: { version: 1 } },
+  );
+}

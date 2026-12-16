@@ -260,9 +260,13 @@ export const settlementSchema = z.strictObject({
     amountMinor: z.number().int().positive('Enter the amount').max(1e13),
     toDriver: z.boolean(),
     reason: text(300).optional(),
+    /** What a line against the driver recovers; by default from its kind (a fine is a fine, a repayment a loan). */
+    recoveryKind: z.enum(['shortage', 'damage', 'loan', 'unreturned_advance', 'fine', 'other']).optional(),
   })).max(30).optional(),
   paidVia: z.strictObject({ paymentMethodId: objectId.optional(), reference: text(60).optional() }).optional(),
   note: text(500).optional(),
+  /** Settle before the company's settlement period is up (#297). */
+  early: z.boolean().optional(),
   custom,
 });
 export const reverseSettlementSchema = z.strictObject({ reason: text(300).refine((v) => v.trim().length > 0, 'Say why it is reversed') });
@@ -295,6 +299,8 @@ export type NominationUpdateInput = Partial<NominationInput> & { version: number
 
 export const acceptSchema = z.strictObject({ customerReply: z.boolean().default(false) }).default({ customerReply: false });
 export type AcceptInput = z.infer<typeof acceptSchema>;
+export const cancelNominationSchema = z.strictObject({ reason: reasonText.optional(), tellCustomer: z.boolean().default(false) }).default({ tellCustomer: false });
+export type CancelNominationInput = z.infer<typeof cancelNominationSchema>;
 export const convertSchema = z.strictObject({ routeId: objectId.optional(), offloadPlaceId: objectId.optional() });
 export type ConvertInput = z.infer<typeof convertSchema>;
 
@@ -342,7 +348,11 @@ export type InboundInput = z.infer<typeof inboundSchema>;
 
 /** What a driver sends from the driver app: an uploaded file, a message, or both. */
 /** What a driver answers about their trip and load (#67). */
-export const driverFieldsSchema = z.strictObject({ values: z.record(z.string().regex(customKey), z.unknown()) });
+export const driverFieldsSchema = z.strictObject({
+  values: z.record(z.string().regex(customKey), z.unknown()),
+  /** The consignment the questions were about, as the phone showed them; else the trip's open consignment (#270). */
+  consignmentId: objectId.optional(),
+});
 export type DriverFieldsInput = z.infer<typeof driverFieldsSchema>;
 export const driverSendSchema = z.strictObject({
   kind: z.enum(DOC_KINDS),

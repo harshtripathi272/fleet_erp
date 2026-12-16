@@ -31,6 +31,13 @@ export interface OutboxItem {
   consignmentId?: string;
   legId?: string;
   documentTypeId?: string;
+  /** Times the server failed on it (not a lost connection). After MAX_TRIES it stops being tried on its own (#271). */
+  tries?: number;
+  /**
+   * Set when it can't go as it is: the server kept failing, or refused it. It stays on the phone, with its photo,
+   * until the driver sends it again or removes it, so nothing is lost without a word (#271, #272).
+   */
+  stuck?: { message: string; refused: boolean };
 }
 
 export interface OutboxState {
@@ -46,6 +53,8 @@ export interface OutboxState {
 const DB = "fleet-driver";
 const STORE = "outbox";
 const RETRY_MS = 20_000;
+/** Server failures in a row before an item is set aside for the driver to look at. */
+const MAX_TRIES = 5;
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -93,7 +102,7 @@ async function deliver(item: OutboxItem) {
     return;
   }
   if (item.type === "fields") {
-    await api("/driver-app/fields", { method: "POST", headers, body: { values: item.values } });
+    await api("/driver-app/fields", { method: "POST", headers, body: { values: item.values, ...(item.consignmentId ? { consignmentId: item.consignmentId } : {}) } });
     return;
   }
   if (item.type === "defect") {
@@ -102,9 +111,10 @@ async function deliver(item: OutboxItem) {
   }
   let fileId = item.fileId;
   if (item.file && !fileId) {
+    // The upload carries its own key, so a lost answer doesn't store the photo twice (#272).
     const stored = await uploadFile(item.file, `${item.id}-file`, item.fileName ?? "photo.jpg");
     fileId = stored.id;
-    await tx("readwrite", (s) => s.put({ ...item, fileId }));
+    await save({ ...item, fileId });
   }
   await api("/driver-app/send", {
     method: "POST", headers,
@@ -112,26 +122,57 @@ async function deliver(item: OutboxItem) {
   });
 }
 
-/** Sends what is waiting, oldest first; stops at the first item that can't go yet, to keep the order. */
+const save = async (item: OutboxItem) => {
+  await tx("readwrite", (s) => s.put(item));
+  set({ items: state.items.map((i) => (i.id === item.id ? item : i)) });
+};
+const drop = async (id: string) => {
+  await tx("readwrite", (s) => s.delete(id));
+  set({ items: state.items.filter((i) => i.id !== id) });
+};
+const messageOf = (error: unknown) => (error instanceof Error && error.message ? error.message : "The server could not take it.");
+
+/**
+ * Sends what is waiting, oldest first. No connection or a signed-out session stops the round (everything else
+ * would fail the same way). A server failure on one item doesn't hold up the rest: it is tried again next round,
+ * and after MAX_TRIES it is set aside for the driver (#271). A refused item that carries a photo is set aside
+ * too, photo and all, rather than dropped (#272); one without is shown once and dropped, as sending it again won't help.
+ */
 export async function flush() {
   if (state.sending || !userId) return;
   set({ sending: true });
   let delivered = false;
   try {
     for (const item of [...state.items]) {
+      if (item.stuck) continue;
       try {
         await deliver(item);
-        await tx("readwrite", (s) => s.delete(item.id));
-        set({ items: state.items.filter((i) => i.id !== item.id), sent: [...state.sent, item.label], online: true });
+        await drop(item.id);
+        set({ sent: [...state.sent, item.label], online: true });
         delivered = true;
       } catch (error) {
-        if (retryable(error)) {
-          // No answer at all means no connection, even when the phone thinks it has one.
-          if (!(error instanceof ApiError)) set({ online: false });
+        // No answer at all means no connection, even when the phone thinks it has one.
+        if (!(error instanceof ApiError)) {
+          set({ online: false });
           break;
         }
-        await tx("readwrite", (s) => s.delete(item.id));
-        set({ items: state.items.filter((i) => i.id !== item.id), refused: [...state.refused, { label: item.label, message: (error as Error).message }] });
+        // Signed out, or the server away (restarting, or the gateway in front can't reach it): nothing would go now,
+        // and it isn't this item's fault, so it isn't counted against it.
+        if ([0, 401, 502, 503, 504].includes(error.status) || error.code === "UNAVAILABLE") break;
+        // Still being handled from an earlier try: its answer comes next round.
+        if (error.code === "IDEMPOTENCY_IN_PROGRESS") continue;
+        const latest = state.items.find((i) => i.id === item.id) ?? item;
+        if (retryable(error)) {
+          const tries = (latest.tries ?? 0) + 1;
+          await save({ ...latest, tries, ...(tries >= MAX_TRIES ? { stuck: { message: messageOf(error), refused: false } } : {}) });
+          continue;
+        }
+        if (latest.file || latest.fileId) {
+          await save({ ...latest, stuck: { message: messageOf(error), refused: true } });
+          continue;
+        }
+        await drop(item.id);
+        set({ refused: [...state.refused, { label: item.label, message: messageOf(error) }] });
       }
     }
   } finally {
@@ -139,6 +180,29 @@ export async function flush() {
     if (delivered) onSent?.();
   }
 }
+
+/** The driver sends a set-aside item again, as it was. */
+export async function tryAgain(id: string) {
+  const item = state.items.find((i) => i.id === id);
+  if (!item) return;
+  await save({ ...item, tries: 0, stuck: undefined });
+  void flush();
+}
+
+/**
+ * The driver sends a refused photo to the office as a general photo, without the consignment or paper it was
+ * refused for, so the office still gets it and can file it. The photo already stored is reused.
+ */
+export async function sendAsPhoto(id: string) {
+  const item = state.items.find((i) => i.id === id);
+  if (!item) return;
+  const { consignmentId: _c, legId: _l, documentTypeId: _d, ...rest } = item;
+  await save({ ...rest, kind: "other", label: `${item.label} (as a general photo)`, tries: 0, stuck: undefined, id: item.id });
+  void flush();
+}
+
+/** The driver removes a set-aside item from the phone. */
+export const discard = (id: string) => drop(id);
 
 /** Puts something in the outbox and tries to send it at once. */
 export async function enqueue(item: Omit<OutboxItem, "id" | "userId" | "at">) {

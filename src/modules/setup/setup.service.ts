@@ -458,20 +458,17 @@ export async function checkSheet(input: { master: string; path: string; others?:
   const stored = (await draftFiles()).find((a) => a.path === input.path);
   if (!stored) return { rows: 0, ready: 0, exists: 0, problems: [] };
   const rows = readCsv(Buffer.from(stored.data, 'base64').toString('utf8'));
-  const columns = await companyColumns(def);
-  const others = new Set(input.others ?? []);
-  const waits = new Set(columns.filter((c) => c.target && others.has(c.target)).map((c) => c.label));
+  const waits = new Set(input.others ?? []);
   const company = await Company.findOne().select('baseCurrencyId').lean<{ baseCurrencyId?: unknown }>();
   const problems: { row: number; column: string; message: string }[] = [];
   let ready = 0;
   let exists = 0;
   for (let start = 0; start < rows.length; start += MAX_ROWS) {
-    const results = await importRows(def, rows.slice(start, start + MAX_ROWS), { dryRun: true, firstRow: start + 2, baseCurrencyId: company?.baseCurrencyId ? String(company.baseCurrencyId) : undefined }, { canSeeSensitive: true });
+    const results = await importRows(def, rows.slice(start, start + MAX_ROWS), { dryRun: true, firstRow: start + 2, baseCurrencyId: company?.baseCurrencyId ? String(company.baseCurrencyId) : undefined, waits }, { canSeeSensitive: true });
     for (const r of results) {
-      const real = r.problems.filter((p) => !waits.has(p.column));
       if (r.status === 'exists') exists += 1;
-      else if (!real.length) ready += 1;
-      else for (const p of real) problems.push({ row: r.row, column: p.column, message: p.message });
+      else if (!r.problems.length) ready += 1;
+      else for (const p of r.problems) problems.push({ row: r.row, column: p.column, message: p.message });
     }
   }
   return { rows: rows.length, ready, exists, problems: problems.slice(0, 200), problemCount: problems.length };

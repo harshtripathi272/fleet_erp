@@ -1,6 +1,6 @@
 import * as Fmt from '../../core/format/regional.js';
 import { Types } from 'mongoose';
-import { ConflictError, ValidationError } from '../../core/errors/index.js';
+import { ConflictError, NotFoundError, ValidationError } from '../../core/errors/index.js';
 import { defineMaster } from '../../core/masters/define.js';
 import { GROUPS } from '../../core/masters/groups.js';
 import { idQuery } from '../../core/masters/query.js';
@@ -16,7 +16,8 @@ import { Message } from '../operations/models/message.model.js';
 import { Trip } from '../operations/models/trip.model.js';
 import { baseCurrency, log, nextNumber, post, queue, toBase, type OpsContext } from '../operations/support.js';
 import * as S from './maintenance.schema.js';
-import { ServicePlan, ServiceState, TyreRecord, WorkOrder } from './models/maintenance.model.js';
+import { afterWorkOrderDone, ServicePlan, ServiceState, TyreRecord, WorkOrder } from './models/maintenance.model.js';
+import { audit } from '../../core/masters/audit.js';
 import { forEachCompany } from '../../core/tenancy/context.js';
 
 /**
@@ -112,15 +113,12 @@ export const workOrderDefinition = defineMaster({
       out.number = await nextNumber('work-orders', 'WO', now);
       if (out.stopsTruck === undefined) out.stopsTruck = (await maintenanceSettings())[out.source === 'defect' ? 'defectStopsTruck' : 'workOrderStopsTruck'];
     }
-    const truck = await Vehicle.findById(data.vehicleId).select('odometerKm engineHours').lean<{ odometerKm?: number; engineHours?: number }>();
     if (stage === 'done') {
-      out.odometerKm ??= await odometerOf(data.vehicleId, truck?.odometerKm);
+      const truck = await Vehicle.findById(data.vehicleId).select('odometerKm engineHours').lean<{ odometerKm?: number; engineHours?: number }>();
+      // The reading at the workshop: the truck's, plus the km of the trip it is on.
+      if (out.odometerKm === undefined && truck?.odometerKm !== undefined) out.odometerKm = Math.round(truck.odometerKm + await liveKm(data.vehicleId));
       out.engineHours ??= truck?.engineHours;
-      // A reading taken at the workshop moves the truck's own reading on, never back.
-      const set: Plain = {};
-      if (typeof out.odometerKm === 'number' && out.odometerKm > (truck?.odometerKm ?? -1)) set.odometerKm = out.odometerKm;
-      if (typeof out.engineHours === 'number' && out.engineHours > (truck?.engineHours ?? -1)) set.engineHours = out.engineHours;
-      if (Object.keys(set).length) await Vehicle.updateOne({ _id: data.vehicleId }, { $set: set });
+      // The truck's own reading moves on once the order is saved: see readingAfterWorkOrder.
     }
     out.costBaseMinor = await inBase([
       ...(out.labour ? [{ money: out.labour as Money }] : []),
@@ -151,11 +149,63 @@ export const tyreRecordDefinition = defineMaster({
 
 /* ---------- The odometer ---------- */
 
-/** The truck's reading, plus what it has driven on the trip it is on: the reading only moves when a trip ends. */
-async function odometerOf(vehicleId: unknown, reading?: number) {
-  if (reading === undefined) return undefined;
+/** The km the truck has driven on the trip it is on: the stored reading only takes them when the trip ends. */
+async function liveKm(vehicleId: unknown) {
   const trip = await Trip.findOne({ vehicleId, active: true, dispatchedAt: { $exists: true } }).select('tracking.km').lean<{ tracking?: { km?: number } }>();
-  return Math.round(reading + (trip?.tracking?.km ?? 0));
+  return Number(trip?.tracking?.km ?? 0);
+}
+
+/**
+ * A work order saved done moves the truck's reading on, never back. A reading taken during a trip includes the km
+ * driven on it so far, which the trip adds itself when it ends: the truck keeps the reading without them, so they
+ * are not counted twice (#352). Runs after the order is saved (#353).
+ */
+async function readingAfterWorkOrder(order: Plain) {
+  try {
+    const truck = await Vehicle.findById(order.vehicleId).select('odometerKm engineHours').lean<{ odometerKm?: number; engineHours?: number }>();
+    if (!truck) return;
+    const set: Plain = {};
+    if (typeof order.odometerKm === 'number') {
+      const base = Math.round(order.odometerKm - await liveKm(order.vehicleId));
+      if (base >= 0 && base > (truck.odometerKm ?? -1)) set.odometerKm = base;
+    }
+    if (typeof order.engineHours === 'number' && order.engineHours > (truck.engineHours ?? -1)) set.engineHours = order.engineHours;
+    if (Object.keys(set).length) await Vehicle.updateOne({ _id: order.vehicleId }, { $set: set });
+  } catch (err) {
+    logger.error({ err, workOrder: order.number }, 'The truck reading was not moved on after a work order');
+  }
+}
+afterWorkOrderDone.run = readingAfterWorkOrder;
+
+/**
+ * Puts a wrong reading right, down as well as up (#235): a reading typed with an extra zero made every service look
+ * overdue, and a work order only ever moves it on. The figure is the reading now, as the Services list shows it;
+ * the reason is kept in the truck's history.
+ */
+export async function correctReading(vehicleId: string, input: S.ReadingInput, ctx: OpsContext) {
+  const truck = await Vehicle.findById(vehicleId).select('registrationNumber odometerKm engineHours').lean<{ registrationNumber: string; odometerKm?: number; engineHours?: number }>();
+  if (!truck) throw new NotFoundError('Truck not found');
+  const live = await liveKm(vehicleId);
+  const set: Plain = {};
+  const changes: Array<{ path: string; from: unknown; to: unknown }> = [];
+  if (input.odometerKm !== undefined) {
+    const base = Math.round(input.odometerKm - live);
+    if (base < 0) throw new ValidationError(`The truck has driven ${Math.round(live)} km on the trip it is on, so the reading is at least that.`, { odometerKm: [`At least ${Math.round(live)} km`] });
+    set.odometerKm = base;
+    changes.push({ path: 'odometerKm', from: truck.odometerKm, to: base });
+  }
+  if (input.engineHours !== undefined) {
+    set.engineHours = input.engineHours;
+    changes.push({ path: 'engineHours', from: truck.engineHours, to: input.engineHours });
+  }
+  await Vehicle.updateOne({ _id: vehicleId }, { $set: set });
+  await audit({ entity: 'vehicles', entityId: vehicleId, action: 'update', summary: `Reading corrected: ${input.reason}`, actorId: ctx.actorId, requestId: ctx.requestId, changes });
+  const said = [
+    input.odometerKm !== undefined ? `odometer ${Fmt.number(input.odometerKm)} km` : '',
+    input.engineHours !== undefined ? `engine hours ${Fmt.number(input.engineHours)}` : '',
+  ].filter(Boolean).join(' and ');
+  await log(ctx, new Date(), `${ctx.name} corrected the reading of ${truck.registrationNumber}: ${said} (${input.reason})`, {});
+  return { vehicleId, odometerKm: input.odometerKm, engineHours: input.engineHours };
 }
 
 /* ---------- What is due ---------- */
@@ -313,14 +363,21 @@ export async function costs(query: S.CostsQuery) {
   // A date with no time means the whole day.
   if (to.getUTCHours() === 0 && to.getUTCMinutes() === 0) to.setUTCHours(23, 59, 59, 999);
   const range = { $gte: query.from, $lte: to };
-  const [orders, tyres, trips, vehicles, base] = await Promise.all([
+  const [orders, tyres, trips, base] = await Promise.all([
     WorkOrder.find({ status: 'active', stage: 'done', endedAt: range }).select('vehicleId costBaseMinor').lean() as Promise<Plain[]>,
     TyreRecord.find({ status: 'active', at: range }).select('vehicleId costBaseMinor').lean() as Promise<Plain[]>,
     Trip.find({ endedAt: range }).select('vehicleId tracking.km').lean() as Promise<Plain[]>,
-    Vehicle.find({ status: 'active' }).select('registrationNumber').lean() as Promise<Plain[]>,
     baseCurrency(),
   ]);
-  const rows = new Map(vehicles.map((v) => [String(v._id), { vehicleId: String(v._id), plate: String(v.registrationNumber), workOrders: 0, workOrderMinor: 0, tyreMinor: 0, km: 0 }]));
+  // Every truck with costs or km in the period, whatever it is now: one sold or archived since still cost what it
+  // cost (#274). It says it is gone, so no one goes looking for it in the yard.
+  const ids = [...new Set([...orders, ...tyres, ...trips].map((x) => String(x.vehicleId)))];
+  const vehicles = await Vehicle.find({ _id: { $in: ids } }).select('registrationNumber status operationalStatus').lean() as Plain[];
+  const rows = new Map(vehicles.map((v) => [String(v._id), {
+    vehicleId: String(v._id), plate: String(v.registrationNumber),
+    ...(v.operationalStatus === 'sold' ? { gone: 'sold' } : v.status !== 'active' ? { gone: 'archived' } : {}),
+    workOrders: 0, workOrderMinor: 0, tyreMinor: 0, km: 0,
+  }]));
   for (const o of orders) { const r = rows.get(String(o.vehicleId)); if (r) { r.workOrders += 1; r.workOrderMinor += Number(o.costBaseMinor ?? 0); } }
   for (const t of tyres) { const r = rows.get(String(t.vehicleId)); if (r) r.tyreMinor += Number(t.costBaseMinor ?? 0); }
   for (const t of trips) { const r = rows.get(String(t.vehicleId)); if (r) r.km += Number((t.tracking as Plain | undefined)?.km ?? 0); }

@@ -94,8 +94,11 @@ async function fieldsDue(until: Date): Promise<Due[]> {
 
 /** Sends what is due now; several runs, or several instances, never send the same reminder twice. */
 export async function remindExpiringDocuments(now = new Date()): Promise<number> {
-  const until = new Date(now.getTime() + EXPIRY_WARNING_DAYS * DAY);
-  const today = now.toISOString().slice(0, 10);
+  // Days are the company's: at 01:00 in Lusaka it is already the next day, though not yet in UTC (#234). Expiry
+  // dates are calendar days stored as midnight UTC, so the company's day is compared in the same form.
+  const todayAt = Fmt.companyDay(now);
+  const until = new Date(todayAt.getTime() + EXPIRY_WARNING_DAYS * DAY);
+  const today = todayAt.toISOString().slice(0, 10);
   let sent = 0;
   for (const due of [...await complianceDue(until), ...await fieldsDue(until)]) {
     const state = due.expiresOn < today ? 'expired' : 'expiring';
