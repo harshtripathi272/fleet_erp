@@ -6,7 +6,7 @@ import { setSmtpTransportFactory } from '../src/core/mail/mailer.js';
 import { setFileStore } from '../src/core/storage/index.js';
 import { processDue, settleSends } from '../src/modules/messaging/dispatcher.js';
 import { OutboundMessage } from '../src/modules/messaging/models/connection.model.js';
-import { MessageTemplate, NotificationRule } from '../src/modules/messaging/models/messaging.model.js';
+import { MessageTemplate, NotificationRule, availableFor } from '../src/modules/messaging/models/messaging.model.js';
 import { renderPdf } from '../src/modules/operations/pdf.js';
 import { api, bearer, find, loadSample, resetDatabase, signUp, startDatabase, stopDatabase, userWithRole, type Session } from './helpers.js';
 
@@ -17,6 +17,9 @@ const EVENTS = [
 ] as const;
 /** Every template prints these, so a test can see which values a step passed. */
 const BODY = 'trip={{trip.number}} truck={{vehicle.registration}} route={{route.name}} place={{place.name}} amount={{currency}} {{amount}} reason={{reason}} doc={{document.number}} driver={{driver.name}} customer={{customer.name}}';
+/** BODY with only the parts this event fills in: a template may not name a value its event never has (#355). */
+const bodyFor = (event: string) => BODY.split(/ (?=\w+=)/).map((part) => part.replace(/\{\{([^}]+)\}\}/g, (m, name: string) => (availableFor(event, name) ? m : ''))).join(' ');
+const subjectFor = (event: string) => `[${event}]${availableFor(event, 'trip.number') ? ' {{trip.number}}' : ''}`;
 
 /** A stand-in SMTP server; fails while `failures` > 0. */
 const smtp = { sent: [] as Array<{ to: string; subject: string; text: string; attachments?: Array<{ filename: string; content: Buffer }> }>, failures: 0 };
@@ -39,8 +42,8 @@ async function rulesForEveryEvent() {
   const finance = await find(owner, 'roles', 'finance');
   ok(await as(owner).post('/connections', { code: 'SMTP', name: 'Company SMTP', kind: 'email', provider: 'smtp', enabled: true, settings: { host: 'smtp.example.com', from: 'Fleet <fleet@example.com>' } }), 201);
   for (const [i, event] of EVENTS.entries()) {
-    const email = ok(await as(owner).post('/message-templates', { code: `T-EM-${i}`, name: `${event} e-mail`, channel: 'email', event, subject: `[${event}] {{trip.number}}`, body: BODY }), 201);
-    const sms = ok(await as(owner).post('/message-templates', { code: `T-SMS-${i}`, name: `${event} SMS`, channel: 'sms', event, body: BODY }), 201);
+    const email = ok(await as(owner).post('/message-templates', { code: `T-EM-${i}`, name: `${event} e-mail`, channel: 'email', event, subject: subjectFor(event), body: bodyFor(event) }), 201);
+    const sms = ok(await as(owner).post('/message-templates', { code: `T-SMS-${i}`, name: `${event} SMS`, channel: 'sms', event, body: bodyFor(event) }), 201);
     ok(await as(owner).post('/notification-rules', {
       code: `R-${i}`, name: event, event,
       recipients: [{ kind: 'driver' }, { kind: 'role', roleId: finance.id }, { kind: 'party_contact' }],

@@ -17,6 +17,8 @@ import * as Developers from './developers.service.js';
 import { DEVELOPER_ROLES } from './platform.models.js';
 import { platformSettings, savePlatformSettings } from './settings.service.js';
 import * as Tenants from './tenants.service.js';
+import * as Settings from './companySettings.service.js';
+import { onboarding } from './overview.service.js';
 
 /**
  * The platform dashboard's API (multi-tenant): developers sign in here, see every company, and control everything
@@ -105,6 +107,10 @@ router.put('/settings', can('owner'), validate({
       allowedAreas: z.array(z.enum(AREA_KEYS)).nullable().optional(),
     }).optional(),
     trialEndAction: z.enum(['read-only', 'suspend', 'nothing']).optional(),
+    attention: z.strictObject({
+      trialEndingDays: z.number().int().min(0).max(90).optional(), signInWithinDays: z.number().int().min(0).max(90).optional(),
+      firstTripWithinDays: z.number().int().min(0).max(365).optional(), quietDays: z.number().int().min(1).max(365).optional(),
+    }).optional(),
   }),
 }), async (req, res) => {
   const saved = await savePlatformSettings(req.body, req.developer!.email);
@@ -139,24 +145,25 @@ router.post('/tenants/:id/resume', can('admin'), validate({ params: id }), async
 router.post('/tenants/:id/delete', can('admin'), validate({ params: id, body: z.strictObject({ confirm: z.string().max(60) }) }),
   async (req, res) => ApiResponse.success(res, await Tenants.deleteTenant(String(req.params.id), req.body.confirm, actor(req))));
 
-/** A company's settings: its own record (details, regional, brand, areas, workflow) and its money settings. */
-router.get('/tenants/:id/settings', validate({ params: id }), async (req, res) => {
-  const tenant = await tenantOf(req);
-  const [company, finance, areas] = await Promise.all([Controls.companySettings(tenant).catch(() => null), Controls.financeSettings(tenant).catch(() => null), Controls.areas(tenant)]);
-  ApiResponse.success(res, { company, finance, areas });
-});
-router.put('/tenants/:id/settings/company', can('admin'), validate({ params: id, body: anything }), async (req, res) => {
-  const tenant = await tenantOf(req);
-  const saved = await Controls.saveCompanySettings(tenant, req.body);
-  await Tenants.logPlatform(actor(req), 'settings', tenant, `Changed ${tenant.name}'s settings: ${Object.keys(req.body).filter((k) => k !== 'version').join(', ')}`);
-  ApiResponse.success(res, saved);
-});
-router.put('/tenants/:id/settings/finance', can('admin'), validate({ params: id, body: anything }), async (req, res) => {
-  const tenant = await tenantOf(req);
-  const saved = await Controls.saveFinanceSettings(tenant, req.body);
-  await Tenants.logPlatform(actor(req), 'settings', tenant, `Changed ${tenant.name}'s money settings`);
-  ApiResponse.success(res, saved);
-});
+/** Every setting of a company, with the defaults and the lists its choices come from (companySettings.service.ts). */
+router.get('/tenants/:id/settings', validate({ params: id }), async (req, res) => ApiResponse.success(res, await Settings.settingsBundle(await tenantOf(req))));
+const settingsSave = (path: string, words: string, save: (t: Awaited<ReturnType<typeof tenantOf>>, body: unknown) => Promise<{ changes: Settings.Change[]; bundle: unknown }>) =>
+  router.put(`/tenants/:id/settings/${path}`, can('admin'), validate({ params: id, body: anything }), async (req, res) => {
+    const tenant = await tenantOf(req);
+    const { changes, bundle } = await save(tenant, req.body);
+    if (changes.length) await Tenants.logPlatform(actor(req), 'settings', tenant, `Changed ${tenant.name}'s ${words}: ${Settings.describeChanges(changes)}`, { changes });
+    ApiResponse.success(res, { changes, settings: bundle });
+  });
+settingsSave('company', 'settings', Settings.saveCompanySettings);
+settingsSave('finance', 'money settings', Settings.saveFinanceSettings);
+settingsSave('rate-feed', 'exchange-rate feed', Settings.saveRateFeed);
+
+/** Where the company is in getting started, and what it used this month. */
+router.get('/tenants/:id/onboarding', validate({ params: id }), async (req, res) => ApiResponse.success(res, await onboarding(await tenantOf(req))));
+router.post('/tenants/:id/trial', can('admin'), validate({ params: id, body: z.strictObject({ days: z.number().int().min(1).max(365) }) }),
+  async (req, res) => ApiResponse.success(res, await Tenants.extendTrial(String(req.params.id), req.body.days, actor(req))));
+router.post('/tenants/:id/make-live', can('admin'), validate({ params: id, body: z.strictObject({}) }),
+  async (req, res) => ApiResponse.success(res, await Tenants.makeLive(String(req.params.id), actor(req))));
 
 /** Copies another company's set-up onto this one: settings, areas, workflow, masters, roles, rules. */
 router.post('/tenants/:id/copy', can('admin'), validate({ params: id, body: z.strictObject({ from: tenantId, parts: z.array(z.enum(COPY_PART_KEYS as [string, ...string[]])).min(1).optional() }) }), async (req, res) => {

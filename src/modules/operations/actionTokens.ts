@@ -18,6 +18,8 @@ const actionTokenSchema = new Schema<any>({
   command: { type: Schema.Types.Mixed, required: true },
   expiresAt: { type: Date, required: true },
   usedAt: Date,
+  /** The WhatsApp service's reference of the message that carried the button, so a tap is matched to it (#276). */
+  messageRef: String,
 }, { timestamps: true, versionKey: false });
 actionTokenSchema.index({ hash: 1 }, { unique: true });
 actionTokenSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 7 * 86400 });
@@ -36,22 +38,32 @@ export async function sendButtons(userId: string, phone: string, message: Post, 
     await ActionToken.create({ hash: hashOf(token), userId, phone, label: button.label, command: button.action, expiresAt: new Date(Date.now() + TOKEN_DAYS * 86400000) });
     offered.push({ label: button.label, token });
   }
-  await sendWhatsApp({
+  const delivery = await sendWhatsApp({
     to: phone, title: message.title, text: message.text ?? '', buttons: offered.map((b) => b.label), tokens: offered.map((b) => b.token!),
     use: { template: 'approval_request', values: [message.title ?? 'A request', message.text || 'Open the app for the details.'] },
   });
+  if (delivery.providerRef && offered.length) await ActionToken.updateMany({ hash: { $in: offered.map((b) => hashOf(b.token!)) } }, { $set: { messageRef: delivery.providerRef } });
+  return delivery;
 }
 
+export type Redeemed = { userId: string; command: Plain } | { ambiguous: true } | null;
+
 /**
- * A tapped quick reply over a WhatsApp connection (#112) comes back as the button's text, not its token: the
- * newest unused button with that text sent to this number is used, once.
+ * A tapped quick reply over a WhatsApp connection (#112). The button carries its own token back where the service
+ * allows (redeemed with `redeem`); otherwise it comes back as its text with the message it answers (#276), and the
+ * button sent on that message is used, once. With neither, a label alone is used only when it can mean one
+ * request: two unanswered "Approve" buttons to this number are ambiguous, and nothing is decided.
  */
-export async function redeemByLabel(label: string, phones: string[]): Promise<{ userId: string; command: Plain } | null> {
-  const used = await ActionToken.findOneAndUpdate(
-    { label, usedAt: { $exists: false }, expiresAt: { $gt: new Date() }, phone: { $in: phones } },
-    { $set: { usedAt: new Date() } },
-    { sort: { createdAt: -1 }, returnDocument: 'after' },
-  ).lean();
+export async function redeemByLabel(label: string, phones: string[], replyTo?: string): Promise<Redeemed> {
+  const open = { label, usedAt: { $exists: false }, expiresAt: { $gt: new Date() }, phone: { $in: phones } };
+  if (replyTo) {
+    const used = await ActionToken.findOneAndUpdate({ ...open, messageRef: replyTo }, { $set: { usedAt: new Date() } }, { returnDocument: 'after' }).lean();
+    if (used) return { userId: String(used.userId), command: used.command as Plain };
+  }
+  const candidates = await ActionToken.find(open).select('_id').limit(2).lean();
+  if (candidates.length > 1) return { ambiguous: true };
+  if (!candidates.length) return null;
+  const used = await ActionToken.findOneAndUpdate({ ...open, _id: candidates[0]!._id }, { $set: { usedAt: new Date() } }, { returnDocument: 'after' }).lean();
   return used ? { userId: String(used.userId), command: used.command as Plain } : null;
 }
 

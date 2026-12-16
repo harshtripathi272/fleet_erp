@@ -11,7 +11,8 @@ import { isAreaOn } from '../company/areas.js';
 import { Company, MAINTENANCE_DEFAULTS } from '../company/company.model.js';
 import { Driver } from '../drivers/models/driver.model.js';
 import { Vehicle } from '../fleet/models/vehicle.model.js';
-import { notify } from '../messaging/dispatcher.js';
+import { dispatch } from '../messaging/dispatcher.js';
+import { Message } from '../operations/models/message.model.js';
 import { Trip } from '../operations/models/trip.model.js';
 import { baseCurrency, log, nextNumber, post, queue, toBase, type OpsContext } from '../operations/support.js';
 import * as S from './maintenance.schema.js';
@@ -266,11 +267,22 @@ export async function remindDueServices(now = new Date()): Promise<number> {
   for (const row of await serviceStatus(now)) {
     if (row.health === 'ok' || row.openWorkOrder) continue;
     const field = row.health === 'overdue' ? 'remindedOverdueFor' : 'remindedDueFor';
-    const taken = await ServiceState.findOneAndUpdate({ _id: row.stateId, [field]: { $ne: row.cycle } }, { $set: { [field]: row.cycle } }).lean();
+    // Claimed first, so two runs never send it twice; given back if it could not be sent, so the next run tries again (#354).
+    const taken = await ServiceState.findOneAndUpdate({ _id: row.stateId, [field]: { $ne: row.cycle } }, { $set: { [field]: row.cycle } }).lean() as Plain | null;
     if (!taken) continue;
     const title = `${row.plan} ${row.health === 'overdue' ? 'overdue' : 'due'} · ${row.plate}`;
-    await post(queue('work-orders'), now, { title, text: row.reason ?? '', refId: `service-${row.stateId}-${row.cycle}` });
-    await notify({ event: 'service.due', variables: { 'vehicle.registration': row.plate, 'document.name': row.plan, reason: row.reason }, ref: { kind: 'vehicles', id: row.vehicleId } });
+    const refId = `${row.health}-service-${row.stateId}-${row.cycle}`;
+    try {
+      // The office's note once per cycle and stage, even if the messages had to be tried again.
+      if (!(await Message.exists({ refId }))) await post(queue('work-orders'), now, { title, text: row.reason ?? '', refId });
+      // Recorded in the outbox, which retries a failed send itself; only failing to record it gives the claim back.
+      await dispatch({ event: 'service.due', variables: { 'vehicle.registration': row.plate, 'document.name': row.plan, reason: row.reason }, ref: { kind: 'vehicles', id: row.vehicleId } }, { background: true });
+    } catch (err) {
+      const before = taken[field];
+      await ServiceState.updateOne({ _id: row.stateId, [field]: row.cycle }, before === undefined || before === null ? { $unset: { [field]: 1 } } : { $set: { [field]: before } });
+      logger.warn({ err, vehicle: row.plate, plan: row.plan }, 'A service reminder could not be sent; it is tried again on the next run');
+      continue;
+    }
     sent += 1;
   }
   return sent;
