@@ -55,7 +55,8 @@ p.cd-file { font-weight: 620; }
   .cd-stack tr { display: grid; gap: 4px; padding: 10px 12px; border-bottom: 1px solid var(--line-2); }
   .cd-stack tr:last-child { border-bottom: 0; }
   .table-frame .cd-stack td { position: static; display: block; min-width: 0; max-width: none; padding: 0; border: 0; text-align: left; white-space: normal; overflow-wrap: anywhere; }
-  .table-frame .cd-stack td:first-child { font-weight: 620; }
+  .table-frame .cd-stack td:first-child { font-weight: 620; box-shadow: none; }
+  .cd-upload .cd-stack td.num { text-align: left; }
   .table-frame .cd-stack td:empty { display: none; }
   .cd-stack td[data-label]::before { content: attr(data-label) ": "; color: var(--ink-3); font-weight: 400; }
   .cd-columns select { width: 100%; min-width: 0; }
