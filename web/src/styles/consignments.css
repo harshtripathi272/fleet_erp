@@ -130,9 +130,12 @@
 .profit-figures b { font-size: 18px; }
 .profit-loss { color: var(--rust); }
 .profit-warnings { margin: 0; padding-left: 18px; color: var(--ink-2); max-width: 70ch; }
-.profit-tables { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; align-items: start; }
+/* Side by side only where both fit whole: an amount must never be the part that is off to the side. */
+.profit-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(640px, 100%), 1fr)); gap: 16px; align-items: start; }
 .profit-tables > section { display: grid; gap: 8px; min-width: 0; }
 .profit-tables h4 { margin: 0; font-size: 14px; font-weight: 600; }
+/* The first cell of a cost says how it was worked out: it wraps, so its amount stays in view. */
+.profit-tables > section:nth-child(2) td:first-child { white-space: normal; min-width: 16ch; }
 .profit-item td { color: var(--ink-2); padding-left: 24px; }
 .profit-pending h5 { margin: 6px 0 4px; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .profit-budget { margin: 0; max-width: 70ch; color: var(--ink-2); }
