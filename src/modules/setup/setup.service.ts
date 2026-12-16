@@ -1,7 +1,7 @@
 import { randomInt } from 'node:crypto';
 import mongoose from 'mongoose';
 import { MAX_ROWS, companyColumns, importRows, importableMaster } from '../../core/masters/import.js';
-import { readCsv } from './csv.js';
+import { readSheet } from './csv.js';
 import { env } from '../../config/env.js';
 import { ForbiddenError, ValidationError } from '../../core/errors/index.js';
 import { listMasters } from '../../core/masters/registry.js';
@@ -22,7 +22,7 @@ import * as DriverAccess from '../users/driverAccess.service.js';
 import { User } from '../users/user.model.js';
 import { createUser, setPassword } from '../users/users.service.js';
 import { isDeepStrictEqual } from 'node:util';
-import { type Result, applyCompanyFile, applyFile, lastApplied, lastAppliedFile } from './apply.js';
+import { LIST_MASTERS, type Result, applyCompanyFile, applyFile, lastApplied, lastAppliedFile, mayPackage } from './apply.js';
 import { type SampleSize, loadSampleData } from '../meta/sampleData.js';
 import { TARGET_FIELDS, TARGET_NEEDS, deployGuide } from './guide.js';
 import { type RecordsLevel, buildSnapshot, snapshotSummary } from './snapshot.js';
@@ -30,7 +30,7 @@ import { BRAND_FILES, COMPANY_FILE_FORMAT, type CompanyFile, type CompanyFileInp
 import { TARGET_LABEL, TARGET_STATE, TESTED_TARGETS, buildKit, checkKit, kitName } from './kit.js';
 import { companyModels } from '../../core/tenancy/model.js';
 import { copyPurpose, trialEnds as trialEndsOn } from '../../core/tenancy/settings.js';
-import { currentTenant } from '../../core/tenancy/context.js';
+import { LOCK_KEYS, currentTenant, lockedForCompany } from '../../core/tenancy/context.js';
 
 /**
  * The Company kit screen (#76). It starts from this installation, where the company was set up on the usual
@@ -137,7 +137,15 @@ export async function kitOptions() {
       needs: [...new Set(refsOf(d).filter((r) => r.path !== 'branchIds').map((r) => r.target))].filter((t) => t !== d.key),
     })),
     lastApplied: await lastApplied(),
-    packages: env.SETUP_PACKAGES,
+    /** Only where there is something to deploy: a company the platform made runs here already. */
+    packages: mayPackage(),
+    /** What kind of copy this is: only a demonstration copy can be set up as one. */
+    purpose: copyPurpose(),
+    /** Whether people can be e-mailed their invitation, or get a first password to pass on. */
+    emails: (await using('email')).via !== 'simulated',
+    /** What the platform keeps for itself: shown as set, never asked. */
+    locked: LOCK_KEYS.filter((k) => lockedForCompany(k)),
+    allowedAreas: currentTenant().allowedAreas ?? null,
     /** Whether this copy may be cleared from the screen: never a real company's, once it is live. */
     canClear: await mayClear(),
   };
@@ -152,7 +160,7 @@ export function check(input: KitRequest & { finish?: Finish }): { ok: boolean; p
   const parsed = companyFileSchema.safeParse(input.file);
   if (!parsed.success) return { ok: false, problems: parsed.error.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) };
   // The guided set-up asks for what the money screens can't work without; a file for a deployment may bring them as data.
-  const guided = input.finish ? [
+  const guided = input.finish && !lockedForCompany('regional') ? [
     ...(parsed.data.regional.country ? [] : [{ path: 'regional.country', message: 'Choose the country the company works in.' }]),
     ...(parsed.data.regional.baseCurrency ? [] : [{ path: 'regional.baseCurrency', message: 'Choose the currency its books are kept in.' }]),
   ] : [];
@@ -171,7 +179,7 @@ const attachmentsOf = (input: KitRequest) => new Map((input.attachments ?? []).m
 
 /** The zip, when the file is good; otherwise the same answer as check(). */
 export async function kitFromDraft(input: KitRequest) {
-  if (!env.SETUP_PACKAGES) throw new ForbiddenError("This copy doesn't make packages for other companies.");
+  if (!mayPackage()) throw new ForbiddenError("This copy doesn't make packages for other companies.");
   // The guided set-up keeps its files with the draft and doesn't send them again.
   return kit(input.attachments?.length ? input : { ...input, attachments: await draftFiles() });
 }
@@ -215,10 +223,13 @@ export const discardDraft = async () => { await SystemState.deleteMany({ key: { 
 /** What the desks need to offer the set-up: whether this copy has been set up yet, or one is under way. */
 export async function setupStatus() {
   const [company, state, last] = await Promise.all([
-    Company.exists({}), SystemState.findOne({ key: DRAFT }).select('value.finishedAt value.step').lean<{ value?: Draft }>(), lastApplied(),
+    Company.findOne().select('baseCurrencyId countryId').lean<{ baseCurrencyId?: unknown; countryId?: unknown }>(), SystemState.findOne({ key: DRAFT }).select('value.finishedAt value.step').lean<{ value?: Draft }>(), lastApplied(),
   ]);
   return {
-    hasCompany: Boolean(company), applied: Boolean(last), started: Boolean(state?.value), finished: Boolean(state?.value?.finishedAt || last),
+    hasCompany: Boolean(company),
+    // A company nobody has touched: the platform made it with a name and nothing else. The set-up opens by itself for it, once.
+    untouched: !last && !state?.value && !company?.baseCurrencyId && !company?.countryId,
+    applied: Boolean(last), started: Boolean(state?.value), finished: Boolean(state?.value?.finishedAt || last),
     ...installationFacts(),
     appliedAt: last?.at ?? null,
   };
@@ -419,7 +430,7 @@ export function guideFor(input: { file: unknown }) {
  * can be far larger than a request could carry.
  */
 export async function packageCurrent(input: { file: unknown; include?: { records?: RecordsLevel; files?: boolean } }) {
-  if (!env.SETUP_PACKAGES) throw new ForbiddenError("This copy doesn't make packages for other companies.");
+  if (!mayPackage()) throw new ForbiddenError("This copy doesn't make packages for other companies.");
   const level = input.include?.records ?? 'none';
   const attachments = new Map<string, Buffer>((await draftFiles()).map((a) => [a.path, Buffer.from(a.data, 'base64')]));
   for (const a of (await fromInstallation()).attachments) if (!attachments.has(a.path)) attachments.set(a.path, Buffer.from(a.data, 'base64'));
@@ -456,9 +467,15 @@ export async function ratesPreview(input: { provider: string; base: string; code
 export async function checkSheet(input: { master: string; path: string; others?: string[] }) {
   const def = importableMaster(input.master);
   const stored = (await draftFiles()).find((a) => a.path === input.path);
-  if (!stored) return { rows: 0, ready: 0, exists: 0, problems: [] };
-  const rows = readCsv(Buffer.from(stored.data, 'base64').toString('utf8'));
-  const waits = new Set(input.others ?? []);
+  if (!stored) return { rows: 0, ready: 0, exists: 0, problems: [], warnings: [] };
+  const body = Buffer.from(stored.data, 'base64');
+  // An Excel file renamed, or chosen by mistake: read as text it would be one long row of nonsense.
+  if (body.subarray(0, 2).toString('latin1') === 'PK' || body.subarray(0, 4).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0]))) throw new ValidationError('This is an Excel file. Save it as CSV here, or bring it in later under Masters, Company data, which takes Excel.');
+  const { rows, warnings } = readSheet(body.toString('utf8'));
+  const draft = (await SystemState.findOne({ key: DRAFT }).select('value.file.data.sample').lean<{ value?: { file?: { data?: { sample?: string } } } }>())?.value;
+  // The usual lists go in before these records, so a make or a town they bring isn't missing yet.
+  const usualToCome = draft?.file?.data?.sample === 'starter' && (await lastAppliedFile())?.data.sample !== 'starter';
+  const waits = new Set([...(input.others ?? []), ...(usualToCome && !LIST_MASTERS.has(input.master) ? LIST_MASTERS : [])]);
   const company = await Company.findOne().select('baseCurrencyId').lean<{ baseCurrencyId?: unknown }>();
   const problems: { row: number; column: string; message: string }[] = [];
   let ready = 0;
@@ -471,5 +488,5 @@ export async function checkSheet(input: { master: string; path: string; others?:
       else for (const p of r.problems) problems.push({ row: r.row, column: p.column, message: p.message });
     }
   }
-  return { rows: rows.length, ready, exists, problems: problems.slice(0, 200), problemCount: problems.length };
+  return { rows: rows.length, ready, exists, problems: problems.slice(0, 200), problemCount: problems.length, warnings };
 }

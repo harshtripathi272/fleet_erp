@@ -1,5 +1,6 @@
 import { getMaster } from '../../core/masters/registry.js';
 import { Company } from '../company/company.model.js';
+import { lastApplied } from '../setup/apply.js';
 
 /**
  * What a new company still needs before its first trip (issue #45), for the "Set up the company" page.
@@ -37,13 +38,18 @@ export async function readiness() {
     const def = c.master ? getMaster(c.master) : undefined;
     return def ? def.model.countDocuments({ status: 'active', ...(c.filter ?? {}) }) : 0;
   };
-  const checks: { key: string; label: string; why: string; master?: string; required: boolean; count: number; min: number; done: boolean; usual?: boolean }[] = [];
-  for (const c of FIRST) { const n = await count(c); checks.push({ key: c.key, label: c.label, why: c.why, master: c.master, required: c.required, count: n, min: c.min, done: n >= c.min }); }
+  /**
+   * The set-up (#96) was never finished and the company has no currency yet: finishing it brings the currency, the
+   * company's details and the usual lists in one go, so the screens offer that instead of each one by hand.
+   */
+  const needsSetUp = !companyDone && !company?.baseCurrencyId && !(await lastApplied());
+  const checks: { key: string; label: string; why: string; master?: string; required: boolean; count: number; min: number; done: boolean; usual?: boolean; setUp?: boolean }[] = [];
+  for (const c of FIRST) { const n = await count(c); checks.push({ key: c.key, label: c.label, why: c.why, master: c.master, required: c.required, count: n, min: c.min, done: n >= c.min, ...(needsSetUp && n < c.min ? { setUp: true } : {}) }); }
   checks.push({
     key: 'company', label: 'Company details', why: 'Name, base currency and time zone: money and dates depend on them.', master: undefined, required: true,
-    count: companyDone ? 1 : 0, min: 1, done: companyDone,
+    count: companyDone ? 1 : 0, min: 1, done: companyDone, ...(needsSetUp ? { setUp: true } : {}),
   });
-  for (const c of CHECKS) { const n = await count(c); checks.push({ key: c.key, label: c.label, why: c.why, master: c.master, required: c.required, count: n, min: c.min, done: n >= c.min, ...(c.usual ? { usual: true } : {}) }); }
+  for (const c of CHECKS) { const n = await count(c); checks.push({ key: c.key, label: c.label, why: c.why, master: c.master, required: c.required, count: n, min: c.min, done: n >= c.min, ...(c.usual ? { usual: true, ...(needsSetUp && n < c.min ? { setUp: true } : {}) } : {}) }); }
   const missing = checks.filter((c) => c.required && !c.done);
-  return { ready: missing.length === 0, missing: missing.map((c) => c.label), checks, usualListsMissing: checks.some((c) => c.usual && !c.done) };
+  return { ready: missing.length === 0, missing: missing.map((c) => c.label), checks, usualListsMissing: checks.some((c) => c.usual && !c.done), needsSetUp };
 }
