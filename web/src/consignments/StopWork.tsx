@@ -11,7 +11,7 @@ import { byId, measureFuel, round, shortageOf } from "../domain/calc";
 import { w, wl } from "../domain/words";
 import type { DriverDoc, Product, Stop, Trip } from "../domain/types";
 import { Button, Empty, Field, Status, UnitInput } from "../ui/kit";
-import { clockTime, day, hoursText, inBase, num } from "../ui/format";
+import { clockTime, day, fromLocalInput, hoursText, inBase, num } from "../ui/format";
 import { DocHeader, DocPhoto, ReturnDoc, UploadDoc } from "../desks/stages";
 import { usePlacement } from "../desks/usePlacement";
 import { CN_STATUS_LABEL, REFUSAL_OUTCOME, cnStatusTone, maySplit, tripCns, type Cn, type CnLeg, type CnRefusal } from "./model";
@@ -210,10 +210,10 @@ function RecordLeg({ trip, c, leg, kind, onDone }: { trip: Trip; c: Cn; leg: CnL
       }).filter(([, v]) => v !== undefined))),
       ...(photo ? { docId: photo.id } : {}),
       ...(kind === "pickup" && seals.trim() ? { sealNos: seals.split(",").map((s) => s.trim()).filter(Boolean) } : {}),
-      ...(kind === "drop" && (pod.number.trim() || pod.receivedBy.trim()) ? { pod: Object.fromEntries(Object.entries({ number: pod.number.trim() || undefined, receivedBy: pod.receivedBy.trim() || undefined, receivedAt: pod.receivedAt ? new Date(pod.receivedAt).toISOString() : undefined, remarks: pod.remarks.trim() || undefined }).filter(([, v]) => v !== undefined)) } : {}),
+      ...(kind === "drop" && (pod.number.trim() || pod.receivedBy.trim()) ? { pod: Object.fromEntries(Object.entries({ number: pod.number.trim() || undefined, receivedBy: pod.receivedBy.trim() || undefined, receivedAt: pod.receivedAt ? fromLocalInput(pod.receivedAt) : undefined, remarks: pod.remarks.trim() || undefined }).filter(([, v]) => v !== undefined)) } : {}),
       ...(override.trim() ? { override: { reason: override.trim() } } : {}),
       ...(company.custom ? { custom: company.custom } : {}),
-      ...(Object.values(times).some(Boolean) ? { times: Object.fromEntries(Object.entries(times).filter(([, v]) => v).map(([k, v]) => [k, new Date(v).toISOString()])) } : {}),
+      ...(Object.values(times).some(Boolean) ? { times: Object.fromEntries(Object.entries(times).filter(([, v]) => v).map(([k, v]) => [k, fromLocalInput(v)])) } : {}),
       ...(kind === "pickup" && Object.values(loadInfo).some((v) => v.trim()) ? { loading: Object.fromEntries(Object.entries(loadInfo).filter(([, v]) => v.trim()).map(([k, v]) => [k, v.trim()])) } : {}),
     };
     return out;
