@@ -162,6 +162,16 @@ describe('support access', () => {
     const res = await api().post(p(`/tenants/${acmeId}/users/${people[0]!.id}/open`)).set(support).send({ reason: 'Cannot see her trips' });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal((await api().post('/api/v1/vehicle-makes').set({ 'X-Company': 'acme', Authorization: `Bearer ${res.body.data.accessToken}` }).send({ code: 'MAN', name: 'MAN' })).status, 403);
+    // Someone who hasn't chosen their own password yet: the developer sees their screens, never the password form.
+    const roles = (await api().get(p(`/tenants/${acmeId}/roles`)).set(support)).body.data.roles as { id: string; key: string }[];
+    const added = await api().post(p(`/tenants/${acmeId}/users`)).set(admin).send({ name: 'Mary Dispatch', email: 'mary@acme.test', roleIds: [roles.find((r) => r.key === 'operations')!.id], password: 'First-passw0rd' });
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    const maryId = ((await api().get(p(`/tenants/${acmeId}/users`)).set(support)).body.data as { id: string; email: string }[]).find((u) => u.email === 'mary@acme.test')!.id;
+    const mary = await api().post(p(`/tenants/${acmeId}/users/${maryId}/open`)).set(support).send({ reason: 'Her trip list is empty' });
+    assert.equal(mary.status, 200, JSON.stringify(mary.body));
+    const asMary = { 'X-Company': 'acme', Authorization: `Bearer ${mary.body.data.accessToken}` };
+    assert.equal((await api().get('/api/v1/vehicle-makes').set(asMary)).status, 200);
+    assert.equal((await api().get('/api/v1/auth/me').set(asMary)).body.data.notice.support.readOnly, true);
   });
 
   it('the history of its settings: who changed what, from what to what, from the company and from the platform, each once', async () => {

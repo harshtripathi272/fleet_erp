@@ -181,6 +181,20 @@ export async function copyRecords(from: Tenant, to: Tenant, masters: readonly st
 
 export interface PreviewPart { key: string; title: string; items: string[]; empty: string; onByDefault: boolean }
 
+const MONTH = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+/** A regional setting in words: "Dates written DD/MM/YYYY", "Financial year from April". */
+function regionalWords(key: string, value: unknown) {
+  switch (key) {
+    case 'dateFormat': return `Dates written ${String(value)}`;
+    case 'fiscalYearStartMonth': return `Financial year from ${MONTH[Number(value) - 1] ?? String(value)}`;
+    case 'timezone': return `Time zone ${String(value)}`;
+    case 'timeFormat': return value === '12h' ? '12-hour clock' : '24-hour clock';
+    case 'firstDayOfWeek': return `Weeks start on ${String(value).replace(/^./, (c) => c.toUpperCase())}`;
+    case 'phoneCountryCode': return `Phone numbers ${String(value)}`;
+    default: return `${key.replace(/([A-Z])/g, ' $1').toLowerCase().replace(/^./, (c) => c.toUpperCase())}: ${String(value)}`;
+  }
+}
+
 const names = (rows: Plain[]) => rows.map(nameOf).sort((a, b) => a.localeCompare(b));
 
 /** What starting a company from this one would copy, part by part, in words, and what never travels. */
@@ -224,7 +238,7 @@ export async function modelPreview(tenant: Tenant) {
       { key: 'approvals', title: 'Approval policies', items: names(approvals), empty: 'None', onByDefault: true },
       { key: 'documents', title: 'Document types', items: [...names(documentTypes), ...names(cargoDocs).map((n) => `${n} (consignments)`), ...names(podTypes).map((n) => `${n} (delivery proof)`)], empty: 'None', onByDefault: true },
       { key: 'messages', title: 'Message templates and when they are sent', items: [`${templates.length} message template${templates.length === 1 ? '' : 's'}`, `${rules.length} notification rule${rules.length === 1 ? '' : 's'}`], empty: 'None', onByDefault: true },
-      { key: 'regional', title: 'Regional settings', items: Object.entries(f.regional ?? {}).filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => `${k.replace(/([A-Z])/g, ' $1').toLowerCase()}: ${String(v)}`), empty: 'The country\'s', onByDefault: true },
+      { key: 'regional', title: 'Regional settings', items: Object.entries(f.regional ?? {}).filter(([, v]) => v !== null && v !== undefined && v !== '').map(([k, v]) => regionalWords(k, v)), empty: 'The country\'s', onByDefault: true },
       { key: 'rules', title: 'Which connections it may use, and self sign-up', items: [...Object.keys(f.connectionRules ?? {}).map((k) => `Rules for ${k}`), ...(f.selfSignUp ? ['Self sign-up on'] : [])], empty: 'No rules', onByDefault: true },
       { key: 'brand', title: 'Brand: product name, logo, colours and watermark', items: [f.brand?.productName ? `Product name ${String(f.brand.productName)}` : '', ...Object.keys((f.brand?.files ?? {}) as Plain).map((k) => `The ${k.replace(/([A-Z])/g, ' $1').toLowerCase()}`)].filter(Boolean), empty: 'None', onByDefault: false },
     ];

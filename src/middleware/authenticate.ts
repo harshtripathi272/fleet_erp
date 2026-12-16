@@ -37,7 +37,8 @@ export const authenticate: RequestHandler = Object.assign<RequestHandler, { meta
     throw new ForbiddenError('This is a read-only support view: nothing can be changed. Open it with changes allowed from the platform if you need to.');
   }
   // Enforced here, not only on the screen: until it's replaced, a password someone else knows opens nothing but the sign-in routes.
-  if (user.mustChangePassword && !req.originalUrl.startsWith('/api/v1/auth/')) throw new ForbiddenError('Choose a new password first');
+  // Not for a developer's support access: the developer isn't the person, and never chooses their password.
+  if (user.mustChangePassword && !support && !req.originalUrl.startsWith('/api/v1/auth/')) throw new ForbiddenError('Choose a new password first');
   const roles = await Role.find({ _id: { $in: user.roleIds ?? [] }, status: 'active' }).select('key permissions').lean();
   const permissions = roles.flatMap((r) => (r.permissions ?? []).map((p) => ({ resource: p.resource, actions: [...p.actions] })));
   req.auth = {
