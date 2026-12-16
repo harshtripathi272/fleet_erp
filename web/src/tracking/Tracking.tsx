@@ -98,9 +98,10 @@ export default function Tracking({ tripId }: { tripId: string }) {
       const stops = trip.stops
         .filter((s, i) => i === 0 || s.kind !== "end" || s.placeId !== trip.stops[i - 1].placeId)
         .map((s) => {
-          const p = byId(data.places, s.placeId)!;
-          return { type: "Feature" as const, properties: { name: p.name, kind: s.kind }, geometry: { type: "Point" as const, coordinates: [p.lng, p.lat] } };
-        });
+          const p = byId(data.places, s.placeId);
+          return { type: "Feature" as const, properties: { name: p?.name ?? "", kind: s.kind }, geometry: { type: "Point" as const, coordinates: [p?.lng ?? 0, p?.lat ?? 0] } };
+        })
+        .filter((f) => f.geometry.coordinates.some(Boolean));
       m.addSource("stops", { type: "geojson", data: { type: "FeatureCollection", features: stops } });
       m.addLayer({
         id: "stops",

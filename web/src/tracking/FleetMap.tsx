@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useApp } from "../store";
-import { byId, positionAt, tripShape } from "../domain/calc";
+import { hasPoint, byId, positionAt, tripShape } from "../domain/calc";
 import { activeTrip } from "../domain/helpers";
 
 /** All active trips on one drawn map of the region. */
@@ -12,7 +12,7 @@ export function FleetMap({ onTrip }: { onTrip: (id: string) => void }) {
   // Framed on where trucks are and go now; with nothing under way, on every place. A place with no position recorded
   // sits at 0, 0, off the coast of Africa, and would shrink everything else into a corner (#312).
   const inUse = new Set([...data.trips.filter(activeTrip).flatMap((t) => t.stops.map((s) => s.placeId)), ...data.trucks.map((t) => t.placeId)]);
-  const located = data.places.filter((p) => p.lat || p.lng);
+  const located = data.places.filter(hasPoint);
   const used = located.filter((p) => inUse.has(p.id));
   const shown = used.length > 1 ? used : located;
   const frame = shown.map((p) => p.id).join();
@@ -100,6 +100,7 @@ export function FleetMap({ onTrip }: { onTrip: (id: string) => void }) {
       })}
       {trips.map((t) => {
         const pos = positionAt(data, t, t.tracking?.km ?? 0);
+        if (!pos.lat && !pos.lng) return null;
         const [x, y] = view(pos.lng, pos.lat);
         const truck = byId(data.trucks, t.truckId);
         return (

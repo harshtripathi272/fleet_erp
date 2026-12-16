@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { useApp } from "../store";
-import { byId, legLoaded, legShape, positionAt } from "../domain/calc";
+import { hasPoint, byId, legLoaded, legShape, positionAt } from "../domain/calc";
 import type { StopKind, Trip } from "../domain/types";
 
 interface StopLike {
@@ -17,7 +17,7 @@ export function MiniRoute({ stops, trip, height = 150 }: { stops: StopLike[]; tr
     const pts = legs.flatMap((l) => l.shape);
     for (const s of stops) {
       const p = byId(data.places, s.placeId);
-      if (p) pts.push([p.lng, p.lat]);
+      if (hasPoint(p)) pts.push([p.lng, p.lat]);
     }
     if (!pts.length) return null;
     const lats = pts.map((p) => p[1]);
@@ -58,7 +58,7 @@ export function MiniRoute({ stops, trip, height = 150 }: { stops: StopLike[]; tr
       ))}
       {stops.map((s, i) => {
         const place = byId(data.places, s.placeId);
-        if (!place || seen.has(s.placeId + s.kind)) return null;
+        if (!hasPoint(place) || seen.has(s.placeId + s.kind)) return null;
         seen.add(s.placeId + s.kind);
         const [x, y] = drawn.project([place.lng, place.lat]);
         const major = s.kind !== "via" && s.kind !== "border";
@@ -75,7 +75,7 @@ export function MiniRoute({ stops, trip, height = 150 }: { stops: StopLike[]; tr
           </g>
         );
       })}
-      {truck && (
+      {truck && (truck.lat || truck.lng) && (
         <g transform={`translate(${drawn.project([truck.lng, truck.lat]).join(" ")})`} className="mr-truck">
           <circle r="10" className="mr-truck-halo" />
           <circle r="5.5" className="mr-truck-dot" />
