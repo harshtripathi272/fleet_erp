@@ -2,10 +2,13 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Empty, Field, Modal, SaveBar, Segmented, SettingRow, SettingsSection, Status, Switch } from "../ui/kit";
 import {
-  appAddress, call, download, LIMIT_WORDS, LOCK_WORDS, may, openCompany, PURPOSE, STANDING, when,
+  appAddress, call, download, LIMIT_WORDS, LOCK_WORDS, may, PURPOSE, STANDING, when,
   type Banner, type Company, type Developer, type LimitKey, type LockKey, type Purpose, type Standing,
 } from "./api";
 import { CompanySettings, type Bundle } from "./CompanySettings";
+import { SettingsHistory } from "./History";
+import { ModelSection } from "./Models";
+import { OpenSupport, SupportAccessList } from "./Support";
 import { PlatformTable, useTabInView } from "./Table";
 import { useLeave, useUnsaved } from "./unsaved";
 
@@ -15,9 +18,9 @@ import { useLeave, useUnsaved } from "./unsaved";
  * records and activity, jobs, and its database. What a developer can change follows their platform role.
  */
 
-type Tab = "overview" | "onboarding" | "access" | "settings" | "people" | "roles" | "connections" | "records" | "jobs" | "database";
+type Tab = "overview" | "onboarding" | "access" | "settings" | "history" | "people" | "roles" | "connections" | "records" | "jobs" | "database";
 const TABS: [Tab, string][] = [
-  ["overview", "Overview"], ["onboarding", "Getting started"], ["access", "Plan and access"], ["settings", "Settings"], ["people", "People"], ["roles", "Roles"],
+  ["overview", "Overview"], ["onboarding", "Getting started"], ["access", "Plan and access"], ["settings", "Settings"], ["history", "Settings history"], ["people", "People"], ["roles", "Roles"],
   ["connections", "Connections"], ["records", "Records and activity"], ["jobs", "Jobs"], ["database", "Database"],
 ];
 
@@ -44,7 +47,7 @@ export function CompanyPage({ id, developer, onBack }: { id: string; developer: 
       <div className="platform-crumbs"><Button size="sm" tone="quiet" onClick={() => leave(onBack)}>All companies</Button></div>
       <h1>{c.name}</h1>
       <p className="platform-subline">
-        <span className="mono">{c.slug}</span> · <Status tone={standingTone(c.status)}>{STANDING[c.status]}</Status> · {PURPOSE[c.settings.copyPurpose]}
+        <span className="mono">{c.slug}</span> · <Status tone={standingTone(c.status)}>{STANDING[c.status]}</Status> · {PURPOSE[c.settings.copyPurpose]}{c.model ? " · model company" : ""}
         {c.plan ? ` · plan ${c.plan}` : ""}{c.database ? ` · own database ${c.database}` : ""}
       </p>
       <nav ref={tabs} className="platform-tabs" aria-label="Company sections">
@@ -56,6 +59,7 @@ export function CompanyPage({ id, developer, onBack }: { id: string; developer: 
       {tab === "onboarding" && <Onboarding c={c} dev={developer} />}
       {tab === "access" && <Access c={c} dev={developer} />}
       {tab === "settings" && <CompanySettings c={c} dev={developer} />}
+      {tab === "history" && <SettingsHistory c={c} />}
       {tab === "people" && <People c={c} dev={developer} />}
       {tab === "roles" && <Roles c={c} dev={developer} />}
       {tab === "connections" && <Connections c={c} dev={developer} />}
@@ -77,17 +81,19 @@ function Overview({ c, dev, onTab }: { c: Company; dev: Developer; onTab: (t: Ta
   const refresh = useRefresh(c);
   const [logins, setLogins] = useState<{ role: string; login: string; password: string }[] | null>(null);
   const [asking, setAsking] = useState(false);
-  const open = useMutation({ mutationFn: () => call<{ company: string; accessToken: string; refreshToken: string }>(`/tenants/${c.id}/support-session`, { method: "POST" }), onSuccess: openCompany });
+  const [opening, setOpening] = useState(false);
+  const [opened, setOpened] = useState("");
   const reset = useMutation({ mutationFn: () => call<{ logins?: typeof logins }>(`/tenants/${c.id}/reset-demo`, { method: "POST" }), onSuccess: (r) => { setAsking(false); setLogins(r.logins ?? []); refresh(); } });
   const used: [LimitKey, number][] = [["users", c.counts.users], ["vehicles", c.counts.trucks], ["drivers", c.counts.drivers], ["branches", c.counts.branches]];
   return (
     <div className="platform-page">
       <div className="platform-actions">
-        {may(dev, "support") && <Button busy={open.isPending} disabled={c.status === "suspended"} onClick={() => open.mutate()}>Open as its Owner</Button>}
+        {may(dev, "support") && <Button disabled={c.status === "suspended"} onClick={() => setOpening(true)}>Open as its Owner</Button>}
         {may(dev, "admin") && c.settings.copyPurpose === "demo" && <Button disabled={c.status !== "active"} onClick={() => setAsking(true)}>Reset the demonstration</Button>}
       </div>
-      <Problem error={open.error ?? reset.error} />
-      {open.isSuccess && <Note>Opened in a new tab as the Owner. The company's log records it.</Note>}
+      <Problem error={reset.error} />
+      {opened && <Note>{opened}</Note>}
+      {opening && <OpenSupport c={c} dev={dev} onClose={() => setOpening(false)} onOpened={setOpened} />}
       {c.attention.length > 0 && (
         <SettingsSection title="Needs attention" description="Worked out from its records each time the page opens.">
           {c.attention.map((a) => (
@@ -121,6 +127,8 @@ function Overview({ c, dev, onTab }: { c: Company; dev: Developer; onTab: (t: Ta
         <SettingRow title="Trips">{c.counts.trips} ({c.counts.tripsOpen} under way)</SettingRow>
       </SettingsSection>
       {c.notes && <SettingsSection title="Notes"><p className="platform-text">{c.notes}</p></SettingsSection>}
+      <ModelSection c={c} dev={dev} />
+      <SupportAccessList c={c} dev={dev} />
       {logins && (
         <>
           <h3>Sign-ins after the reset</h3>
@@ -328,12 +336,12 @@ function People({ c, dev }: { c: Company; dev: Developer }) {
   const act = useMutation({
     mutationFn: ({ user, path, body }: { user: Person; path: string; body?: Plain }) => call<{ company?: string; accessToken?: string; refreshToken?: string }>(`/tenants/${c.id}/users/${user.id}/${path}`, { method: "POST", body: body ?? {} }),
     onSuccess: (r, v) => {
-      if (v.path === "open") { openCompany(r as { company: string; accessToken: string; refreshToken: string }); setMessage(`Opened as ${v.user.email} in a new tab.`); }
-      else setMessage({ password: `New password set for ${v.user.email}; they choose their own at their next sign-in.`, unlock: `${v.user.email} can sign in again.`, "sign-out": `${v.user.email} is signed out everywhere.`, status: `${v.user.email} switched ${v.body?.status === "active" ? "on" : "off"}.`, roles: `Roles changed for ${v.user.email}.` }[v.path] ?? "Done.");
+      setMessage({ password: `New password set for ${v.user.email}; they choose their own at their next sign-in.`, unlock: `${v.user.email} can sign in again.`, "sign-out": `${v.user.email} is signed out everywhere.`, status: `${v.user.email} switched ${v.body?.status === "active" ? "on" : "off"}.`, roles: `Roles changed for ${v.user.email}.` }[v.path] ?? "Done.");
       setEditing(null); setPassword(""); reload();
     },
   });
   const [editing, setEditing] = useState<{ user: Person; what: "password" | "roles" } | null>(null);
+  const [openingAs, setOpeningAs] = useState<Person | null>(null);
   const [password, setPassword] = useState("");
   const [roleIds, setRoleIds] = useState<string[]>([]);
   const [adding, setAdding] = useState(false);
@@ -345,6 +353,7 @@ function People({ c, dev }: { c: Company; dev: Developer }) {
       <div className="platform-actions">{may(dev, "admin") && <Button tone="primary" onClick={() => setAdding(true)}>Add a person</Button>}</div>
       {message && <Note>{message}</Note>}
       <Problem error={act.error ?? people.error} />
+      {openingAs && <OpenSupport c={c} dev={dev} person={openingAs} onClose={() => setOpeningAs(null)} onOpened={setMessage} />}
       {!people.data?.length ? <Empty title="Nobody yet" /> : (
         <PlatformTable>
             <thead><tr><th>Name</th><th>E-mail</th><th>Roles</th><th>Standing</th><th>Last sign-in</th><th /></tr></thead>
@@ -357,7 +366,7 @@ function People({ c, dev }: { c: Company; dev: Developer }) {
                   <td>{u.status === "active" ? (u.locked ? <Status tone="bad">Locked</Status> : <Status tone="ok">Active</Status>) : <Status tone="mute">Switched off</Status>}{u.mustChangePassword ? <span className="muted"> · new password due</span> : null}</td>
                   <td>{when(u.lastLoginAt)}</td>
                   <td className="right platform-row-actions">
-                    {may(dev, "support") && u.status === "active" && <Button size="sm" disabled={c.status === "suspended"} onClick={() => act.mutate({ user: u, path: "open" })}>Open as</Button>}
+                    {may(dev, "support") && u.status === "active" && <Button size="sm" disabled={c.status === "suspended"} onClick={() => setOpeningAs(u)}>Open as</Button>}
                     {may(dev, "support") && <Button size="sm" onClick={() => setEditing({ user: u, what: "password" })}>Set password</Button>}
                     {may(dev, "support") && u.locked && <Button size="sm" onClick={() => act.mutate({ user: u, path: "unlock" })}>Unlock</Button>}
                     {may(dev, "support") && <Button size="sm" onClick={() => act.mutate({ user: u, path: "sign-out" })}>Sign out</Button>}

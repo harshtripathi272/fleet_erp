@@ -334,8 +334,10 @@
 }
 .platform-inline-control {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+  min-width: 0;
 }
 .platform-dirty {
   color: var(--ink-3);
@@ -428,4 +430,90 @@
 .platform-page .settings-section h3,
 .platform-sections .settings-section h3 {
   margin-top: 0;
+}
+/* Picking companies in the list, to change several at once. */
+.platform-table .table .platform-pick {
+  width: 36px;
+  padding-right: 0;
+}
+.platform-pick input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  vertical-align: middle;
+}
+.platform-table .table tr.is-picked td {
+  background: var(--pine-50);
+}
+.platform-picked {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin: 0 0 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--pine-200);
+  border-radius: 8px;
+  background: var(--pine-50);
+}
+.platform-picked > span {
+  margin-right: auto;
+  font-weight: 600;
+}
+/* Changes "from → to" and what a copy holds: lists that wrap, inside cells that otherwise stay on one line. */
+.platform-table .table td.platform-changes {
+  min-width: 220px;
+  max-width: 520px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.platform-changes ul,
+.platform-steps {
+  margin: 0;
+  padding-left: 18px;
+}
+.platform-changes li + li,
+.platform-steps li + li {
+  margin-top: 2px;
+}
+.platform-change-path {
+  color: var(--ink-3);
+}
+.platform-steps .is-bad {
+  color: var(--rust);
+}
+.platform-copy {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+.platform-copy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.platform-copy-row > div {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.platform-copy-row > :last-child {
+  flex: none;
+}
+.platform-copy-items {
+  display: block;
+  color: var(--ink-3);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 900px) {
+  .platform-stack .table td.platform-pick {
+    justify-content: flex-start;
+  }
+  .platform-table .table td.platform-changes {
+    max-width: none;
+  }
 }

@@ -25,7 +25,7 @@ export interface Me {
   /** Whether this installation allows the simulators (simulated phones, drive and camera). */
   simulators: boolean;
   /** What the platform tells the company: notices, and why nothing can be changed right now. */
-  notice?: { banners: { text: string; tone: "info" | "warning" }[]; readOnly: string | null };
+  notice?: { banners: { text: string; tone: "info" | "warning" }[]; readOnly: string | null; support?: { developerEmail: string; readOnly: boolean } | null };
 }
 
 export const can = (me: Me | undefined, resource: string, action: string) =>
@@ -83,7 +83,8 @@ export function useMay() {
 interface MeResponse { notice?: Me["notice"]; simulators?: boolean; user: { id: string; name: string; email: string; driverId?: string; mustChangePassword?: boolean }; roles: { key: string; permissions: Permission[] }[] }
 const toMe = (r: MeResponse): Me => ({
   id: r.user.id, name: r.user.name, email: r.user.email, driverId: r.user.driverId ?? undefined, simulators: r.simulators !== false, notice: r.notice,
-  mustChangePassword: Boolean(r.user.mustChangePassword),
+  // A platform developer's support sign-in never chooses the person's password.
+  mustChangePassword: Boolean(r.user.mustChangePassword) && !r.notice?.support,
   roles: r.roles.map((x) => x.key), permissions: r.roles.flatMap((x) => x.permissions ?? []),
 });
 
