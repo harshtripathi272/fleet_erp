@@ -103,6 +103,9 @@ export function useCheck(file: Rec | null, finish: Finish, extra: unknown, body?
 
 /* ---------- Small parts the steps share ---------- */
 
+/** What's wrong with a field, in its hint's place: red, so it doesn't pass for the hint. */
+export const bad = (problem: string | undefined) => (problem ? <span className="su-bad-text">{problem}</span> : undefined);
+
 /** Copies text, also where the browser's clipboard is closed to the page, as on a plain http address. */
 export async function copyText(text: string): Promise<boolean> {
   try {

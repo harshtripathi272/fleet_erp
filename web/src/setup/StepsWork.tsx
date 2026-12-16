@@ -7,7 +7,7 @@ import { CARGO_KINDS, DUE_SOON, NUMBERS, NumberRow, OUTCOMES, PERIODS } from "..
 import { DesksEditor, type DeskSetup } from "../masters/DesksEditor";
 import { PermissionMatrix } from "../masters/PermissionMatrix";
 import { Button, ChoiceChips, Drawer, Field, FieldGroup, Segmented, SettingRow, SettingsSection, Switch } from "../ui/kit";
-import { LockedNote, RemoveButton, useSetUp, withValue } from "./context";
+import { bad, LockedNote, RemoveButton, useSetUp, withValue } from "./context";
 
 /* ---------- How you work ---------- */
 
@@ -222,14 +222,14 @@ export function PeopleStep() {
       <SettingsSection title="The owner" description={file.owner?.email === me.email ? "Full access to everything. More owners can be added later under Masters, Users." : "Full access to everything. If they have no sign-in yet, they get an e-mail to choose a password."}>
         <div className="su-pad grid-2">
           <Field label="Name"><input className="input" value={String(file.owner?.name ?? "")} onChange={(e) => set("owner.name", e.target.value)} /></Field>
-          <Field label="E-mail *" hint={err("owner.email") ?? (file.owner?.email === me.email ? "That's you, signed in now." : undefined)}><input className="input" type="email" value={String(file.owner?.email ?? "")} onChange={(e) => set("owner.email", e.target.value.trim().toLowerCase())} /></Field>
+          <Field label="E-mail *" hint={bad(err("owner.email")) ?? (file.owner?.email === me.email ? "That's you, signed in now." : undefined)}><input className="input" type="email" value={String(file.owner?.email ?? "")} onChange={(e) => set("owner.email", e.target.value.trim().toLowerCase())} /></Field>
         </div>
       </SettingsSection>
 
       <SettingsSection title="Staff" description={<>{`Everyone else who works at a desk. ${invited} Drivers aren't added here: they're records of their own, added once the set-up is done.`}{err("staff", true) && <span className="su-bad-text">{err("staff", true)}</span>}</>}>
         {staff.length > 0 && (
           <div className="cust-table-wrap su-table">
-            <table className="cust-table su-people">
+            <table className="cust-table su-people su-cards">
               <thead><tr><th>Name</th><th>E-mail</th><th>Phone</th><th>Roles</th><th aria-label="Remove" /></tr></thead>
               <tbody>
                 {staff.map((p, i) => {
@@ -240,10 +240,10 @@ export function PeopleStep() {
                   const noRole = !((p.roles ?? []) as string[]).length;
                   return (
                     <tr key={i}>
-                      <td><input className="input" aria-label={`Name of person ${i + 1}`} value={String(p.name ?? "")} onChange={(e) => setPerson(i, { name: e.target.value })} /></td>
-                      <td><input className={`input ${badEmail ? "su-bad" : ""}`} aria-label={`E-mail of person ${i + 1}`} aria-invalid={Boolean(badEmail)} type="email" value={email} onChange={(e) => setPerson(i, { email: e.target.value.trim().toLowerCase() })} />{badEmail && <span className="su-bad-text">{badEmail}</span>}</td>
-                      <td><input className={`input ${badPhone ? "su-bad" : ""}`} aria-label={`Phone of person ${i + 1}`} aria-invalid={Boolean(badPhone)} value={String(p.phone ?? "")} placeholder={`${String(file.regional?.style?.phoneCountryCode ?? "+260")}…`} onChange={(e) => setPerson(i, { phone: e.target.value.replace(/[\s()-]/g, "") || undefined })} />{badPhone && <span className="su-bad-text">{badPhone}</span>}</td>
-                      <td><ChoiceChips label={`Roles of person ${i + 1}`} options={options} value={(p.roles ?? []) as string[]} onChange={(next) => setPerson(i, { roles: next })} />{noRole && <span className="muted small">With no role, they can sign in but not see or do anything.</span>}</td>
+                      <td data-label="Name"><input className="input" aria-label={`Name of person ${i + 1}`} value={String(p.name ?? "")} onChange={(e) => setPerson(i, { name: e.target.value || undefined })} /></td>
+                      <td data-label="E-mail"><input className={`input ${badEmail ? "su-bad" : ""}`} aria-label={`E-mail of person ${i + 1}`} aria-invalid={Boolean(badEmail)} type="email" value={email} onChange={(e) => setPerson(i, { email: e.target.value.trim().toLowerCase() })} />{badEmail && <span className="su-bad-text">{badEmail}</span>}</td>
+                      <td data-label="Phone"><input className={`input ${badPhone ? "su-bad" : ""}`} aria-label={`Phone of person ${i + 1}`} aria-invalid={Boolean(badPhone)} value={String(p.phone ?? "")} placeholder={`${String(file.regional?.style?.phoneCountryCode ?? "+260")}…`} onChange={(e) => setPerson(i, { phone: e.target.value.replace(/[\s()-]/g, "") || undefined })} />{badPhone && <span className="su-bad-text">{badPhone}</span>}</td>
+                      <td data-label="Roles"><ChoiceChips label={`Roles of person ${i + 1}`} options={options} value={(p.roles ?? []) as string[]} onChange={(next) => setPerson(i, { roles: next })} />{noRole && <span className="muted small">With no role, they can sign in but not see or do anything.</span>}</td>
                       <td><Button size="sm" tone="quiet" aria-label={`Remove ${String(p.name || p.email || `person ${i + 1}`)}`} onClick={() => set("staff", staff.filter((_, j) => j !== i))}>Remove</Button></td>
                     </tr>
                   );
@@ -253,12 +253,12 @@ export function PeopleStep() {
           </div>
         )}
         <div className="su-pad su-actions">
-          <Button onClick={() => set("staff", [...staff, { name: "", email: "", roles: [] }])}><Plus size={15} /> Add someone</Button>
+          <Button onClick={() => set("staff", [...staff, { email: "", roles: [] }])}><Plus size={15} /> Add someone</Button>
           <Button tone="quiet" onClick={() => setPasting(true)}>Paste a list</Button>
         </div>
       </SettingsSection>
 
-      <SettingsSection title="Roles" description="Owner, Administrator, Operations, Finance and Viewer come with every copy. Add one when someone's job doesn't fit them, like a workshop manager.">
+      <SettingsSection title="Roles" description="Owner, Administrator, Operations, Finance and Viewer come with the app. Add one when someone's job doesn't fit them, like a workshop manager.">
         {rolesLocked && <p className="su-note">The company's own roles are set by whoever runs the app for it, so none can be added here. Ask them for a change.</p>}
         {(roles.data ?? []).filter((r) => r.isSystem).map((r) => (
           <SettingRow key={String(r.key)} title={String(r.name)} description={String(r.description ?? "")}><span className="setting-fixed">Built in</span></SettingRow>
@@ -309,14 +309,14 @@ function PasteList({ options, existing, onClose, onAdd }: { options: { value: st
   const usable = rows.filter((p) => !p.problem);
   return (
     <Drawer open title="Paste a list of people" onClose={onClose} width={620}
-      footer={<><Button tone="quiet" onClick={onClose}>Cancel</Button><Button tone="primary" disabled={!usable.length} onClick={() => onAdd(usable.map((p) => ({ name: p.name ?? "", email: p.email!, roles: p.role ? [p.role.value] : [] })))}>Add {usable.length || ""} {usable.length === 1 ? "person" : "people"}</Button></>}>
+      footer={<><Button tone="quiet" onClick={onClose}>Cancel</Button><Button tone="primary" disabled={!usable.length} onClick={() => onAdd(usable.map((p) => ({ ...(p.name ? { name: p.name } : {}), email: p.email!, roles: p.role ? [p.role.value] : [] })))}>Add {usable.length || ""} {usable.length === 1 ? "person" : "people"}</Button></>}>
       <div className="su-stack">
         <Field label="One person per line" hint="Name, e-mail and role, from a spreadsheet or typed. Only the e-mail is needed.">
           <textarea className="input" rows={7} autoFocus value={text} onChange={(e) => setText(e.target.value)} placeholder={"Grace Banda, grace@acme.example, Operations\nJohn Phiri, john@acme.example, Finance"} />
         </Field>
         {parsed.length > 0 && (
           <div className="cust-table-wrap">
-            <table className="cust-table">
+            <table className="cust-table su-wrapped">
               <thead><tr><th>Name</th><th>E-mail</th><th>Role</th></tr></thead>
               <tbody>{rows.map((p, i) => (
                 <tr key={i}>

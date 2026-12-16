@@ -8,7 +8,7 @@ import { useAreaList } from "../api/areas";
 import { asJpegOnWhite } from "../masters/BrandUpload";
 import { Button, Field, Segmented, SettingRow, SettingsSection, Status, Switch } from "../ui/kit";
 import { COUNTRIES, CURRENCIES, countryOf, guessCountry } from "./countries";
-import { FileDrop, LockedNote, RemoveButton, useSetUp, withValue, type KitInfo } from "./context";
+import { bad, FileDrop, LockedNote, RemoveButton, useSetUp, withValue, type KitInfo } from "./context";
 
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const TIME_ZONES: string[] = (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.("timeZone") ?? ["UTC"];
@@ -96,6 +96,7 @@ export function StartStep({ hasCompany }: { hasCompany: boolean }) {
   const purpose = String(file.purpose ?? "real");
   const own = String(info.file.company?.tradingName ?? info.file.company?.legalName ?? "this copy");
   const regionLocked = info.locked.includes("regional");
+  const changedHere = useMemo(() => JSON.stringify(file) !== JSON.stringify(firstFile(info, me, hasCompany)), [file, info, me, hasCompany]);
   const demoCopy = info.purpose === "demo";
   const pickPurpose = (next: string) => {
     let out = withValue(file, "purpose", next);
@@ -138,8 +139,8 @@ export function StartStep({ hasCompany }: { hasCompany: boolean }) {
               <LegalName />
               {regionLocked ? <p className="su-note">Its country and currency are set by whoever runs the app for this company.</p> : (
                 <>
-                  <Field label="Country *" hint={err("regional.country") ?? "Sets the time zone, and how dates, numbers and phone numbers are written."}><CountrySelect /></Field>
-                  <Field label="Currency *" hint={err("regional.baseCurrency") ?? "The one its books are kept in. Others are added on the Region step."}><CurrencySelect /></Field>
+                  <Field label="Country *" hint={bad(err("regional.country")) ?? "Sets the time zone, and how dates, numbers and phone numbers are written."}><CountrySelect /></Field>
+                  <Field label="Currency *" hint={bad(err("regional.baseCurrency")) ?? "The one its books are kept in. Others are added on the Region step."}><CurrencySelect /></Field>
                 </>
               )}
             </div>
@@ -157,7 +158,7 @@ export function StartStep({ hasCompany }: { hasCompany: boolean }) {
             <RemoveButton size="md" label="Start clean" what="with an empty set-up" detail="What's filled in here is cleared." onRemove={() => start("blank")} />
           </SettingRow>
         )}
-        {hasCompany && (
+        {hasCompany && (info.packages || changedHere) && (
           <SettingRow title={info.packages ? "This copy's settings" : `What ${own} uses now`} description={info.packages ? `Fill every step with what ${own} uses now, and change what's different.` : "Drops what's been changed here, and fills every step with what's in use."}>
             <RemoveButton size="md" label={info.packages ? "Use this copy's" : "Start again"} what="from what's in use now" detail="What's been changed here is lost." onRemove={() => start("here")} />
           </SettingRow>
@@ -184,13 +185,14 @@ function Choice({ on, onPick, title, text }: { on: boolean; onPick: () => void; 
 
 /** Changes a name, and the short name with it until someone sets that. */
 function useNames() {
-  const { file, replace } = useSetUp();
+  const { file, replace, info } = useSetUp();
   const c = (file.company ?? {}) as Rec;
   // The short name follows the company's name until someone changes it.
-  const followsName = !c.key || c.key === shortNameOf(String(c.tradingName || c.legalName || ""));
+  const followsName = !c.key || c.key === "company" || c.key === shortNameOf(String(c.tradingName || c.legalName || ""));
   const setName = (path: "legalName" | "tradingName", value: string) => {
     let next = withValue(file, `company.${path}`, value);
-    if (followsName) next = withValue(next, "company.key", shortNameOf(String(next.company.tradingName || next.company.legalName || "")));
+    // Where the short name isn't asked for, it never goes missing: an empty legal name is the one thing to fix.
+    if (followsName) next = withValue(next, "company.key", shortNameOf(String(next.company.tradingName || next.company.legalName || "")) || (info.packages ? "" : "company"));
     replace(next);
   };
   return { c, setName };
@@ -198,7 +200,7 @@ function useNames() {
 function LegalName() {
   const { err } = useSetUp();
   const { c, setName } = useNames();
-  return <Field label="Legal name *" hint={err("company.legalName") ?? "As registered. It goes on trip sheets, statements and invoices."}><input className="input" autoFocus value={String(c.legalName ?? "")} onChange={(e) => setName("legalName", e.target.value)} placeholder="Acme Haulage Limited" /></Field>;
+  return <Field label="Legal name *" hint={bad(err("company.legalName")) ?? "As registered. It goes on trip sheets, statements and invoices."}><input className="input" autoFocus value={String(c.legalName ?? "")} onChange={(e) => setName("legalName", e.target.value)} placeholder="Acme Haulage Limited" /></Field>;
 }
 
 export function CompanyStep() {
@@ -214,25 +216,25 @@ export function CompanyStep() {
       <SettingsSection title="Names" description="The legal name goes on trip sheets, statements and invoices. The trading name is what people call the company.">
         <div className="su-pad grid-2">
           <LegalName />
-          <Field label="Trading name" hint={err("company.tradingName") ?? "Leave empty if it's the same."}><input className="input" value={String(c.tradingName ?? "")} onChange={(e) => setName("tradingName", e.target.value)} placeholder="Acme Haulage" /></Field>
+          <Field label="Trading name" hint={bad(err("company.tradingName")) ?? "Leave empty if it's the same."}><input className="input" value={String(c.tradingName ?? "")} onChange={(e) => setName("tradingName", e.target.value)} placeholder="Acme Haulage" /></Field>
           {/* A company that runs here already has no servers or package of its own to name. */}
-          {(info.packages || err("company.key")) && <Field label="Short name *" hint={err("company.key") ?? "Used for its servers, storage and the package's file name. Made from the name; change it if you like."}>
+          {(info.packages || err("company.key")) && <Field label="Short name *" hint={bad(err("company.key")) ?? "Used for its servers, storage and the package's file name. Made from the name; change it if you like."}>
             <input className="input su-mono" value={String(c.key ?? "")} onChange={(e) => set("company.key", e.target.value.toLowerCase())} placeholder="acme-haulage" />
           </Field>}
         </div>
       </SettingsSection>
       <SettingsSection title="Registration" description="Printed on invoices and statements where the law asks for them. Both can wait.">
         <div className="su-pad grid-2">
-          <Field label="Registration number" hint={err("company.registrationNumber")}><input className="input" value={String(c.registrationNumber ?? "")} onChange={(e) => set("company.registrationNumber", e.target.value)} /></Field>
-          <Field label="Tax ID" hint={err("company.taxId")}><input className="input" value={String(c.taxId ?? "")} onChange={(e) => set("company.taxId", e.target.value)} /></Field>
+          <Field label="Registration number" hint={bad(err("company.registrationNumber"))}><input className="input" value={String(c.registrationNumber ?? "")} onChange={(e) => set("company.registrationNumber", e.target.value)} /></Field>
+          <Field label="Tax ID" hint={bad(err("company.taxId"))}><input className="input" value={String(c.taxId ?? "")} onChange={(e) => set("company.taxId", e.target.value)} /></Field>
         </div>
       </SettingsSection>
       <SettingsSection title="How to reach the company" description="Shown on documents, and on e-mails as who to reply to.">
         <div className="su-pad grid-2">
-          <Field label="E-mail" hint={err("company.email")}><input className="input" type="email" value={String(c.email ?? "")} onChange={(e) => set("company.email", e.target.value.trim())} placeholder="office@acme.example" /></Field>
-          <Field label="Phone" hint={err("company.phone") ?? "With the country code, e.g. +260 97 123 4567."}><input className="input" value={String(c.phone ?? "")} onChange={(e) => set("company.phone", e.target.value.replace(/[\s()-]/g, ""))} placeholder="+260971234567" /></Field>
-          <Field label="Website" hint={err("company.website")} wide><input className="input" value={String(c.website ?? "")} onChange={(e) => set("company.website", e.target.value.trim())} placeholder="https://acme.example" /></Field>
-          <Field label="Address" hint={err("company.address")} wide><input className="input" value={String(a.line1 ?? "")} onChange={(e) => setAddress("line1", e.target.value)} placeholder="Plot 12, Great East Road" /></Field>
+          <Field label="E-mail" hint={bad(err("company.email"))}><input className="input" type="email" value={String(c.email ?? "")} onChange={(e) => set("company.email", e.target.value.trim())} placeholder="office@acme.example" /></Field>
+          <Field label="Phone" hint={bad(err("company.phone")) ?? "With the country code, e.g. +260 97 123 4567."}><input className="input" value={String(c.phone ?? "")} onChange={(e) => set("company.phone", e.target.value.replace(/[\s()-]/g, ""))} placeholder="+260971234567" /></Field>
+          <Field label="Website" hint={bad(err("company.website"))} wide><input className="input" value={String(c.website ?? "")} onChange={(e) => set("company.website", e.target.value.trim())} placeholder="https://acme.example" /></Field>
+          <Field label="Address" hint={bad(err("company.address"))} wide><input className="input" value={String(a.line1 ?? "")} onChange={(e) => setAddress("line1", e.target.value)} placeholder="Plot 12, Great East Road" /></Field>
           <Field label="Address, second line"><input className="input" value={String(a.line2 ?? "")} onChange={(e) => setAddress("line2", e.target.value)} /></Field>
           <Field label="City"><input className="input" value={String(a.city ?? "")} onChange={(e) => setAddress("city", e.target.value)} /></Field>
           <Field label="Postal code"><input className="input" value={String(a.postalCode ?? "")} onChange={(e) => setAddress("postalCode", e.target.value)} /></Field>
@@ -274,10 +276,10 @@ export function RegionStep() {
     <div className="su-stack">
       <SettingsSection title="Where the company is" description="Choosing the country fills in everything below with what's usual there. Change anything that's different for this company.">
         <div className="su-pad grid-2">
-          <Field label="Country *" hint={err("regional.country")}>
+          <Field label="Country *" hint={bad(err("regional.country"))}>
             <CountrySelect />
           </Field>
-          <Field label="Base currency *" hint={err("regional.baseCurrency") ?? "Budgets, balances and settlements are kept in it. Others convert to it."}>
+          <Field label="Base currency *" hint={bad(err("regional.baseCurrency")) ?? "Budgets, balances and settlements are kept in it. Others convert to it."}>
             <CurrencySelect />
           </Field>
         </div>
@@ -410,7 +412,7 @@ function CurrenciesAndRates() {
           </div>
         )}
         {live?.failed && <p className="su-note bad">{live.failed}</p>}
-        {live?.asOf && !live.failed && <p className="muted su-asof">Live, from the service, as of {new Date(live.asOf).toLocaleDateString()}. Rates are stored daily once set up.</p>}
+        {live?.asOf && !live.failed && <p className="muted su-asof">Live, from the service, as of {new Date(live.asOf).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}. Rates are stored daily once set up.</p>}
         {provider?.key === "open-er-api" && <p className="muted su-asof">Rates by <a className="su-link" href="https://www.exchangerate-api.com" target="_blank" rel="noreferrer">Exchange Rate API</a>.</p>}
       </div>
     </SettingsSection>
@@ -490,10 +492,10 @@ export function BrandStep() {
       <div className="su-stack">
         <SettingsSection title="Names">
           <div className="su-pad grid-2">
-            <Field label="Product name" hint={err("brand.productName") ?? "What people call the app. Leave empty for the trading name."}><input className="input" value={String(b.productName ?? "")} onChange={(e) => set("brand.productName", e.target.value)} placeholder={String(c.tradingName || c.legalName || "")} /></Field>
-            <Field label="Short name" hint={err("brand.shortName") ?? "Where space is tight: a phone's home screen, text messages."}><input className="input" maxLength={24} value={String(b.shortName ?? "")} onChange={(e) => set("brand.shortName", e.target.value)} /></Field>
-            <Field label="E-mails come from" hint={err("brand.emailSenderName") ?? "The sender name people see."}><input className="input" value={String(b.emailSenderName ?? "")} onChange={(e) => set("brand.emailSenderName", e.target.value)} placeholder={name} /></Field>
-            <Field label="Message signature" hint={err("brand.signature") ?? "Added to messages, e.g. a number to call."}><input className="input" value={String(b.signature ?? "")} onChange={(e) => set("brand.signature", e.target.value)} /></Field>
+            <Field label="Product name" hint={bad(err("brand.productName")) ?? "What people call the app. Leave empty for the trading name."}><input className="input" value={String(b.productName ?? "")} onChange={(e) => set("brand.productName", e.target.value)} placeholder={String(c.tradingName || c.legalName || "")} /></Field>
+            <Field label="Short name" hint={bad(err("brand.shortName")) ?? "Where space is tight: a phone's home screen, text messages."}><input className="input" maxLength={24} value={String(b.shortName ?? "")} onChange={(e) => set("brand.shortName", e.target.value)} /></Field>
+            <Field label="E-mails come from" hint={bad(err("brand.emailSenderName")) ?? "The sender name people see."}><input className="input" value={String(b.emailSenderName ?? "")} onChange={(e) => set("brand.emailSenderName", e.target.value)} placeholder={name} /></Field>
+            <Field label="Message signature" hint={bad(err("brand.signature")) ?? "Added to messages, e.g. a number to call."}><input className="input" value={String(b.signature ?? "")} onChange={(e) => set("brand.signature", e.target.value)} /></Field>
           </div>
         </SettingsSection>
         <SettingsSection title="Colour" description="Buttons, links and the sidebar take this colour.">

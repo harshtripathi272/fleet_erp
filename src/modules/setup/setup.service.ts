@@ -1,5 +1,6 @@
 import { randomInt } from 'node:crypto';
 import mongoose from 'mongoose';
+import { normal } from '../../core/masters/importColumns.js';
 import { MAX_ROWS, companyColumns, importRows, importableMaster } from '../../core/masters/import.js';
 import { readSheet } from './csv.js';
 import { env } from '../../config/env.js';
@@ -475,6 +476,10 @@ export async function checkSheet(input: { master: string; path: string; others?:
   // An Excel file renamed, or chosen by mistake: read as text it would be one long row of nonsense.
   if (body.subarray(0, 2).toString('latin1') === 'PK' || body.subarray(0, 4).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0]))) throw new ValidationError('This is an Excel file. Save it as CSV here, or bring it in later under Masters, Company data, which takes Excel.');
   const { rows, warnings } = readSheet(body.toString('utf8'));
+  // A column under a name the master doesn't have would be left out without a word.
+  const known = new Set((await companyColumns(def)).flatMap((c) => [c.path, c.label, ...c.aliases].map(normal)));
+  const unread = Object.keys(rows[0] ?? {}).filter((h) => h && !h.endsWith('(add on the record)') && !known.has(normal(h)) && rows.some((r) => r[h]));
+  if (unread.length) warnings.push(`Not read, because no field has that name: ${unread.slice(0, 8).join(', ')}${unread.length > 8 ? ` and ${unread.length - 8} more` : ''}. Rename them to the template's names.`);
   const draft = (await SystemState.findOne({ key: DRAFT }).select('value.file.data.sample').lean<{ value?: { file?: { data?: { sample?: string } } } }>())?.value;
   // The usual lists go in before these records, so a make or a town they bring isn't missing yet.
   const usualToCome = draft?.file?.data?.sample === 'starter' && (await lastAppliedFile())?.data.sample !== 'starter';

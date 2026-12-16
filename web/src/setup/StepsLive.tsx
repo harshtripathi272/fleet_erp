@@ -6,8 +6,8 @@ import type { Rec } from "../api/adapter";
 import { SettingField } from "../settings/ConnectionsSettings";
 import { COMING_SOON } from "../ui/comingSoon";
 import { Button, ChoiceChips, Field, FieldGroup, Segmented, SettingRow, SettingsSection, Status, Switch } from "../ui/kit";
-import { countryOf } from "./countries";
-import { FileDrop, LockedNote, saveBlob, useSetUp, type MasterOption, type TargetField } from "./context";
+import { CURRENCIES, countryOf } from "./countries";
+import { bad, FileDrop, LockedNote, saveBlob, useSetUp, type MasterOption, type TargetField } from "./context";
 
 /* ---------- Connections ---------- */
 
@@ -294,7 +294,7 @@ export function DataStep() {
       <SettingsSection title="The company's own records" description={err("data.files") ?? "Spreadsheets to bring in: one for each master, as CSV. Download a template for the exact columns. A row that's already there is left alone. The order is worked out for you."}>
         {files.length > 0 && (
           <div className="cust-table-wrap su-table">
-            <table className="cust-table su-files">
+            <table className="cust-table su-files su-cards">
               <thead><tr><th>Goes into</th><th>Spreadsheet</th><th>Checked</th><th>Needs first</th><th aria-label="Actions" /></tr></thead>
               <tbody>
                 {files.map((f, i) => {
@@ -302,17 +302,17 @@ export function DataStep() {
                   const needs = (masters.find((m) => m.key === f.master)?.needs ?? []).filter((n) => !files.some((x) => x.master === n));
                   return (
                     <tr key={String(f.file)}>
-                      <td>
+                      <td data-label="Goes into">
                         <select className="input" aria-label={`Master of spreadsheet ${i + 1}`} value={String(f.master)} onChange={(e) => change(i, e.target.value)}>
                           {masters.map((m) => <option key={m.key} value={m.key} disabled={m.key !== f.master && files.some((x) => x.master === m.key)}>{m.label}</option>)}
                         </select>
                         {err(`data.files.${i}`) && <span className="su-bad-text">{err(`data.files.${i}`)}</span>}
                       </td>
-                      <td>
+                      <td data-label="Spreadsheet">
                         <FileDrop accept=".csv,text/csv" label="Drop a CSV or choose one" error={rowErrors[String(f.master)] || fileErrors[String(f.file)]} onFile={(chosen) => void attach(f, chosen)} chosen={body ? <span className="su-file-name">{String(f.file).split("/").pop()}</span> : undefined} />
                       </td>
-                      <td className="su-sheet-state">{body ? <SheetCheck master={String(f.master)} path={String(f.file)} body={body.data} others={files.filter((x) => x !== f).map((x) => String(x.master))} /> : "—"}</td>
-                      <td>{needs.length ? <span className="muted">{needs.slice(0, 3).map(nameOf).join(", ")}{needs.length > 3 ? "…" : ""}</span> : <span className="muted">Nothing else</span>}</td>
+                      <td className="su-sheet-state" data-label="Checked">{body ? <SheetCheck master={String(f.master)} path={String(f.file)} body={body.data} others={files.filter((x) => x !== f).map((x) => String(x.master))} /> : "—"}</td>
+                      <td data-label="Needs first">{needs.length ? <span className="muted">{needs.slice(0, 3).map(nameOf).join(", ")}{needs.length > 3 ? "…" : ""}</span> : <span className="muted">Nothing else</span>}</td>
                       <td className="su-row-actions">
                         <Button size="sm" tone="quiet" onClick={() => void template(String(f.master))}><Download size={14} /> Template</Button>
                         <Button size="sm" tone="quiet" onClick={() => remove(i)}>Remove</Button>
@@ -407,7 +407,7 @@ export function WhereStep({ packageOnly }: { packageOnly?: boolean }) {
                 const value = String(deploy[f.key] ?? f.default ?? "");
                 if (f.type === "choice") {
                   return (
-                    <Field key={f.key} label={label} hint={err(`deploy.${f.key}`) ?? f.hint}>
+                    <Field key={f.key} label={label} hint={bad(err(`deploy.${f.key}`)) ?? f.hint}>
                       <select className="input" value={value} disabled={f.key === "domainMode" && !deploy.domain} onChange={(e) => setField(f, e.target.value)}>
                         {(f.choices ?? []).map((c) => <option key={c.value} value={c.value}>{c.label}</option>)}
                       </select>
@@ -415,7 +415,7 @@ export function WhereStep({ packageOnly }: { packageOnly?: boolean }) {
                   );
                 }
                 return (
-                  <Field key={f.key} label={label} hint={err(`deploy.${f.key}`) ?? f.hint}>
+                  <Field key={f.key} label={label} hint={bad(err(`deploy.${f.key}`)) ?? f.hint}>
                     <input className={`input ${f.type === "text" && f.key !== "domain" ? "su-mono" : ""}`} type={f.type === "number" ? "number" : "text"} min={f.min} max={f.max} placeholder={f.placeholder} value={String(deploy[f.key] ?? (f.type === "number" ? f.default ?? "" : ""))} onChange={(e) => setField(f, e.target.value)} />
                   </Field>
                 );
@@ -460,8 +460,8 @@ export function WhereStep({ packageOnly }: { packageOnly?: boolean }) {
             <SettingsSection title="E-mail server" description={err("deploy.smtp") ?? "Optional. With one, people get invitations and password resets by e-mail. Without one, the owner signs in with a password you set in OWNER_PASSWORD, and sets everyone else's under Users."}>
               <div className="su-pad grid-2">
                 <Field label="Server"><input className="input su-mono" value={String(smtp.host ?? "")} onChange={(e) => set("deploy.smtp", e.target.value ? { port: 587, ...smtp, host: e.target.value.trim() } : undefined)} placeholder="smtp.example.com" /></Field>
-                <Field label="Port" hint={err("deploy.smtp.port") ?? (smtp.port !== undefined && !(Number.isInteger(smtp.port) && smtp.port >= 1 && smtp.port <= 65535) ? "A whole number from 1 to 65535." : "Usually 587. Leave it empty for that.")}><input className="input" type="number" min={1} max={65535} disabled={!smtp.host} value={String(smtp.port ?? "")} placeholder="587" onChange={(e) => set("deploy.smtp.port", e.target.value === "" ? undefined : Number(e.target.value))} /></Field>
-                <Field label="E-mails come from" hint={err("deploy.smtp.from")}><input className="input" disabled={!smtp.host} value={String(smtp.from ?? "")} onChange={(e) => set("deploy.smtp.from", e.target.value)} placeholder="Acme Fleet <fleet@acme.example>" /></Field>
+                <Field label="Port" hint={bad(err("deploy.smtp.port")) ?? (smtp.port !== undefined && !(Number.isInteger(smtp.port) && smtp.port >= 1 && smtp.port <= 65535) ? "A whole number from 1 to 65535." : "Usually 587. Leave it empty for that.")}><input className="input" type="number" min={1} max={65535} disabled={!smtp.host} value={String(smtp.port ?? "")} placeholder="587" onChange={(e) => set("deploy.smtp.port", e.target.value === "" ? undefined : Number(e.target.value))} /></Field>
+                <Field label="E-mails come from" hint={bad(err("deploy.smtp.from"))}><input className="input" disabled={!smtp.host} value={String(smtp.from ?? "")} onChange={(e) => set("deploy.smtp.from", e.target.value)} placeholder="Acme Fleet <fleet@acme.example>" /></Field>
                 <Field label="Account" hint="Its password is one of the secrets in the next step."><input className="input" disabled={!smtp.host} value={String(smtp.user ?? "")} onChange={(e) => set("deploy.smtp.user", e.target.value.trim())} /></Field>
               </div>
             </SettingsSection>
@@ -486,17 +486,26 @@ export interface Result { step: string; outcome: string; detail?: string }
 const SETTING_WORDS: Record<string, string> = {
   timezone: "time zone", dateFormat: "date format", fiscalYearStartMonth: "financial year", regional: "clock and number style", countryId: "country",
   baseCurrencyId: "base currency", vocabulary: "words", stages: "trip stages", desks: "desks", modules: "areas", allowSelfRegistration: "signing up",
-  operations: "trip rules", maintenance: "maintenance rules", watermark: "watermark", brand: "brand",
+  legalName: "legal name", tradingName: "trading name", registrationNumber: "registration number", taxId: "tax ID", address: "address", phone: "phone", email: "e-mail", website: "website",
+  freight: "freight rules", rateFeed: "other currencies", productName: "product name", operations: "trip rules", maintenance: "maintenance rules", watermark: "watermark", brand: "brand",
 };
-const detailWords = (r: Result) => (r.step === "settings" && r.detail
+const detailWords = (r: Result) => ((r.step === "settings" || r.step === "company") && r.detail && /^[\w\s,()]+$/.test(r.detail)
   ? r.detail.replace(/\s*\([^)]*\)/g, "").split(", ").map((k) => SETTING_WORDS[k] ?? k).join(", ").replace(/^./, (c) => c.toUpperCase())
   : r.detail);
 export function ResultList({ results }: { results: Result[] }) {
+  const { file } = useSetUp();
+  /** A connection by its name, not the code it's kept under. */
+  const named = (step: string) => {
+    const place = /^(currency|country) ([A-Z]{2,3})$/.exec(step);
+    if (place) return (place[1] === "country" ? countryOf(place[2])?.name : CURRENCIES.find((c) => c.code === place[2])?.name) ?? stepName(step);
+    const code = /^connection (.+)$/.exec(step)?.[1];
+    return (code && ((file.connections ?? []) as Rec[]).find((c) => c.code === code)?.name as string | undefined) || stepName(step);
+  };
   return (
     <ul className="su-results" aria-live="polite">
       {results.map((r, i) => (
         <li key={i} className={r.outcome === "failed" ? "bad" : ""}>
-          <span className="su-result-step">{stepName(r.step)}</span>
+          <span className="su-result-step">{named(r.step)}</span>
           <span className="su-result-detail">{detailWords(r)}</span>
           <Status tone={OUTCOME[r.outcome]?.tone ?? "mute"}>{OUTCOME[r.outcome]?.word ?? r.outcome}</Status>
         </li>
@@ -533,7 +542,7 @@ export function useSummaries(): Record<string, string> {
       company: String(c.tradingName || c.legalName || ""),
       masters: masterChanges ? `${masterChanges} changed` : "The usual",
       region: [countryOf(r.country)?.name ?? r.country, r.baseCurrency].filter(Boolean).join(" · "),
-      brand: [b.files?.logo ? "Logo" : "", b.accent ? String(b.accent) : ""].filter(Boolean).join(" · "),
+      brand: [b.files?.logo ? "Logo" : "", b.accent ? String(b.accent) : ""].filter(Boolean).join(" · ") || "The usual colour, no logo yet",
       areas: areas ? `${areas.length} switched on` : "The usual",
       work: [
         cargo.length && cargo.length < 3 ? `Carries ${cargo.map((k) => CARGO_WORD[k] ?? k).join(" and ")}` : "",

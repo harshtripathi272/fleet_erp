@@ -57,7 +57,9 @@ details.form-group summary { cursor: pointer; }
 .signin-demo { margin: 0 0 16px; padding: 10px 12px; border: 1px solid var(--brass-2); border-radius: var(--radius-sm); background: var(--brass-50); color: var(--ink); max-width: 44ch; }
 .account { display: grid; gap: 16px; }
 .account-who { display: grid; gap: 2px; margin: 0; }
-.picker-signout { margin-top: 28px; }
+/* On the picker's light page, not the sidebar's dark one. */
+.picker-signout, .picker-signout:hover { margin-top: 28px; color: var(--ink-2); }
+.picker-signout:hover { background: var(--paper-2); }
 @media (max-width: 900px) {
   /* List, then detail: the masters are a page of their own; one opens full width with a way back. */
   .masters { grid-template-columns: minmax(0, 1fr); gap: 16px; }

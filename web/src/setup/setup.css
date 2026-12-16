@@ -601,6 +601,7 @@
 
 .su-kinds {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -768,19 +769,10 @@
 
 /* ---------- Review ---------- */
 
-.su-review-row {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-  justify-content: flex-end;
-  min-width: 0;
-}
 .su-review-problems {
   display: grid;
   gap: 2px;
   color: var(--rust);
-  font-size: 13.5px;
-  text-align: right;
 }
 .su-finish {
   display: flex;
@@ -1532,7 +1524,69 @@
     margin: 16px 16px 0;
   }
 }
+.su-wrapped td {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 @media (max-width: 560px) {
+  /* A row of boxes to fill in is a card: its columns go under each other, each with its name. */
+  .su-cards,
+  .su-cards tbody,
+  .su-cards tr,
+  .su-cards td {
+    display: block;
+    width: 100%;
+  }
+  .su-cards thead {
+    display: none;
+  }
+  .su-cards tr {
+    padding: 10px 16px;
+  }
+  .su-cards tr + tr {
+    border-top: 1px solid var(--line-2);
+  }
+  .su-cards td {
+    position: static;
+    padding: 5px 0;
+    border: 0;
+    white-space: normal;
+  }
+  .su-cards td[data-label]::before {
+    display: block;
+    margin-bottom: 4px;
+    color: var(--ink-2);
+    content: attr(data-label);
+    font-size: 13px;
+    font-weight: 540;
+  }
+  .su-cards td .input {
+    width: 100%;
+    min-width: 0;
+  }
+  .su-currencies .cust-table {
+    min-width: 0;
+  }
+  .su-currencies .cust-table td,
+  .su-currencies .cust-table td.num,
+  .su-currencies .cust-table th {
+    width: auto;
+    min-width: 0;
+    padding-inline: 4px;
+    white-space: normal;
+  }
+  .su-currencies .cust-table .btn {
+    padding-inline: 6px;
+  }
+  .su-people td:nth-child(3) .input {
+    width: 100%;
+  }
+  .su-currencies .cust-table td .muted {
+    display: block;
+  }
+  .su-master-head {
+    flex-wrap: wrap;
+  }
   /* Whether the answers are saved is never out of sight: it sits above the two buttons. */
   .su-foot-in {
     grid-template-columns: auto auto;
@@ -1548,10 +1602,11 @@
   .su-kind-head {
     gap: 8px;
   }
+  .su-kind-head .su-kind-text {
+    flex: 1 1 0;
+  }
   .su-kind-head .su-kind-state {
-    flex-shrink: 1;
-    flex-wrap: nowrap;
-    min-width: 0;
+    max-width: 48%;
   }
   .su-kind-state .status {
     white-space: normal;
@@ -1565,11 +1620,15 @@
     width: fit-content;
     margin: 4px 0;
   }
-  .su-review-row {
-    justify-content: space-between;
-    width: 100%;
+  /* Each answer and its Change on one line, so the whole review fits a screen or two. */
+  .su-answers .setting-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 8px;
+    align-items: center;
+    padding-block: 10px;
   }
-  .su-review-problems {
-    text-align: left;
+  .su-answers .setting-control {
+    width: auto;
   }
 }

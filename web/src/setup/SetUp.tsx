@@ -6,6 +6,7 @@ import type { Rec } from "../api/adapter";
 import type { Me } from "../api/session";
 import { CompanyData } from "../companyData/CompanyData";
 import { ownCompany } from "../companyData/source";
+import { DUE_SOON, NUMBERS } from "../masters/CompanyPanel";
 import { Button, Empty, Field, SettingRow, SettingsSection, Status } from "../ui/kit";
 import { CopyButton, SetUpProvider, saveBlob, toBase64, useCheck, useSetUp, withValue, type Attachment, type Finish, type KitInfo, type Problem, type SetUpContext } from "./context";
 import { AreasStep, BrandStep, CompanyStep, RegionStep, StartStep, firstFile } from "./StepsCompany";
@@ -69,9 +70,15 @@ const PLAIN: Record<string, string> = {
   "watermark.text": "Type the text, or choose None.",
 };
 const PLAIN_PERSON: Record<string, string> = { email: "An e-mail address is needed, like name@company.com.", phone: "Use the international format, like +260 97 123 4567." };
+/** A number out of range, said with its name and what it may be. */
+const numberWords = (path: string) => {
+  const key = /^(?:operations|maintenance)\.(\w+)$/.exec(path)?.[1];
+  const n = [...NUMBERS, ...DUE_SOON].find((x) => x.key === key);
+  return n && `${n.title}: use a number from ${n.min.toLocaleString()} to ${n.max.toLocaleString()}, or leave it empty for the usual ${n.fallback.toLocaleString()}.`;
+};
 const plainProblem = (p: Problem): Problem => ({
   path: p.path,
-  message: PLAIN[p.path] ?? PLAIN_PERSON[/^staff\.\d+\.(\w+)$/.exec(p.path)?.[1] ?? ""] ?? (/^(Invalid input|Too small|Invalid string)/.test(p.message) ? "This needs a value." : p.message),
+  message: PLAIN[p.path] ?? numberWords(p.path) ?? PLAIN_PERSON[/^staff\.\d+\.(\w+)$/.exec(p.path)?.[1] ?? ""] ?? (/^(Invalid input|Too small|Invalid string|Required$)/.test(p.message) ? "This needs a value." : p.message),
 });
 
 const hashStep = () => {
@@ -106,12 +113,15 @@ function Wizard({ me, info, saved, hasCompany, onLeave }: { me: Me; info: KitInf
   const check = checked.check;
   const [fileErrors, setFileErrors] = useState<Record<string, string>>({});
   const [leaving, setLeaving] = useState<"" | "busy" | "failed">("");
-  const [saveState, setSaveState] = useState<"saved" | "saving" | "failed">("saved");
+  const [saveState, setSaveState] = useState<"new" | "saved" | "saving" | "failed">(saved.draft ? "saved" : "new");
   const heading = useRef<HTMLHeadingElement>(null);
 
+  const latest = useRef({ file, step, visited, finish });
+  latest.current = { file, step, visited, finish };
   /* The address follows the step, so back, forward and reload work. */
   useEffect(() => {
-    const onHash = () => { const s = hashStep(); if (s) setStep(s); };
+    // Back and forward leave a step as much as its buttons do, so what's wrong on it shows from then on.
+    const onHash = () => { const s = hashStep(); if (!s || s === latest.current.step) return; setVisited((v) => new Set(v).add(latest.current.step)); setStep(s); };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
@@ -129,8 +139,6 @@ function Wizard({ me, info, saved, hasCompany, onLeave }: { me: Me; info: KitInf
    * network an older save can't land on top of a newer one. One that fails is tried again until it goes through.
    */
   const first = useRef(true);
-  const latest = useRef({ file, step, visited, finish });
-  latest.current = { file, step, visited, finish };
   const unsaved = useRef(!saved.draft);
   const running = useRef<Promise<boolean> | null>(null);
   const saveNow = useCallback(async (): Promise<boolean> => {
@@ -162,7 +170,7 @@ function Wizard({ me, info, saved, hasCompany, onLeave }: { me: Me; info: KitInf
   }, [saveState, saveNow]);
   // Closing the tab on answers that haven't reached the server asks first.
   useEffect(() => {
-    if (saveState === "saved") return;
+    if (saveState === "saved" || saveState === "new") return;
     const ask = (e: BeforeUnloadEvent) => e.preventDefault();
     window.addEventListener("beforeunload", ask);
     return () => window.removeEventListener("beforeunload", ask);
@@ -271,7 +279,7 @@ function Wizard({ me, info, saved, hasCompany, onLeave }: { me: Me; info: KitInf
           <footer className="su-foot">
             <div className="su-foot-in">
               {index > 0 ? <Button onClick={() => go(steps[index - 1]!.key)}><ChevronLeft size={16} /> {steps[index - 1]!.title}</Button> : <span />}
-              <span className={`su-saved ${saveState}`} aria-live="polite">{saveState === "saving" ? "Saving…" : saveState === "failed" ? "Not saved. Trying again…" : "Saved"}</span>
+              <span className={`su-saved ${saveState}`} aria-live="polite">{saveState === "saving" ? "Saving…" : saveState === "failed" ? "Not saved. Trying again…" : saveState === "saved" ? "Saved" : ""}</span>
               {index < steps.length - 1 && <Button tone="primary" onClick={() => go(steps[index + 1]!.key)}>{steps[index + 1]!.title} <ChevronRight size={16} /></Button>}
             </div>
           </footer>
@@ -337,6 +345,15 @@ function ReviewStep({ hasCompany, saveNow, onLeave }: { hasCompany: boolean; sav
   const currentName = String(info.file.company?.tradingName || info.file.company?.legalName || "");
   const target = info.targets.find((t) => t.key === file.deploy?.target);
   const name = String(file.company?.tradingName || file.company?.legalName || "the company");
+  /** Says whose or which it is, where the step has more than one: a person, a connection, a role. */
+  const sentence = (p: Problem) => {
+    const [part, at, field] = p.path.split(".");
+    const item = ((file[part!] ?? []) as Rec[])[Number(at)];
+    if (part === "staff" && item) return `${String(item.name || item.email || `Person ${Number(at) + 1}`)}: ${p.message}`;
+    if (part === "roles" && item) return `${String(item.name)}: ${p.message}`;
+    if (part === "connections" && item) return `${String(item.name)}: ${field === "settings" ? "some of its settings still need filling in." : p.message}`;
+    return p.message;
+  };
   // Nothing is set up on answers the server hasn't looked at: a check still running, or one that failed, waits.
   const notOwner = finish === "here" && !me.roles.includes("owner");
   const blocked = notOwner || check.state !== "ok" || problems.length > 0;
@@ -403,19 +420,16 @@ function ReviewStep({ hasCompany, saveNow, onLeave }: { hasCompany: boolean; sav
 
   return (
     <div className="su-stack">
-      <SettingsSection title="Your answers">
+      <div className="su-answers"><SettingsSection title="Your answers">
         {stepsFor(finish, info).filter((s) => s.key !== "review" && s.key !== "guide" && (s.key !== "start" || info.purpose === "demo")).map((s) => {
           const mine = problems.filter((p) => stepOf(p.path) === s.key);
           return (
-            <SettingRow key={s.key} title={s.title} description={mine.length ? undefined : summaries[s.key] || "Nothing entered"}>
-              <span className="su-review-row">
-                {mine.length > 0 && <span className="su-review-problems">{mine.map((p, i) => <span key={i}>{p.message}</span>)}</span>}
-                <Button size="sm" tone={mine.length ? "secondary" : "quiet"} onClick={() => go(s.key)}>{mine.length ? "Fix" : "Change"}</Button>
-              </span>
+            <SettingRow key={s.key} title={s.title} description={mine.length ? <span className="su-review-problems">{[...new Set(mine.map(sentence))].map((m) => <span key={m}>{m}</span>)}</span> : summaries[s.key] || "Nothing entered"}>
+              <Button size="sm" tone={mine.length ? "secondary" : "quiet"} aria-label={`${mine.length ? "Fix" : "Change"} ${s.title}`} onClick={() => go(s.key)}>{mine.length ? "Fix" : "Change"}</Button>
             </SettingRow>
           );
         })}
-      </SettingsSection>
+      </SettingsSection></div>
 
       {finish === "here" ? (
         <SettingsSection title={info.packages ? "Set up this copy" : "Finish"} description={!info.packages ? "What's above goes in now. Records already in the app stay, and every answer can be changed later under Masters." : hasCompany ? `This copy is ${currentName || "already in use"}. Its settings change to what's above; its records stay.` : "This copy becomes this company."}>
@@ -430,7 +444,7 @@ function ReviewStep({ hasCompany, saveNow, onLeave }: { hasCompany: boolean; sav
             </div>
           )}
           <div className="su-pad su-finish">
-            <Button tone="primary" size="lg" busy={phase === "running"} disabled={blocked || phase === "running" || (clearing && Boolean(currentName) && confirm.trim().toLowerCase() !== currentName.toLowerCase())} onClick={() => void applyHere()}>
+            <Button tone={phase === "done" && !failed ? "secondary" : "primary"} size="lg" busy={phase === "running"} disabled={blocked || phase === "running" || (clearing && Boolean(currentName) && confirm.trim().toLowerCase() !== currentName.toLowerCase())} onClick={() => void applyHere()}>
               {phase === "running" ? "Setting up…" : phase === "done" ? "Set up again" : info.packages ? "Set up this copy" : `Set up ${name}`}
             </Button>
             {blocked && phase !== "running" && <span className="su-finish-note" role="status">{why}</span>}
@@ -455,11 +469,10 @@ function ReviewStep({ hasCompany, saveNow, onLeave }: { hasCompany: boolean; sav
 
       <div ref={outcome} className="su-outcome" />
       {error && <p className="su-note bad" role="alert">{error}</p>}
-      {results.length > 0 && <SettingsSection title={phase === "running" ? "Setting up…" : "What happened"}><ResultList results={results} /></SettingsSection>}
       {phase === "done" && (
         <section className="su-done">
           <h2>{failed ? `Set up, with ${failed} ${failed === 1 ? "step" : "steps"} to look at` : `${String(file.company?.tradingName || file.company?.legalName)} is set up`}</h2>
-          <p>{failed ? "Everything else worked. Fix what failed above, then set up again: what already worked is left alone." : unchanged ? "Nothing had changed since it was last set up." : file.purpose === "demo" ? "It's ready to show." : "The app is ready to use."}</p>
+          <p>{failed ? "Everything else worked. Fix what failed, listed below, then set up again: what already worked is left alone." : unchanged ? "Nothing had changed since it was last set up." : file.purpose === "demo" ? "It's ready to show." : "The app is ready to use."}</p>
           {file.purpose !== "demo" && <StillNeeded leave={() => { history.replaceState(null, "", location.pathname); onLeave(); }} />}
           {logins.length > 0 && <DemoLogins logins={logins} owner={me.email} demo={file.purpose === "demo"} />}
           <span className="su-actions">
@@ -469,6 +482,7 @@ function ReviewStep({ hasCompany, saveNow, onLeave }: { hasCompany: boolean; sav
           {sending && <div className="su-data"><CompanyData source={ownCompany} /></div>}
         </section>
       )}
+      {results.length > 0 && <SettingsSection title={phase === "running" ? "Setting up…" : "What happened"}><ResultList results={results} /></SettingsSection>}
     </div>
   );
 }
