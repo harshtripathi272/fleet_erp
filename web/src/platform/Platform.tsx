@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Drawer, Empty, Field, Modal, SaveBar, Segmented, SettingRow, SettingsSection, Status, Switch, SwitchField, UnitInput } from "../ui/kit";
-import { appAddress, call, LIMIT_WORDS, may, PURPOSE, ROLE_WORDS, session, setSession, STANDING, when, whenExpired, type AttentionKey, type Banner, type Company, type Developer, type DeveloperRole, type LimitKey, type LogEntry, type Purpose, type Session, type Standing } from "./api";
+import { appAddress, call, LIMIT_WORDS, may, PURPOSE, ROLE_WORDS, session, setSession, STANDING, when, whenExpired, type AttentionKey, type Banner, type Company, type CopyStep, type Developer, type DeveloperRole, type LimitKey, type LogEntry, type Purpose, type Session, type Standing } from "./api";
+import { Bulk } from "./Bulk";
 import { CompanyPage } from "./CompanyPage";
+import { CopyChoice, CopyResult } from "./Models";
 import { UnsavedGuard, useLeave, useUnsaved } from "./unsaved";
 import { PlatformTable, useTabInView } from "./Table";
 
@@ -171,6 +173,8 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
   const queryClient = useQueryClient();
   const list = useQuery({ queryKey: ["tenants"], queryFn: () => call<Company[]>("/tenants") });
   const [adding, setAdding] = useState(false);
+  const [picked, setPicked] = useState<string[]>([]);
+  const [changing, setChanging] = useState(false);
   const [upgrade, setUpgrade] = useState<{ slug: string; ok: boolean; error?: string }[] | null>(null);
   const runUpgrade = useMutation({ mutationFn: () => call<{ slug: string; ok: boolean; error?: string }[]>("/upgrade", { method: "POST", body: {} }), onSuccess: (r) => { setUpgrade(r); void queryClient.invalidateQueries({ queryKey: ["tenants"] }); } });
   const [f, setF] = useListState();
@@ -181,7 +185,7 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
   const shown = companies
     .filter((c) => words.every((w) => [c.name, c.slug, c.companyName ?? "", c.plan ?? "", c.contact?.name ?? "", c.contact?.email ?? ""].join(" ").toLowerCase().includes(w)))
     .filter((c) => !f.standing || c.status === f.standing)
-    .filter((c) => !f.kind || c.settings.copyPurpose === f.kind)
+    .filter((c) => !f.kind || (f.kind === "model" ? Boolean(c.model) : c.settings.copyPurpose === f.kind))
     .filter((c) => !f.plan || (f.plan === "none" ? !c.plan : c.plan === f.plan))
     .filter((c) => !f.attention || (f.attention === "any" ? c.attention.length > 0 : c.attention.some((a) => a.key === f.attention)))
     .sort((a, b) => {
@@ -196,6 +200,10 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
     });
   const totals = companies.reduce((t, c) => ({ users: t.users + c.counts.users, trucks: t.trucks + c.counts.trucks, trips: t.trips + c.counts.tripsOpen, month: t.month + c.counts.tripsThisMonth }), { users: 0, trucks: 0, trips: 0, month: 0 });
   const filtered = Boolean(f.q || f.standing || f.kind || f.plan || f.attention);
+  const admin = may(developer, "admin");
+  const pickedHere = picked.filter((id) => companies.some((c) => c.id === id));
+  const allShownPicked = shown.length > 0 && shown.every((c) => pickedHere.includes(c.id));
+  const pick = (id: string, on: boolean) => setPicked((p) => (on ? [...new Set([...p, id])] : p.filter((x) => x !== id)));
   return (
     <>
       <h1>Companies on this server</h1>
@@ -230,6 +238,7 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
         <select className="input" aria-label="Kind" value={f.kind} onChange={(e) => setF({ kind: e.target.value })}>
           <option value="">Any kind</option>
           {(Object.keys(PURPOSE) as Purpose[]).map((k) => <option key={k} value={k}>{PURPOSE[k]}</option>)}
+          <option value="model">Model companies</option>
         </select>
         <select className="input" aria-label="Plan" value={f.plan} onChange={(e) => setF({ plan: e.target.value })}>
           <option value="">Any plan</option>
@@ -252,10 +261,18 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
         {filtered && <Button size="sm" tone="quiet" onClick={() => setF({ q: "", standing: "", kind: "", plan: "", attention: "" })}>Clear</Button>}
       </div>
       {filtered && !list.isLoading && <p className="muted">{shown.length} of {companies.length} companies.</p>}
+      {admin && pickedHere.length > 0 && (
+        <div className="platform-picked" role="status">
+          <span>{pickedHere.length} {pickedHere.length === 1 ? "company" : "companies"} picked</span>
+          <Button size="sm" tone="primary" onClick={() => setChanging(true)}>Change them</Button>
+          <Button size="sm" tone="quiet" onClick={() => setPicked([])}>Clear</Button>
+        </div>
+      )}
       {list.isLoading ? <p className="muted">Loading…</p> : !companies.length ? <Empty title="No companies yet" /> : !shown.length ? <Empty title="No company matches">Change the search or the filters.</Empty> : (
         <PlatformTable>
             <thead>
               <tr>
+                {admin && <th className="platform-pick"><input type="checkbox" aria-label="Pick every company shown" checked={allShownPicked} onChange={(e) => setPicked(e.target.checked ? [...new Set([...pickedHere, ...shown.map((c) => c.id)])] : pickedHere.filter((id) => !shown.some((c) => c.id === id)))} /></th>}
                 <th>Company</th><th>Code</th><th>Kind</th><th>Plan</th><th>Standing</th><th>Needs attention</th>
                 <th className="right">People</th><th className="right">Trucks</th><th className="right">Trips (month)</th>
                 <th>Last activity</th>
@@ -263,8 +280,9 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
             </thead>
             <tbody>
               {shown.map((c) => (
-                <tr key={c.id} className="clickable" onClick={() => onOpen(c.id)}>
-                  <td><button type="button" className="platform-link" onClick={(e) => { e.stopPropagation(); onOpen(c.id); }}>{c.name}</button>{c.isDefault && <span className="muted"> · first company</span>}</td>
+                <tr key={c.id} className={`clickable${pickedHere.includes(c.id) ? " is-picked" : ""}`} onClick={() => onOpen(c.id)}>
+                  {admin && <td className="platform-pick" onClick={(e) => e.stopPropagation()}><input type="checkbox" aria-label={`Pick ${c.name}`} checked={pickedHere.includes(c.id)} onChange={(e) => pick(c.id, e.target.checked)} /></td>}
+                  <td><button type="button" className="platform-link" onClick={(e) => { e.stopPropagation(); onOpen(c.id); }}>{c.name}</button>{c.isDefault && <span className="muted"> · first company</span>}{c.model && <span className="muted" title={c.model.description}> · model</span>}</td>
                   <td className="mono">{c.slug}</td>
                   <td>{PURPOSE[c.settings.copyPurpose]}{c.settings.copyPurpose === "trial" && c.settings.trialEnds ? ` to ${c.settings.trialEnds}` : ""}</td>
                   <td>{c.plan ?? "—"}</td>
@@ -280,6 +298,7 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
         </PlatformTable>
       )}
       {adding && <NewCompany onClose={() => setAdding(false)} />}
+      {changing && <Bulk companies={companies.filter((c) => pickedHere.includes(c.id))} onClose={() => setChanging(false)} />}
     </>
   );
 }
@@ -298,18 +317,21 @@ function NewCompany({ onClose }: { onClose: () => void }) {
   const [trialEnds, setTrialEnds] = useState("");
   const [plan, setPlan] = useState("");
   const [templateFrom, setTemplateFrom] = useState("");
+  const [templateParts, setTemplateParts] = useState<string[] | null>(null);
   const others = useQuery({ queryKey: ["tenants"], queryFn: () => call<Company[]>("/tenants") });
-  const [done, setDone] = useState<{ slug: string; email: string; password?: string } | null>(null);
+  const models = (others.data ?? []).filter((o) => o.model);
+  const rest = (others.data ?? []).filter((o) => !o.model);
+  const [done, setDone] = useState<{ slug: string; email: string; password?: string; copied?: CopyStep[]; from?: string } | null>(null);
   const create = useMutation({
-    mutationFn: () => call<{ tenant: Company; owner: { email: string; password?: string } }>("/tenants", {
+    mutationFn: () => call<{ tenant: Company; owner: { email: string; password?: string }; copied?: CopyStep[]; from?: string }>("/tenants", {
       method: "POST",
       body: {
         name: name.trim(), slug: slug.trim(), ownerEmail: ownerEmail.trim(), ...(ownerName.trim() ? { ownerName: ownerName.trim() } : {}),
         settings: { copyPurpose: purpose, driverPhoneSimulator: purpose !== "production" && simulator, ...(purpose === "trial" && trialEnds ? { trialEnds } : {}) },
-        ...(plan.trim() ? { plan: plan.trim() } : {}), ...(templateFrom ? { templateFrom } : {}),
+        ...(plan.trim() ? { plan: plan.trim() } : {}), ...(templateFrom ? { templateFrom, ...(templateParts ? { templateParts } : {}) } : {}),
       },
     }),
-    onSuccess: (r) => { setDone({ slug: r.tenant.slug, email: r.owner.email, password: r.owner.password }); void queryClient.invalidateQueries({ queryKey: ["tenants"] }); },
+    onSuccess: (r) => { setDone({ slug: r.tenant.slug, email: r.owner.email, password: r.owner.password, copied: r.copied, from: r.from }); void queryClient.invalidateQueries({ queryKey: ["tenants"] }); },
   });
   if (done) {
     return (
@@ -321,11 +343,12 @@ function NewCompany({ onClose }: { onClose: () => void }) {
           <dt>E-mail</dt><dd className="mono">{done.email}</dd>
           {done.password && <><dt>First password</dt><dd className="mono">{done.password}</dd></>}
         </dl>
+        {done.copied && <><h3>Set up like {done.from}</h3><CopyResult steps={done.copied} /></>}
       </Modal>
     );
   }
   return (
-    <Drawer open title="New company" onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button tone="primary" busy={create.isPending} disabled={!name.trim() || !slug.trim() || !ownerEmail.trim()} onClick={() => create.mutate()}>Make the company</Button></>}>
+    <Drawer open title="New company" onClose={onClose} footer={<><Button onClick={onClose}>Cancel</Button><Button tone="primary" busy={create.isPending} disabled={!name.trim() || !slug.trim() || !ownerEmail.trim() || (Boolean(templateFrom) && templateParts === null)} onClick={() => create.mutate()}>Make the company</Button></>}>
       <div className="platform-form">
         <Field label="Company name"><input value={name} onChange={(e) => { setName(e.target.value); if (!slugTouched) setSlug(slugOf(e.target.value)); }} required /></Field>
         <Field label="Company code" hint="What its people type at sign-in, and what its links carry. Lowercase letters, digits and dashes; it can't change later.">
@@ -335,12 +358,14 @@ function NewCompany({ onClose }: { onClose: () => void }) {
         <Field label="Owner's name"><input value={ownerName} onChange={(e) => setOwnerName(e.target.value)} /></Field>
         <PurposeFields purpose={purpose} setPurpose={setPurpose} simulator={simulator} setSimulator={setSimulator} trialEnds={trialEnds} setTrialEnds={setTrialEnds} />
         <Field label="Plan" hint="Your own label: Trial, Basic, Pro…"><input value={plan} onChange={(e) => setPlan(e.target.value)} /></Field>
-        <Field label="Set up like" hint="Starts with another company's settings, areas, desks, roles and lists; never its people or records.">
-          <select value={templateFrom} onChange={(e) => setTemplateFrom(e.target.value)}>
+        <Field label="Start from" hint={models.length ? "A model company's set-up: its areas, stages, words, roles, approval policies, own fields and masters, document types and message templates. Never its people or records." : "No company is marked as a model yet: mark one on its Overview. Any company's set-up can still be copied."}>
+          <select value={templateFrom} onChange={(e) => { setTemplateFrom(e.target.value); setTemplateParts(null); }}>
             <option value="">Nothing: start empty</option>
-            {(others.data ?? []).map((o) => <option key={o.id} value={o.id}>{o.name} ({o.slug})</option>)}
+            {models.length > 0 && <optgroup label="Model companies">{models.map((o) => <option key={o.id} value={o.id}>{o.name}: {o.model!.description}</option>)}</optgroup>}
+            {rest.length > 0 && <optgroup label="Other companies">{rest.map((o) => <option key={o.id} value={o.id}>{o.name} ({o.slug})</option>)}</optgroup>}
           </select>
         </Field>
+        {templateFrom && <CopyChoice from={templateFrom} parts={templateParts} onParts={setTemplateParts} />}
         <p className="muted">Its Owner signs in with a first password shown once, then sets up the company from inside. Limits, allowed areas and the trial length come from the platform's settings; change them on the company afterwards.</p>
         {create.error && <p className="signin-error" role="alert">{(create.error as Error).message}</p>}
       </div>
@@ -366,8 +391,8 @@ function PurposeFields({ purpose, setPurpose, simulator, setSimulator, trialEnds
 
 const ROLE_HELP: Record<DeveloperRole, string> = {
   owner: "Everything, including developers and the platform's settings.",
-  admin: "Everything about companies: making, changing, suspending, deleting.",
-  support: "Sees everything; opens a company as a person, helps people sign in, runs jobs.",
+  admin: "Everything about companies: making, changing several at once, suspending, deleting, opening one with changes allowed.",
+  support: "Sees everything; opens a company as a person to look (read-only), helps people sign in, runs jobs.",
   viewer: "Sees everything, changes nothing.",
 };
 
@@ -562,7 +587,7 @@ function LogTable({ entries }: { entries: LogEntry[] }) {
         <thead><tr><th>When</th><th>Who</th><th>Company</th><th>What</th></tr></thead>
         <tbody>
           {entries.map((l) => (
-            <tr key={l._id}><td>{when(l.at)}</td><td className="mono">{l.developerEmail ?? "the server"}</td><td className="mono">{l.tenantSlug ?? "—"}</td><td>{l.summary}</td></tr>
+            <tr key={l._id}><td>{when(l.at)}</td><td className="mono">{l.developerEmail ?? "the server"}</td><td className="mono">{l.tenantSlug ?? "—"}</td><td className="platform-cut" title={l.reason ? `${l.summary}. Reason: ${l.reason}` : l.summary}>{l.summary}{l.reason ? `. Reason: ${l.reason}` : ""}</td></tr>
           ))}
         </tbody>
     </PlatformTable>

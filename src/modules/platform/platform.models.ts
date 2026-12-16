@@ -31,6 +31,8 @@ export interface TenantRecord {
   updatedAt: Date;
   lastStartedAt?: Date;
   lastStartError?: string;
+  /** A model company: one kept to start new companies of a kind from (a fuel tanker company, a flatbed one…). */
+  model?: { description: string; markedBy?: string; markedAt?: Date } | null;
 }
 
 const tenantSchema = new Schema<TenantRecord>({
@@ -57,6 +59,7 @@ const tenantSchema = new Schema<TenantRecord>({
   createdBy: String,
   lastStartedAt: Date,
   lastStartError: String,
+  model: { type: { description: String, markedBy: String, markedAt: Date }, default: undefined, _id: false },
 }, { timestamps: true, collection: 'platform_tenants', minimize: false });
 
 /**
@@ -155,14 +158,55 @@ const platformSettingsSchema = new Schema<PlatformSettingsRecord>({
   updatedBy: String,
 }, { timestamps: true, collection: 'platform_settings', minimize: false });
 
+/**
+ * A developer's way into a company for support: the session family the platform made, whether it may change
+ * anything, why it was opened, and until when. Kept after it ends, as the record of who looked and why. A session
+ * of a family listed here is held to it on every request (authenticate.ts), whatever the screen does.
+ */
+export interface SupportAccessRecord {
+  _id: mongoose.Types.ObjectId;
+  tenantId: string;
+  tenantSlug: string;
+  familyId: string;
+  userId: string;
+  userEmail: string;
+  developerId?: string;
+  developerEmail: string;
+  reason: string;
+  readOnly: boolean;
+  startedAt: Date;
+  expiresAt: Date;
+  endedAt?: Date;
+  endedBy?: string;
+}
+
+const supportAccessSchema = new Schema<SupportAccessRecord>({
+  tenantId: { type: String, required: true },
+  tenantSlug: String,
+  familyId: { type: String, required: true },
+  userId: String,
+  userEmail: String,
+  developerId: String,
+  developerEmail: { type: String, required: true },
+  reason: { type: String, required: true },
+  readOnly: { type: Boolean, required: true },
+  startedAt: { type: Date, default: () => new Date() },
+  expiresAt: { type: Date, required: true },
+  endedAt: Date,
+  endedBy: String,
+}, { collection: 'platform_support_access', versionKey: false });
+supportAccessSchema.index({ tenantId: 1, familyId: 1 }, { unique: true });
+supportAccessSchema.index({ tenantId: 1, startedAt: -1 });
+
 const compiled = <T>(name: string, schema: Schema<T>) => (): Model<T> => (mongoose.models[name] as Model<T> | undefined) ?? mongoose.model<T>(name, schema);
 
 export const Tenants = compiled('PlatformTenant', tenantSchema);
 export const Developers = compiled('PlatformDeveloper', developerSchema);
 export const PlatformLog = compiled('PlatformLog', platformLogSchema);
 export const PlatformSettings = compiled('PlatformSettings', platformSettingsSchema);
+export const SupportAccess = compiled('PlatformSupportAccess', supportAccessSchema);
 
 /** Builds the platform's indexes (unique company codes and databases, unique developer e-mails). */
 export async function syncPlatformIndexes() {
-  await Promise.all([Tenants().init(), Developers().init(), PlatformLog().init(), PlatformSettings().init()]);
+  await Promise.all([Tenants().init(), Developers().init(), PlatformLog().init(), PlatformSettings().init(), SupportAccess().init()]);
 }

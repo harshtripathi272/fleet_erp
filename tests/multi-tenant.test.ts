@@ -233,7 +233,7 @@ describe('multi-tenant: many companies on one server', () => {
 
   it('a developer can open a company as its Owner for support, and the company\'s own log says so', async () => {
     const id = (await tenantBySlug('bravo'))!.id;
-    const res = await api().post(`/api/v1/platform/tenants/${id}/support-session`).set('Authorization', `Bearer ${developer}`).send({});
+    const res = await api().post(`/api/v1/platform/tenants/${id}/support-session`).set('Authorization', `Bearer ${developer}`).send({ reason: 'Checking the trucks list' });
     assert.equal(res.status, 200, JSON.stringify(res.body));
     assert.equal(res.body.data.company, 'bravo');
     const token = res.body.data.accessToken;

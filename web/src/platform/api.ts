@@ -22,11 +22,33 @@ export interface Company {
   createdAt: string | null; createdBy: string | null; lastStartedAt: string | null; lastStartError: string | null;
   counts: { users: number; trucks: number; drivers: number; branches: number; trips: number; tripsOpen: number; tripsThisMonth: number };
   lastActivityAt: string | null;
+  /** A model company: kept to start new companies of its kind from. */
+  model: { description: string; markedBy: string | null; markedAt: string | null } | null;
   /** Why someone should look at it: a trial ending, nobody signed in, over a limit… */
   attention: { key: AttentionKey; text: string }[];
 }
 export type AttentionKey = "trial-ending" | "trial-ended" | "did-not-start" | "nobody-signed-in" | "no-trips" | "quiet" | "over-limit" | "failed-messages";
-export interface LogEntry { _id: string; at: string; developerEmail?: string; action: string; tenantSlug?: string; summary: string }
+export interface LogEntry { _id: string; at: string; developerEmail?: string; action: string; tenantSlug?: string; summary: string; reason?: string }
+/** One setting changed: where it is kept, and its value before and after. */
+export interface Change { path: string; from: unknown; to: unknown }
+/** One step of copying a set-up, as the server reports it. */
+export interface CopyStep { step: string; outcome: "created" | "updated" | "unchanged" | "skipped" | "failed"; detail?: string }
+
+/** A stored value in words, for a change "from → to". */
+export function showValue(v: unknown): string {
+  if (v === null || v === undefined || v === "") return "not set";
+  if (v === true) return "on";
+  if (v === false) return "off";
+  if (Array.isArray(v)) return v.length ? v.map(showValue).join(", ") : "none";
+  if (typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    if (typeof o.text === "string") return `"${o.text}"`;
+    return Object.entries(o).map(([k, x]) => `${k} ${showValue(x)}`).join(", ") || "none";
+  }
+  return String(v);
+}
+/** A setting's place in words: "operations.averageSpeedKmh" → "operations › average speed kmh". */
+export const showPath = (path: string) => path.split(".").map((p) => p.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase()).join(" › ");
 
 function readSession(): Session | null {
   try {
@@ -106,7 +128,7 @@ export async function download(path: string, filename: string) {
   a.click();
   URL.revokeObjectURL(url);
 }
-/** Opens the company in a new tab with a sign-in the platform made (support), kept under its code on this device. */
+/** Opens the company in a new tab with a sign-in the platform made (support), kept under its code on this device. The tab shows a bar while it lasts. */
 export function openCompany(s: { company: string; accessToken: string; refreshToken: string }) {
   try { localStorage.setItem(`fleet.fleet.session.${s.company}`, JSON.stringify({ accessToken: s.accessToken, refreshToken: s.refreshToken })); } catch { /* private mode */ }
   window.open(appAddress(s.company), "_blank", "noopener");
