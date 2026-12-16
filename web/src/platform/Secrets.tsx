@@ -27,8 +27,9 @@ function slotsOf(connections: SecretConnection[], saved: SavedSecret[]): Slot[] 
 function whereFrom(slot: Slot) {
   if (slot.saved && !slot.saved.usable) return "Saved here under an older key, so it can't be read: enter it again.";
   if (slot.saved) return `Saved here ${when(slot.saved.setAt)}${slot.saved.setBy ? ` by ${slot.saved.setBy}` : ""}.`;
-  if (slot.set) return `From the server setting ${slot.name}.`;
-  return `Not set: enter it here, or set ${slot.name} on the server.`;
+  const name = <span className="platform-setting-name">{slot.name}</span>;
+  if (slot.set) return <>From the server setting {name}.</>;
+  return <>Not set: enter it here, or set {name} on the server.</>;
 }
 
 export function ConnectionSecrets({ c, dev, connections, saved, vault, queryKey }: { c: Company; dev: Developer; connections: SecretConnection[]; saved: SavedSecret[]; vault: Vault; queryKey: unknown[] }) {
@@ -43,6 +44,7 @@ export function ConnectionSecrets({ c, dev, connections, saved, vault, queryKey 
   if (!slots.length) return null;
   const close = () => { setEditing(null); setValue(""); save.reset(); };
   return (
+    <div className="platform-secrets">
     <SettingsSection title="Connection secrets" description={vault.ready ? "Passwords and keys for its connections. Saved here, each is encrypted and never shown again; it comes before a server setting of the same name." : vault.message}>
       {remove.error && <p className="signin-error" role="alert">{(remove.error as Error).message}</p>}
       {slots.map((slot) => (
@@ -61,5 +63,6 @@ export function ConnectionSecrets({ c, dev, connections, saved, vault, queryKey 
         {save.error && <p className="signin-error" role="alert">{(save.error as Error).message}</p>}
       </Modal>
     </SettingsSection>
+    </div>
   );
 }

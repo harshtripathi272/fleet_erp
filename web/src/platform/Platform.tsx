@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient
 import { Button, Drawer, Empty, Field, Modal, SaveBar, Segmented, SettingRow, SettingsSection, Status, Switch, SwitchField, UnitInput } from "../ui/kit";
 import { appAddress, call, LIMIT_WORDS, may, PURPOSE, ROLE_WORDS, session, setSession, STANDING, when, whenExpired, type AttentionKey, type Banner, type Company, type CopyStep, type Developer, type DeveloperRole, type LimitKey, type LogEntry, type Purpose, type Session, type Standing } from "./api";
 import { Bulk } from "./Bulk";
+import { YourAccount } from "./Account";
 import { CompanyPage } from "./CompanyPage";
 import { CopyChoice, CopyResult } from "./Models";
 import { UnsavedGuard, useLeave, useUnsaved } from "./unsaved";
@@ -58,6 +59,8 @@ function Shell({ children, developer, onSignOut }: { children: ReactNode; develo
 function SignIn({ onDone }: { onDone: () => void }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [askCode, setAskCode] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const submit = async (e: FormEvent) => {
@@ -65,7 +68,11 @@ function SignIn({ onDone }: { onDone: () => void }) {
     setBusy(true);
     setError("");
     try {
-      const res = await call<Session & { developer: Developer }>("/auth/login", { method: "POST", body: { email: email.trim(), password } });
+      const res = await call<(Session & { developer: Developer }) | { secondFactor: true }>("/auth/login", { method: "POST", body: { email: email.trim(), password, ...(askCode ? { code } : {}) } });
+      if ("secondFactor" in res) {
+        setAskCode(true);
+        return;
+      }
       setSession({ token: res.token, expiresAt: res.expiresAt });
       onDone();
     } catch (err) {
@@ -79,10 +86,21 @@ function SignIn({ onDone }: { onDone: () => void }) {
       <h1>Developer sign-in</h1>
       <p className="muted platform-lead">For the people who run this server. Companies sign in on the app's own page, with their company code.</p>
       <form className="signin" onSubmit={submit}>
-        <Field label="E-mail"><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required /></Field>
-        <Field label="Password"><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></Field>
+        {!askCode ? (
+          <>
+            <Field label="E-mail"><input type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="username" required /></Field>
+            <Field label="Password"><input type="password" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="current-password" required /></Field>
+          </>
+        ) : (
+          <Field label="Code from your authenticator app" hint="Six digits. Lost your phone? Type one of your recovery codes instead.">
+            <input value={code} onChange={(e) => setCode(e.target.value)} autoComplete="one-time-code" inputMode="text" spellCheck={false} required autoFocus />
+          </Field>
+        )}
         {error && <p className="signin-error" role="alert">{error}</p>}
-        <div className="signin-actions"><Button tone="primary" type="submit" busy={busy}>Sign in</Button></div>
+        <div className="signin-actions">
+          {askCode && <Button type="button" tone="quiet" onClick={() => { setAskCode(false); setCode(""); setError(""); }}>Back</Button>}
+          <Button tone="primary" type="submit" busy={busy}>{askCode ? "Check the code" : "Sign in"}</Button>
+        </div>
       </form>
     </Shell>
   );
@@ -412,12 +430,14 @@ function Developers({ me }: { me: Developer }) {
   const status = useMutation({ mutationFn: (d: Developer) => call(`/developers/${d.id}/status`, { method: "POST", body: { status: d.status === "active" ? "disabled" : "active" } }), onSuccess: reload });
   const changeRole = useMutation({ mutationFn: ({ d, role }: { d: Developer; role: DeveloperRole }) => call(`/developers/${d.id}`, { method: "PATCH", body: { role } }), onSuccess: reload });
   const reset = useMutation({ mutationFn: (d: Developer) => call<{ developer: Developer; password: string }>(`/developers/${d.id}/password`, { method: "POST" }), onSuccess: (r) => setMade({ email: r.developer.email, password: r.password }) });
+  const [resetting, setResetting] = useState<Developer | null>(null);
+  const resetFactor = useMutation({ mutationFn: (d: Developer) => call<Developer>(`/developers/${d.id}/second-factor/reset`, { method: "POST" }), onSuccess: () => { setResetting(null); void reload(); } });
   return (
     <>
       <h1>Developers</h1>
       <p className="muted platform-lead">The people who run this server. {Object.entries(ROLE_HELP).map(([r, t]) => `${ROLE_WORDS[r as DeveloperRole]}: ${t}`).join(" ")}</p>
       <PlatformTable>
-          <thead><tr><th>Name</th><th>E-mail</th><th>Role</th><th>Standing</th><th>Last sign-in</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>E-mail</th><th>Role</th><th>Standing</th><th>Second step</th><th>Last sign-in</th><th /></tr></thead>
           <tbody>
             {(list.data ?? []).map((d) => (
               <tr key={d.id}>
@@ -431,8 +451,10 @@ function Developers({ me }: { me: Developer }) {
                   ) : ROLE_WORDS[d.role]}
                 </td>
                 <td>{d.status === "active" ? <Status tone="ok">Active</Status> : <Status tone="mute">Switched off</Status>}{d.mustChangePassword ? <span className="muted"> · new password due</span> : null}</td>
+                <td>{d.secondFactor ? "On" : <span className="muted">Off</span>}</td>
                 <td>{when(d.lastLoginAt)}</td>
                 <td className="right platform-row-actions">
+                  {owner && d.id !== me.id && d.secondFactor && <Button size="sm" onClick={() => setResetting(d)}>Reset second step</Button>}
                   {owner && d.id !== me.id && <Button size="sm" onClick={() => reset.mutate(d)}>New password</Button>}
                   {owner && d.id !== me.id && <Button size="sm" tone={d.status === "active" ? "danger" : "secondary"} onClick={() => status.mutate(d)}>{d.status === "active" ? "Switch off" : "Switch on"}</Button>}
                 </td>
@@ -440,6 +462,11 @@ function Developers({ me }: { me: Developer }) {
             ))}
           </tbody>
       </PlatformTable>
+      <Modal open={Boolean(resetting)} title={`Reset the second step of ${resetting?.email ?? ""}?`} onClose={() => setResetting(null)}
+        footer={<><Button onClick={() => setResetting(null)}>Cancel</Button><Button tone="danger" busy={resetFactor.isPending} onClick={() => resetting && resetFactor.mutate(resetting)}>Reset it</Button></>}>
+        <p>For a lost phone with no recovery codes left. They are signed out everywhere and sign in with their password alone until they turn the second step on again. Check it is really them asking first.</p>
+        {resetFactor.error && <p className="signin-error" role="alert">{(resetFactor.error as Error).message}</p>}
+      </Modal>
       {[status.error, changeRole.error, reset.error].filter(Boolean).map((e, i) => <p key={i} className="signin-error" role="alert">{(e as Error).message}</p>)}
       {made && <p className="platform-note" role="status">{made.email} can sign in{made.password ? <> with <span className="mono">{made.password}</span> (shown only now)</> : ""}, and chooses their own password first.</p>}
       {owner && (
@@ -456,6 +483,7 @@ function Developers({ me }: { me: Developer }) {
           {add.error && <p className="signin-error" role="alert">{(add.error as Error).message}</p>}
         </>
       )}
+      <div className="platform-secrets"><YourAccount me={me} /></div>
     </>
   );
 }

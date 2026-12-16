@@ -82,6 +82,16 @@ export interface DeveloperRecord {
   lastLoginAt?: Date;
   failedLogins: number;
   lockedUntil?: Date;
+  /** A second step at sign-in, when the developer turned it on: an authenticator app's codes, and recovery codes. */
+  secondFactor?: {
+    secret: string;
+    on: boolean;
+    /** The last 30-second step used, so no code works twice. */
+    lastStep?: number;
+    /** Hashes of the recovery codes not used yet. */
+    recovery?: string[];
+    onSince?: Date;
+  } | null;
 }
 
 const developerSchema = new Schema<DeveloperRecord>({
@@ -95,6 +105,7 @@ const developerSchema = new Schema<DeveloperRecord>({
   lastLoginAt: Date,
   failedLogins: { type: Number, default: 0 },
   lockedUntil: Date,
+  secondFactor: { type: { secret: String, on: Boolean, lastStep: Number, recovery: [String], onSince: Date }, default: undefined, _id: false, select: false },
 }, { timestamps: true, collection: 'platform_developers' });
 
 export interface PlatformLogRecord {
