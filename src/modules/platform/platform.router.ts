@@ -13,6 +13,7 @@ import { COPY_PART_KEYS, copyConfiguration, type CopyPart } from './copy.service
 import { settingsHistory } from './history.service.js';
 import { modelPreview } from './models.service.js';
 import { endSupport, openSupport, ownerOf, supportHistory } from './support.service.js';
+import { removeSecret, saveSecret } from './secrets.service.js';
 import * as Developers from './developers.service.js';
 import { DEVELOPER_ROLES } from './platform.models.js';
 import { platformSettings, savePlatformSettings } from './settings.service.js';
@@ -71,8 +72,8 @@ const router = Router();
 
 router.post('/auth/login',
   rateLimit({ name: 'platform-login-ip', limit: 20, windowMs: MINUTE }),
-  validate({ body: z.strictObject({ email: z.string().trim().toLowerCase().pipe(z.email()), password: z.string().min(1).max(128) }) }),
-  async (req, res) => ApiResponse.success(res, await Developers.login(req.body.email, req.body.password, clientIp(req))));
+  validate({ body: z.strictObject({ email: z.string().trim().toLowerCase().pipe(z.email()), password: z.string().min(1).max(128), code: z.string().trim().max(20).optional() }) }),
+  async (req, res) => ApiResponse.success(res, await Developers.login(req.body.email, req.body.password, clientIp(req), req.body.code)));
 
 router.use(Developers.requireDeveloper);
 // Looking needs any role; every change below names the role it needs.
@@ -81,6 +82,15 @@ router.use((req, _res, next) => (['GET', 'HEAD'].includes(req.method) || req.pat
 router.get('/me', async (req, res) => ApiResponse.success(res, await Developers.me(req.developer!.id)));
 router.post('/me/password', validate({ body: z.strictObject({ current: z.string().min(1).max(128), password: z.string().min(1).max(128) }) }),
   async (req, res) => ApiResponse.success(res, await Developers.changePassword(req.developer!.id, req.body.current, req.body.password)));
+const code = z.string().trim().min(1, 'Enter the code').max(20);
+router.post('/me/second-factor/start', validate({ body: z.strictObject({ password: z.string().min(1).max(128) }) }),
+  async (req, res) => ApiResponse.success(res, await Developers.startSecondFactor(req.developer!.id, req.body.password)));
+router.post('/me/second-factor/confirm', validate({ body: z.strictObject({ code }) }),
+  async (req, res) => ApiResponse.success(res, await Developers.confirmSecondFactor(req.developer!.id, req.body.code)));
+router.post('/me/second-factor/off', validate({ body: z.strictObject({ password: z.string().min(1).max(128), code }) }),
+  async (req, res) => ApiResponse.success(res, await Developers.turnOffSecondFactor(req.developer!.id, req.body.password, req.body.code)));
+router.post('/me/recovery-codes', validate({ body: z.strictObject({ code }) }),
+  async (req, res) => ApiResponse.success(res, await Developers.newRecovery(req.developer!.id, req.body.code)));
 router.post('/me/sign-out-everywhere', async (req, res) => { await Developers.signOutEverywhere(req.developer!.id); ApiResponse.success(res, { signedOut: true }); });
 
 /* Developers (owners) */
@@ -94,6 +104,9 @@ router.post('/developers/:id/status', can('owner'), validate({ params: z.strictO
   async (req, res) => ApiResponse.success(res, await Developers.setDeveloperStatus(String(req.params.id), req.body.status, req.developer!)));
 router.post('/developers/:id/password', can('owner'), validate({ params: z.strictObject({ id: objectId }) }),
   async (req, res) => ApiResponse.success(res, await Developers.resetDeveloperPassword(String(req.params.id), req.developer!)));
+
+router.post('/developers/:id/second-factor/reset', can('owner'), validate({ params: z.strictObject({ id: objectId }) }),
+  async (req, res) => ApiResponse.success(res, await Developers.resetSecondFactor(String(req.params.id), req.developer!)));
 
 /* The platform itself */
 
@@ -254,6 +267,12 @@ router.put('/tenants/:id/connection-rules', can('admin'), validate({ params: id,
   await Tenants.logPlatform(actor(req), 'connections', tenant, `Changed which connections ${tenant.name} may use`);
   ApiResponse.success(res, saved);
 });
+const secretParams = z.strictObject({ id: tenantId, connectionId: objectId, key: z.string().regex(/^[a-zA-Z][a-zA-Z0-9]{0,39}$/) });
+// The value is called "secret" so the logger's redaction hides it if a request body is ever logged.
+router.put('/tenants/:id/connections/:connectionId/secrets/:key', can('admin'), validate({ params: secretParams, body: z.strictObject({ secret: z.string().min(1, 'Enter the value').max(8000) }) }),
+  async (req, res) => ApiResponse.success(res, await saveSecret(await tenantOf(req), String(req.params.connectionId), String(req.params.key), req.body.secret, actor(req))));
+router.delete('/tenants/:id/connections/:connectionId/secrets/:key', can('admin'), validate({ params: secretParams }),
+  async (req, res) => ApiResponse.success(res, await removeSecret(await tenantOf(req), String(req.params.connectionId), String(req.params.key), actor(req))));
 router.post('/tenants/:id/connections/:connectionId/test', can('support'), validate({ params: idAnd('connectionId'), body: z.strictObject({ to: z.string().max(200).optional() }) }),
   async (req, res) => ApiResponse.success(res, await Controls.testOne(await tenantOf(req), String(req.params.connectionId), req.body.to)));
 router.post('/tenants/:id/connections/:connectionId/enabled', can('admin'), validate({ params: idAnd('connectionId'), body: z.strictObject({ enabled: z.boolean() }) }), async (req, res) => {

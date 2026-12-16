@@ -274,6 +274,7 @@ Settings you may change:
 | `EXPOSE_RESET_TOKEN` | `false` | `true` to test "Forgot password" without e-mail; the token comes back in the response (refused in production) |
 | `OWNER_EMAIL` | empty | The first company's first Owner: that account is created at start-up and sent a set-password link (required in production) |
 | `PLATFORM_EMAIL`, `PLATFORM_PASSWORD` | empty | The first developer of the platform dashboard (`/platform`); the password (12+ characters, a letter and a digit) is changed at first sign-in |
+| `PLATFORM_SECRETS_KEY` | empty | Encrypts the connection secrets entered on the platform dashboard: 32 random bytes as 64 hex characters (`openssl rand -hex 32`). Saving secrets there is off until it is set. Keep a copy: with another key the saved secrets can't be read and must be entered again |
 | `DEFAULT_COMPANY_CODE` | from the company's name | The code the company already on the server gets when it becomes the first company |
 | `REDIS_URL` | empty | A Redis address, to keep rate limits in Redis instead of memory |
 | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | empty | Real SMTP credentials, to send e-mail |

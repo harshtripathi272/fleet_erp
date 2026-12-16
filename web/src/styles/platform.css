@@ -523,6 +523,33 @@
     max-width: none;
   }
 }
+
+/* Second step at sign-in: the key to type into an app, and the recovery codes */
+.platform-key {
+  font-size: 17px;
+  letter-spacing: 0.06em;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.platform-codes {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 24px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+  font-size: 15px;
+}
+.platform-secrets {
+  margin-top: 24px;
+}
+.platform-setting-name {
+  font-family: var(--mono);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
 /* On a phone the search box has a line of its own, so what was typed can be read. */
 @media (max-width: 560px) {
   .platform-filters .platform-search {

@@ -19,6 +19,10 @@ import { ensureSystemRoles } from '../roles/roles.service.js';
 import { Role } from '../roles/role.model.js';
 import { applyCompanyFile } from '../setup/apply.js';
 import { User } from '../users/user.model.js';
+import { StoredFile } from '../files/file.model.js';
+import { DataUpload } from '../meta/companyData/models.js';
+import { storeOf } from '../../core/storage/index.js';
+import { forgetSecrets, loadSecrets } from './secrets.service.js';
 import { PlatformLog, Tenants, syncPlatformIndexes, type TenantRecord } from './platform.models.js';
 import { attentionFor, attentionRules, figuresFor } from './overview.service.js';
 import { platformSettings, type PlatformSettingsView } from './settings.service.js';
@@ -196,6 +200,7 @@ export async function startPlatform() {
   await syncIndexes();
   await adoptDefaultDatabase();
   await loadTenants();
+  await loadSecrets();
   return startAllTenants({ indexes: false });
 }
 
@@ -376,6 +381,27 @@ export async function setTenantStatus(id: string, status: 'active' | 'read-only'
 }
 
 /** Every record of a company, in every company collection. */
+/**
+ * Removes a company's uploaded files from whatever storage holds each one (the server's own, or the storage
+ * connection recorded on the file), before its records go. One that can't be removed is reported, not a reason to stop.
+ */
+async function removeFiles(tenant: Tenant) {
+  return runAsTenant(tenant, async () => {
+    // Its uploaded files, and the company data files it sent.
+    const [stored, sent] = await Promise.all([StoredFile, DataUpload].map((m) => (m as typeof StoredFile).find().select('key connectionId').lean<Array<{ key: string; connectionId?: unknown }>>()));
+    const files = [...stored!, ...sent!];
+    const failed: Array<{ key: string; error: string }> = [];
+    for (const f of files) {
+      try { await (await storeOf(f)).remove(f.key); } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        // Already gone is what we wanted.
+        if (!/ENOENT|not ?found|404/i.test(error)) failed.push({ key: f.key, error: error.slice(0, 200) });
+      }
+    }
+    return { total: files.length, removed: files.length - failed.length, failed };
+  });
+}
+
 async function removeRecords(tenant: Tenant) {
   await runAsTenant(tenant, async () => {
     for (const m of Object.values(companyModels())) await m.deleteMany({});
@@ -388,12 +414,15 @@ export async function deleteTenant(id: string, confirm: string, actor: Actor) {
   if (tenant.isDefault) throw new ForbiddenError('The first company can\'t be deleted');
   if (confirm.trim().toLowerCase() !== tenant.slug) throw new ValidationError(`Type the company code, ${tenant.slug}, to delete it`, { confirm: ['Does not match'] });
   if (tenant.status !== 'suspended') throw new ConflictError('Suspend the company first, so nobody is working in it while it is deleted');
+  const files = await removeFiles(tenant);
   await removeRecords(tenant);
+  await forgetSecrets(tenant.id);
   if (tenant.database) await (await import('../../core/tenancy/model.js')).connectionFor(tenant.database).dropDatabase().catch(() => undefined);
   await Tenants().deleteOne({ _id: id });
   await loadTenants();
-  await log(actor, 'delete', tenant, `Deleted ${tenant.name} (${tenant.slug}) and all its records`);
-  return { deleted: true };
+  const kept = files.failed.length ? `; ${files.failed.length} of its ${files.total} uploaded files could not be removed from storage (${files.failed.slice(0, 5).map((f) => `${f.key}: ${f.error}`).join('; ')})` : '';
+  await log(actor, 'delete', tenant, `Deleted ${tenant.name} (${tenant.slug}), all its records and ${files.removed} uploaded ${files.removed === 1 ? 'file' : 'files'}${kept}`);
+  return { deleted: true, files };
 }
 
 /** What the dashboard shows for one company: the same row as the list, read fresh. */

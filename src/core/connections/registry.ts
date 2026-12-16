@@ -50,9 +50,15 @@ export function mayReadSecret(name: string): boolean {
   return currentTenant().isDefault || name.startsWith(`CONNECTION_${companyPrefix()}`);
 }
 
-/** A secret's value from the server's settings, only when the current company may read it. */
+type StoredSecrets = (name: string) => string | undefined;
+let stored: StoredSecrets = () => undefined;
+/** The platform hands its encrypted store of secrets entered on its dashboard here; they come before the server's settings. */
+export function setStoredSecrets(next: StoredSecrets) { stored = next; }
+const valueOf = (name: string) => stored(name) || process.env[name] || undefined;
+
+/** A secret's value (saved on the platform dashboard, else the server's settings), only when the current company may read it. */
 export function serverSecret(name: string | undefined | null): string | undefined {
-  return name && mayReadSecret(String(name)) ? process.env[String(name)] || undefined : undefined;
+  return name && mayReadSecret(String(name)) ? valueOf(String(name)) : undefined;
 }
 
 export interface ConnectionLike { _id?: unknown; settings?: Record<string, unknown>; secrets?: Record<string, string> }
@@ -71,7 +77,7 @@ export function contextFor(provider: Provider, connection?: ConnectionLike): Pro
         return undefined;
       }
       if (!mayReadSecret(name)) throw new Error(`${name} is not one of this company's server settings`);
-      const value = process.env[name];
+      const value = valueOf(name);
       if (!value && spec?.required !== false) throw new Error(`${name} is not set on the server`);
       return value || undefined;
     },

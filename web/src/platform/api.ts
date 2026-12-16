@@ -6,7 +6,7 @@
 export const KEY = "fleet.platform.session";
 export interface Session { token: string; expiresAt: string }
 export type DeveloperRole = "owner" | "admin" | "support" | "viewer";
-export interface Developer { id: string; email: string; name: string; role: DeveloperRole; status: "active" | "disabled"; mustChangePassword: boolean; lastLoginAt: string | null }
+export interface Developer { id: string; email: string; name: string; role: DeveloperRole; status: "active" | "disabled"; mustChangePassword: boolean; lastLoginAt: string | null; secondFactor?: boolean; recoveryCodesLeft?: number | null }
 export type Purpose = "demo" | "trial" | "production";
 export type Standing = "active" | "read-only" | "suspended";
 export type LimitKey = "users" | "vehicles" | "drivers" | "branches";

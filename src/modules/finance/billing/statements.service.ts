@@ -2,6 +2,7 @@ import * as Fmt from '../../../core/format/regional.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { Plain } from '../../../core/masters/types.js';
 import { storeForNew } from '../../../core/storage/index.js';
+import { companyFileKey } from '../../../core/tenancy/context.js';
 import { Company } from '../../company/company.model.js';
 import { StoredFile } from '../../files/file.model.js';
 import { dispatch } from '../../messaging/dispatcher.js';
@@ -161,10 +162,12 @@ export async function sendStatement(customerId: string, query: { from?: Date; to
       const { name, body } = await statementPdf(customerId, query);
       if (!ctx.actorId) return null;
       const at = new Date();
-      const key = `${at.toISOString().slice(0, 7)}/${randomUUID()}.pdf`;
-      await (await storeForNew()).store.put(key, body, 'application/pdf');
+      const key = companyFileKey(`${at.toISOString().slice(0, 7)}/${randomUUID()}.pdf`);
+      // Where it is kept is written on the file, or it would be looked for in the server's own storage.
+      const { store, connectionId } = await storeForNew();
+      await store.put(key, body, 'application/pdf');
       // A customer's statement is about what they owe: opened by whoever may read invoices (#105).
-      const file = await StoredFile.create({ name, mime: 'application/pdf', size: body.length, sha256: createHash('sha256').update(body).digest('hex'), key, uploadedBy: ctx.actorId, at, usedBy: [{ entity: 'invoices', recordId: customerId, field: 'statement' }] });
+      const file = await StoredFile.create({ name, mime: 'application/pdf', size: body.length, sha256: createHash('sha256').update(body).digest('hex'), key, connectionId, uploadedBy: ctx.actorId, at, usedBy: [{ entity: 'invoices', recordId: customerId, field: 'statement' }] });
       return [{ fileId: String(file._id) }];
     },
   }, { background: true });

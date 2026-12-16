@@ -82,6 +82,16 @@ export interface DeveloperRecord {
   lastLoginAt?: Date;
   failedLogins: number;
   lockedUntil?: Date;
+  /** A second step at sign-in, when the developer turned it on: an authenticator app's codes, and recovery codes. */
+  secondFactor?: {
+    secret: string;
+    on: boolean;
+    /** The last 30-second step used, so no code works twice. */
+    lastStep?: number;
+    /** Hashes of the recovery codes not used yet. */
+    recovery?: string[];
+    onSince?: Date;
+  } | null;
 }
 
 const developerSchema = new Schema<DeveloperRecord>({
@@ -95,6 +105,7 @@ const developerSchema = new Schema<DeveloperRecord>({
   lastLoginAt: Date,
   failedLogins: { type: Number, default: 0 },
   lockedUntil: Date,
+  secondFactor: { type: { secret: String, on: Boolean, lastStep: Number, recovery: [String], onSince: Date }, default: undefined, _id: false, select: false },
 }, { timestamps: true, collection: 'platform_developers' });
 
 export interface PlatformLogRecord {
@@ -198,6 +209,39 @@ const supportAccessSchema = new Schema<SupportAccessRecord>({
 supportAccessSchema.index({ tenantId: 1, familyId: 1 }, { unique: true });
 supportAccessSchema.index({ tenantId: 1, startedAt: -1 });
 
+/**
+ * A company's connection secret entered on the dashboard (#375 §5), sealed with AES-256-GCM under the key in
+ * PLATFORM_SECRETS_KEY. Kept apart from the company's own data, so it is never in its exports, copies or company
+ * file. Found by the server-setting name its connection gives for the secret (CONNECTION_ACME_WA_ACCESS_TOKEN).
+ */
+export interface ConnectionSecretRecord {
+  tenantId: string;
+  name: string;
+  connectionId: string;
+  key: string;
+  iv: string;
+  tag: string;
+  data: string;
+  /** Which key sealed it (the start of the key's SHA-256), so a changed key is noticed rather than misread. */
+  keyId: string;
+  setBy?: string;
+  setAt: Date;
+}
+
+const connectionSecretSchema = new Schema<ConnectionSecretRecord>({
+  tenantId: { type: String, required: true },
+  name: { type: String, required: true },
+  connectionId: { type: String, required: true },
+  key: { type: String, required: true },
+  iv: { type: String, required: true },
+  tag: { type: String, required: true },
+  data: { type: String, required: true },
+  keyId: { type: String, required: true },
+  setBy: String,
+  setAt: { type: Date, default: () => new Date() },
+}, { collection: 'platform_connection_secrets', versionKey: false });
+connectionSecretSchema.index({ tenantId: 1, name: 1 }, { unique: true });
+
 const compiled = <T>(name: string, schema: Schema<T>) => (): Model<T> => (mongoose.models[name] as Model<T> | undefined) ?? mongoose.model<T>(name, schema);
 
 export const Tenants = compiled('PlatformTenant', tenantSchema);
@@ -205,8 +249,9 @@ export const Developers = compiled('PlatformDeveloper', developerSchema);
 export const PlatformLog = compiled('PlatformLog', platformLogSchema);
 export const PlatformSettings = compiled('PlatformSettings', platformSettingsSchema);
 export const SupportAccess = compiled('PlatformSupportAccess', supportAccessSchema);
+export const ConnectionSecrets = compiled('PlatformConnectionSecret', connectionSecretSchema);
 
 /** Builds the platform's indexes (unique company codes and databases, unique developer e-mails). */
 export async function syncPlatformIndexes() {
-  await Promise.all([Tenants().init(), Developers().init(), PlatformLog().init(), PlatformSettings().init(), SupportAccess().init()]);
+  await Promise.all([Tenants().init(), Developers().init(), PlatformLog().init(), PlatformSettings().init(), SupportAccess().init(), ConnectionSecrets().init()]);
 }
