@@ -1,18 +1,18 @@
 import { Router, type Request } from 'express';
 import { z } from 'zod';
-import { NotFoundError } from '../../core/errors/index.js';
 import { clientIp, rateLimit } from '../../core/rateLimit/index.js';
 import { ApiResponse } from '../../core/response/index.js';
 import { LIMIT_KEYS, LOCK_KEYS, runAsTenant } from '../../core/tenancy/context.js';
 import { validate } from '../../middleware/validate.js';
-import { supportSession } from '../auth/auth.service.js';
 import { AREA_KEYS } from '../company/areaList.js';
-import { Role } from '../roles/role.model.js';
 import { companyName, resetDemo } from '../setup/setup.service.js';
-import { User } from '../users/user.model.js';
+import { applyBulk, previewBulk, type BulkChange } from './bulk.service.js';
 import companyData from './companyData.router.js';
 import * as Controls from './controls.service.js';
-import { COPY_PART_KEYS, copyConfiguration } from './copy.service.js';
+import { COPY_PART_KEYS, copyConfiguration, type CopyPart } from './copy.service.js';
+import { settingsHistory } from './history.service.js';
+import { modelPreview } from './models.service.js';
+import { endSupport, openSupport, ownerOf, supportHistory } from './support.service.js';
 import * as Developers from './developers.service.js';
 import { DEVELOPER_ROLES } from './platform.models.js';
 import { platformSettings, savePlatformSettings } from './settings.service.js';
@@ -54,10 +54,11 @@ const controls = {
 };
 const password = z.string().min(8, 'At least 8 characters').max(128).regex(/[A-Za-z]/, 'Needs a letter').regex(/\d/, 'Needs a digit');
 const email = z.string().trim().toLowerCase().pipe(z.email());
+const copyParts = z.array(z.enum(COPY_PART_KEYS as [CopyPart, ...CopyPart[]])).max(COPY_PART_KEYS.length);
 const createBody = z.strictObject({
   slug, name: z.string().trim().min(2).max(120),
   ownerEmail: email, ownerName: z.string().trim().max(100).optional(), ownerPassword: password.optional(),
-  settings: settings.optional(), notes: z.string().max(2000).optional(), templateFrom: tenantId.optional(), ...controls,
+  settings: settings.optional(), notes: z.string().max(2000).optional(), templateFrom: tenantId.optional(), templateParts: copyParts.optional(), ...controls,
 });
 const updateBody = z.strictObject({ name: z.string().trim().min(2).max(120).optional(), settings: settings.optional(), notes: z.string().max(2000).nullable().optional(), ...controls });
 const anything = z.record(z.string(), z.unknown());
@@ -127,12 +128,25 @@ router.post('/upgrade', can('admin'), async (req, res) => {
   ApiResponse.success(res, results);
 });
 
-router.get('/log', validate({ query: z.object({ tenant: z.string().max(30).optional(), limit: z.coerce.number().int().min(1).max(500).optional() }) }),
-  async (req, res) => ApiResponse.success(res, await Tenants.platformLog(req.query as { tenant?: string; limit?: number })));
+router.get('/log', validate({ query: z.object({ tenant: z.string().max(30).optional(), action: z.string().max(30).optional(), limit: z.coerce.number().int().min(1).max(500).optional() }) }),
+  async (req, res) => ApiResponse.success(res, await Tenants.platformLog(req.query as { tenant?: string; limit?: number; action?: string })));
 
 /* Companies */
 
 router.get('/tenants', async (_req, res) => ApiResponse.success(res, await Tenants.listTenants()));
+
+/** One change to several companies: first what it would do to each, then each company changed on its own. */
+const bulkChange = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('limits'), limits: limits }),
+  z.strictObject({ kind: z.literal('plan'), plan: z.string().trim().max(60).nullable() }),
+  z.strictObject({ kind: z.literal('banner'), banner }),
+  z.strictObject({ kind: z.literal('allowedAreas'), allowedAreas: z.array(z.enum(AREA_KEYS)).max(AREA_KEYS.length).nullable() }),
+  z.strictObject({ kind: z.literal('locks'), locks: z.strictObject(Object.fromEntries(LOCK_KEYS.map((k) => [k, z.boolean().optional()]))) }),
+  z.strictObject({ kind: z.literal('setting'), path: z.string().min(1).max(80), value: z.unknown() }),
+]);
+const bulkBody = z.strictObject({ ids: z.array(tenantId).min(1).max(500), change: bulkChange });
+router.post('/bulk/preview', can('admin'), validate({ body: bulkBody }), async (req, res) => ApiResponse.success(res, await previewBulk(req.body.ids, req.body.change as BulkChange)));
+router.post('/bulk/apply', can('admin'), validate({ body: bulkBody }), async (req, res) => ApiResponse.success(res, await applyBulk(req.body.ids, req.body.change as BulkChange, actor(req))));
 router.post('/tenants', can('admin'), validate({ body: createBody }), async (req, res) => ApiResponse.created(res, await Tenants.createTenant(req.body, actor(req))));
 router.get('/tenants/:id', validate({ params: id }), async (req, res) => ApiResponse.success(res, await Tenants.describe(await tenantOf(req))));
 router.patch('/tenants/:id', can('admin'), validate({ params: id, body: updateBody }), async (req, res) => ApiResponse.success(res, await Tenants.updateTenant(String(req.params.id), req.body, actor(req))));
@@ -158,6 +172,14 @@ settingsSave('company', 'settings', Settings.saveCompanySettings);
 settingsSave('finance', 'money settings', Settings.saveFinanceSettings);
 settingsSave('rate-feed', 'exchange-rate feed', Settings.saveRateFeed);
 
+/** Every change to the company's settings, from its own people and from the platform: who, when, from what, to what. */
+router.get('/tenants/:id/history', validate({ params: id }), async (req, res) => ApiResponse.success(res, await settingsHistory(await tenantOf(req))));
+
+/** A model company: kept to start others of its kind from. What starting from it would copy, and marking it. */
+router.get('/tenants/:id/model', validate({ params: id }), async (req, res) => ApiResponse.success(res, await modelPreview(await tenantOf(req))));
+router.put('/tenants/:id/model', can('admin'), validate({ params: id, body: z.strictObject({ description: z.string().trim().min(3, 'Say what kind of company it suits').max(300).nullable() }) }),
+  async (req, res) => ApiResponse.success(res, await Tenants.setModel(String(req.params.id), req.body.description, actor(req))));
+
 /** Where the company is in getting started, and what it used this month. */
 router.get('/tenants/:id/onboarding', validate({ params: id }), async (req, res) => ApiResponse.success(res, await onboarding(await tenantOf(req))));
 router.post('/tenants/:id/trial', can('admin'), validate({ params: id, body: z.strictObject({ days: z.number().int().min(1).max(365) }) }),
@@ -166,7 +188,7 @@ router.post('/tenants/:id/make-live', can('admin'), validate({ params: id, body:
   async (req, res) => ApiResponse.success(res, await Tenants.makeLive(String(req.params.id), actor(req))));
 
 /** Copies another company's set-up onto this one: settings, areas, workflow, masters, roles, rules. */
-router.post('/tenants/:id/copy', can('admin'), validate({ params: id, body: z.strictObject({ from: tenantId, parts: z.array(z.enum(COPY_PART_KEYS as [string, ...string[]])).min(1).optional() }) }), async (req, res) => {
+router.post('/tenants/:id/copy', can('admin'), validate({ params: id, body: z.strictObject({ from: tenantId, parts: copyParts.min(1).optional() }) }), async (req, res) => {
   const [to, from] = await Promise.all([tenantOf(req), Tenants.tenantById(req.body.from)]);
   const results = await copyConfiguration(from, to, req.body.parts);
   await Tenants.logPlatform(actor(req), 'copy', to, `Set up ${to.name} like ${from.name}: ${(req.body.parts ?? COPY_PART_KEYS).join(', ')}`);
@@ -194,11 +216,15 @@ userAction('unlock', 'Unlocked a user', z.strictObject({}), (t, u) => Controls.u
 userAction('sign-out', 'Signed a user out everywhere', z.strictObject({}), (t, u) => Controls.signOutUser(t, u));
 userAction('status', 'Switched a user on or off', z.strictObject({ status: z.enum(['active', 'disabled']) }), (t, u, b) => Controls.setUserStatus(t, u, b.status), 'admin');
 userAction('roles', 'Changed a user\'s roles', z.strictObject({ roleIds: z.array(objectId).min(1) }), (t, u, b) => Controls.setUserRoles(t, u, b.roleIds), 'admin');
-router.post('/tenants/:id/users/:userId/open', can('support'), validate({ params: idAnd('userId') }), async (req, res) => {
+/**
+ * Support access: a reason is always asked for. Read-only is the usual way and any support developer may use it;
+ * opening with changes allowed needs an admin. The server holds the session to it (support.service.ts).
+ */
+const supportBody = z.strictObject({ reason: z.string().trim().min(5, 'Say why, in a few words').max(300), readOnly: z.boolean().default(true) });
+const needsAdminForChanges: import('express').RequestHandler = (req, res, next) => (req.body?.readOnly === false ? can('admin')(req, res, next) : next());
+router.post('/tenants/:id/users/:userId/open', can('support'), validate({ params: idAnd('userId'), body: supportBody }), needsAdminForChanges, async (req, res) => {
   const tenant = await tenantOf(req);
-  const session = await Controls.openAs(tenant, String(req.params.userId), { ip: clientIp(req), userAgent: req.get('user-agent') }, req.developer!.email);
-  await Tenants.logPlatform(actor(req), 'support', tenant, `${req.developer!.email} opened ${tenant.name} as ${session.user.email}`);
-  ApiResponse.success(res, { company: tenant.slug, ...session });
+  ApiResponse.success(res, await openSupport(tenant, { userId: String(req.params.userId), readOnly: req.body.readOnly, reason: req.body.reason }, { ...actor(req), developerEmail: req.developer!.email }, { ip: clientIp(req), userAgent: req.get('user-agent') }));
 });
 router.get('/tenants/:id/sessions', validate({ params: id }), async (req, res) => ApiResponse.success(res, await Controls.sessions(await tenantOf(req))));
 
@@ -274,21 +300,14 @@ router.post('/tenants/:id/database', can('owner'), validate({ params: id, body: 
 
 /* Support */
 
-/** The company's first active Owner. */
-async function ownerOf() {
-  const role = await Role.findOne({ key: 'owner' }).select('_id').lean();
-  const owner = role ? await User.findOne({ roleIds: role._id, status: 'active' }).sort({ createdAt: 1 }).select('_id email name').lean() : null;
-  if (!owner) throw new NotFoundError('This company has no active Owner');
-  return owner;
-}
-
-/** Opens the company as its Owner, for support. Both the platform's log and the company's own log record it. */
-router.post('/tenants/:id/support-session', can('support'), validate({ params: id }), async (req, res) => {
+/** Opens the company as its Owner, for support. Both the platform's log and the company's own log record it, with the reason. */
+router.post('/tenants/:id/support-session', can('support'), validate({ params: id, body: supportBody }), needsAdminForChanges, async (req, res) => {
   const tenant = await tenantOf(req);
-  const session = await runAsTenant(tenant, async () => supportSession((await ownerOf())._id, { ip: clientIp(req), userAgent: req.get('user-agent') }, req.developer!.email));
-  await Tenants.logPlatform(actor(req), 'support', tenant, `${req.developer!.email} opened ${tenant.name} as its Owner ${session.user.email}`);
-  ApiResponse.success(res, { company: tenant.slug, ...session });
+  ApiResponse.success(res, await openSupport(tenant, { readOnly: req.body.readOnly, reason: req.body.reason }, { ...actor(req), developerEmail: req.developer!.email }, { ip: clientIp(req), userAgent: req.get('user-agent') }));
 });
+router.get('/tenants/:id/support', validate({ params: id }), async (req, res) => ApiResponse.success(res, await supportHistory(await tenantOf(req))));
+router.post('/tenants/:id/support/:accessId/end', can('support'), validate({ params: idAnd('accessId') }),
+  async (req, res) => ApiResponse.success(res, await endSupport(await tenantOf(req), String(req.params.accessId), { ...actor(req), developerEmail: req.developer!.email })));
 
 /** Resets a demonstration company to its made-up data, with a fresh sign-in for each desk. */
 router.post('/tenants/:id/reset-demo', can('admin'), validate({ params: id }), async (req, res) => {

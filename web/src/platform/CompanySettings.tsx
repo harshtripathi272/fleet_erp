@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, ChoiceChips, Empty, SaveBar, Segmented, SettingRow, SettingsSection, Status, Switch, UnitInput } from "../ui/kit";
 import { MONTHS, NUMBER_FORMATS } from "../masters/CompanyPanel";
 import { DesksEditor, type DeskSetup } from "../masters/DesksEditor";
-import { call, download, may, PlatformError, when, type Company, type Developer } from "./api";
+import { call, download, may, PlatformError, when, type Company, type CopyStep, type Developer } from "./api";
+import { CopyResult } from "./Models";
 import { CATALOG, settingKey, type CatalogSetting, type Doc, type ListKey } from "./settingsCatalog";
 import { useTabInView } from "./Table";
 import { useUnsaved } from "./unsaved";
@@ -472,13 +473,16 @@ function workBody(work: WorkDraft, ws: Workspace) {
   return { vocabulary, stages, desks: same(desks, defaults) ? [] : desks };
 }
 
-const PARTS: [string, string][] = [["regional", "Regional"], ["brand", "Brand"], ["areas", "Areas"], ["workflow", "Operations, maintenance, freight, desks"], ["masters", "Lists, fields, layouts, custom masters"], ["roles", "Roles"], ["rules", "Connection rules and self sign-up"]];
+const PARTS: [string, string][] = [
+  ["regional", "Regional"], ["brand", "Brand"], ["areas", "Areas"], ["workflow", "Operations, maintenance, freight, desks"], ["masters", "Lists, fields, layouts, custom masters"], ["roles", "Roles"],
+  ["rules", "Connection rules and self sign-up"], ["approvals", "Approval policies"], ["documents", "Document types"], ["messages", "Message templates and notification rules"],
+];
 
 function CopyFrom({ c, writable, onDone }: { c: Company; writable: boolean; onDone: () => void }) {
   const others = useQuery({ queryKey: ["tenants"], queryFn: () => call<Company[]>("/tenants") });
   const [from, setFrom] = useState("");
   const [parts, setParts] = useState<string[]>(PARTS.map(([k]) => k));
-  const copy = useMutation({ mutationFn: () => call<{ step: string; outcome: string }[]>(`/tenants/${c.id}/copy`, { method: "POST", body: { from, parts } }), onSuccess: onDone });
+  const copy = useMutation({ mutationFn: () => call<CopyStep[]>(`/tenants/${c.id}/copy`, { method: "POST", body: { from, parts } }), onSuccess: onDone });
   return (
     <SettingsSection title="Copy from another company" description="Sets this company up like another: a trial like a company that works the same way, or a template you keep. Its name, details, people, connections and records stay its own.">
       <SettingRow title="Copy from" htmlFor="copy-from">
@@ -490,7 +494,7 @@ function CopyFrom({ c, writable, onDone }: { c: Company; writable: boolean; onDo
       {PARTS.map(([k, label]) => <SettingRow key={k} title={label}><Switch label={label} checked={parts.includes(k)} disabled={!writable} onChange={(on) => setParts(on ? [...parts, k] : parts.filter((p) => p !== k))} /></SettingRow>)}
       <SettingRow title=""><Button tone="primary" disabled={!writable || !from || !parts.length} busy={copy.isPending} onClick={() => copy.mutate()}>Copy the set-up</Button></SettingRow>
       {copy.error && <p className="signin-error" role="alert">{(copy.error as Error).message}</p>}
-      {copy.data && <p className="platform-note" role="status">Copied: {copy.data.filter((x) => x.outcome !== "unchanged" && x.outcome !== "skipped").map((x) => `${x.step} ${x.outcome}`).join(", ") || "nothing was different"}.</p>}
+      {copy.data && <div className="platform-note" role="status"><CopyResult steps={copy.data} /></div>}
     </SettingsSection>
   );
 }
