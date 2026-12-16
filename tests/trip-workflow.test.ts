@@ -371,8 +371,7 @@ describe('what the desks work out for themselves', () => {
   });
 
   test('a date is typed and read in the company\'s own format (#253)', async () => {
-    const { setRegional } = await import('../web/src/ui/format.js' as string) as { setRegional: (r: any) => void };
-    const { readDate } = await import('../web/src/ui/DateInput.js' as string) as { readDate: (t: string) => string | undefined };
+    const { setRegional, readDate } = await import('../web/src/ui/format.js' as string) as { setRegional: (r: any) => void; readDate: (t: string) => string | undefined };
     setRegional({ dateFormat: 'DD/MM/YYYY' });
     assert.equal(readDate('02/12/2026'), '2026-12-02');
     assert.equal(readDate('31/02/2026'), undefined);
