@@ -398,7 +398,12 @@
 .map-types button:first-child {
   border-inline-start: 0;
 }
-.map-types button[aria-pressed="true"] {
+/* MapLibre's own hover rule for control buttons is more specific; these keep the chosen type readable under the mouse. */
+.maplibregl-ctrl.map-types button:not(:disabled):hover {
+  background: #f1efe8;
+}
+.maplibregl-ctrl.map-types button[aria-pressed="true"],
+.maplibregl-ctrl.map-types button[aria-pressed="true"]:not(:disabled):hover {
   background: var(--pine-700);
   color: #fff;
 }
