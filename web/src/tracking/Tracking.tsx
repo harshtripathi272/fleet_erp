@@ -5,6 +5,7 @@ import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource, Map as MlMap, Marker } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
+import { addBasemapControls, basemap } from "../maps/basemap";
 
 maplibregl.setWorkerUrl(workerUrl);
 import { Camera, Crosshair, Fuel, Gauge, MapPin, Pause, Play, X } from "lucide-react";
@@ -19,8 +20,6 @@ import { clock, day, hm, hoursText, km, num } from "../ui/format";
 import { Button } from "../ui/kit";
 import { useBusy } from "../desks/useBusy";
 import { StopsTimeline } from "../desks/Trips";
-
-const STYLE = "https://tiles.openfreemap.org/styles/positron";
 
 function tint(map: MlMap) {
   for (const layer of map.getStyle().layers ?? []) {
@@ -65,75 +64,83 @@ export default function Tracking({ tripId }: { tripId: string }) {
   });
 
   useEffect(() => {
-    if (!container.current) return;
-    const m = new maplibregl.Map({
-      container: container.current,
-      style: STYLE,
-      center: [pos.lng, pos.lat],
-      zoom: 6,
-      attributionControl: { compact: true },
+    let gone = false;
+    let made: MlMap | null = null;
+    // Google's map or the free one (#391), known before the map is made.
+    void basemap().then((base) => {
+      if (gone || !container.current) return;
+      const m = new maplibregl.Map({
+        container: container.current,
+        style: base.style,
+        center: [pos.lng, pos.lat],
+        zoom: 6,
+        attributionControl: { compact: true },
+      });
+      made = m;
+      addBasemapControls(m, base);
+      map.current = m;
+      if (import.meta.env.DEV) (window as unknown as { __map?: MlMap }).__map = m;
+      m.on("error", (event) => console.warn("Map:", event.error?.message));
+      m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+      m.on("load", () => {
+        tint(m);
+        const features = legs.map((shape, i) => ({
+          type: "Feature" as const,
+          properties: { loaded: legLoaded(trip.stops, i + 1) },
+          geometry: { type: "LineString" as const, coordinates: shape },
+        }));
+        m.addSource("route", { type: "geojson", data: { type: "FeatureCollection", features } });
+        m.addSource("done", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
+        m.addLayer({ id: "route-casing", type: "line", source: "route", paint: { "line-color": "#ffffff", "line-width": 9, "line-opacity": 0.9 }, layout: { "line-cap": "round", "line-join": "round" } });
+        m.addLayer({
+          id: "route-line",
+          type: "line",
+          source: "route",
+          paint: { "line-color": ["case", ["get", "loaded"], "#9a6a12", "#6f8a80"], "line-width": 4, "line-dasharray": [1.4, 1.2] },
+          layout: { "line-cap": "round", "line-join": "round" },
+        });
+        m.addLayer({ id: "done-line", type: "line", source: "done", paint: { "line-color": "#1d4d3f", "line-width": 5 }, layout: { "line-cap": "round", "line-join": "round" } });
+        const stops = trip.stops
+          .filter((s, i) => i === 0 || s.kind !== "end" || s.placeId !== trip.stops[i - 1].placeId)
+          .map((s) => {
+            const p = byId(data.places, s.placeId);
+            return { type: "Feature" as const, properties: { name: p?.name ?? "", kind: s.kind }, geometry: { type: "Point" as const, coordinates: [p?.lng ?? 0, p?.lat ?? 0] } };
+          })
+          .filter((f) => f.geometry.coordinates.some(Boolean));
+        m.addSource("stops", { type: "geojson", data: { type: "FeatureCollection", features: stops } });
+        m.addLayer({
+          id: "stops",
+          type: "circle",
+          source: "stops",
+          paint: {
+            "circle-radius": ["match", ["get", "kind"], "via", 4, 6],
+            "circle-color": ["match", ["get", "kind"], "load", "#9a6a12", "offload", "#1d4d3f", "via", "#ffffff", "#13261f"],
+            "circle-stroke-color": ["match", ["get", "kind"], "via", "#6f8a80", "#ffffff"],
+            "circle-stroke-width": 2,
+          },
+        });
+        m.addLayer({
+          id: "stop-labels",
+          type: "symbol",
+          source: "stops",
+          layout: { "text-field": ["get", "name"], "text-size": 12, "text-offset": [0, 1.3], "text-anchor": "top", "text-font": ["Noto Sans Bold"] },
+          paint: { "text-color": "#13261f", "text-halo-color": "#fbfaf6", "text-halo-width": 1.6 },
+        });
+        const bounds = new maplibregl.LngLatBounds();
+        legs.flat().forEach((p) => bounds.extend(p as [number, number]));
+        m.fitBounds(bounds, { padding: { top: 60, bottom: 60, left: 60, right: 60 }, duration: 0 });
+        setReady(true);
+      });
+      const el = document.createElement("div");
+      el.className = "truck-marker";
+      el.innerHTML = `<span class="tm-pulse"></span><span class="tm-body"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2l6 18-6-4-6 4z" fill="#fff"/></svg></span><span class="tm-plate">${truck.plate}</span>`;
+      markerEl.current = el;
+      marker.current = new maplibregl.Marker({ element: el }).setLngLat([pos.lng, pos.lat]).addTo(m);
+      shown.current = { lng: pos.lng, lat: pos.lat };
     });
-    map.current = m;
-    if (import.meta.env.DEV) (window as unknown as { __map?: MlMap }).__map = m;
-    m.on("error", (event) => console.warn("Map:", event.error?.message));
-    m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-    m.on("load", () => {
-      tint(m);
-      const features = legs.map((shape, i) => ({
-        type: "Feature" as const,
-        properties: { loaded: legLoaded(trip.stops, i + 1) },
-        geometry: { type: "LineString" as const, coordinates: shape },
-      }));
-      m.addSource("route", { type: "geojson", data: { type: "FeatureCollection", features } });
-      m.addSource("done", { type: "geojson", data: { type: "FeatureCollection", features: [] } });
-      m.addLayer({ id: "route-casing", type: "line", source: "route", paint: { "line-color": "#ffffff", "line-width": 9, "line-opacity": 0.9 }, layout: { "line-cap": "round", "line-join": "round" } });
-      m.addLayer({
-        id: "route-line",
-        type: "line",
-        source: "route",
-        paint: { "line-color": ["case", ["get", "loaded"], "#9a6a12", "#6f8a80"], "line-width": 4, "line-dasharray": [1.4, 1.2] },
-        layout: { "line-cap": "round", "line-join": "round" },
-      });
-      m.addLayer({ id: "done-line", type: "line", source: "done", paint: { "line-color": "#1d4d3f", "line-width": 5 }, layout: { "line-cap": "round", "line-join": "round" } });
-      const stops = trip.stops
-        .filter((s, i) => i === 0 || s.kind !== "end" || s.placeId !== trip.stops[i - 1].placeId)
-        .map((s) => {
-          const p = byId(data.places, s.placeId);
-          return { type: "Feature" as const, properties: { name: p?.name ?? "", kind: s.kind }, geometry: { type: "Point" as const, coordinates: [p?.lng ?? 0, p?.lat ?? 0] } };
-        })
-        .filter((f) => f.geometry.coordinates.some(Boolean));
-      m.addSource("stops", { type: "geojson", data: { type: "FeatureCollection", features: stops } });
-      m.addLayer({
-        id: "stops",
-        type: "circle",
-        source: "stops",
-        paint: {
-          "circle-radius": ["match", ["get", "kind"], "via", 4, 6],
-          "circle-color": ["match", ["get", "kind"], "load", "#9a6a12", "offload", "#1d4d3f", "via", "#ffffff", "#13261f"],
-          "circle-stroke-color": ["match", ["get", "kind"], "via", "#6f8a80", "#ffffff"],
-          "circle-stroke-width": 2,
-        },
-      });
-      m.addLayer({
-        id: "stop-labels",
-        type: "symbol",
-        source: "stops",
-        layout: { "text-field": ["get", "name"], "text-size": 12, "text-offset": [0, 1.3], "text-anchor": "top", "text-font": ["Noto Sans Bold"] },
-        paint: { "text-color": "#13261f", "text-halo-color": "#fbfaf6", "text-halo-width": 1.6 },
-      });
-      const bounds = new maplibregl.LngLatBounds();
-      legs.flat().forEach((p) => bounds.extend(p as [number, number]));
-      m.fitBounds(bounds, { padding: { top: 60, bottom: 60, left: 60, right: 60 }, duration: 0 });
-      setReady(true);
-    });
-    const el = document.createElement("div");
-    el.className = "truck-marker";
-    el.innerHTML = `<span class="tm-pulse"></span><span class="tm-body"><svg viewBox="0 0 24 24" width="20" height="20"><path d="M12 2l6 18-6-4-6 4z" fill="#fff"/></svg></span><span class="tm-plate">${truck.plate}</span>`;
-    markerEl.current = el;
-    marker.current = new maplibregl.Marker({ element: el }).setLngLat([pos.lng, pos.lat]).addTo(m);
-    shown.current = { lng: pos.lng, lat: pos.lat };
     return () => {
-      m.remove();
+      gone = true;
+      made?.remove();
       map.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
