@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Empty, Field, Modal, SaveBar, Segmented, SettingRow, SettingsSection, Status, Switch } from "../ui/kit";
 import {
   appAddress, call, download, LIMIT_WORDS, LOCK_WORDS, may, PURPOSE, STANDING, when,
-  type Banner, type Company, type Developer, type LimitKey, type LockKey, type Purpose, type Standing,
+  type Banner, type Company, type Developer, type LimitKey, type LockKey, type Purpose, type SharedKey, type Standing,
 } from "./api";
 import { PlatformCompanyData } from "./CompanyData";
 import { CompanySettings, type Bundle } from "./CompanySettings";
@@ -221,14 +221,22 @@ function Onboarding({ c, dev }: { c: Company; dev: Developer }) {
 
 interface AccessForm {
   name: string; purpose: Purpose; simulator: boolean; trialEnds: string; plan: string; contactName: string; contactEmail: string; contactPhone: string; notes: string;
-  limits: Record<LimitKey, string>; everyArea: boolean; allowed: string[]; locks: Record<LockKey, boolean>; bannerText: string; bannerTone: Banner["tone"];
+  limits: Record<LimitKey, string>; everyArea: boolean; allowed: string[]; locks: Record<LockKey, boolean>; shared: Record<SharedKey, boolean>; bannerText: string; bannerTone: Banner["tone"];
 }
+
+/** What each shared service gives, and what the company gets with it off (#394). */
+const SHARED_WORDS: Record<SharedKey, [string, string]> = {
+  maps: ["Google Maps", "Google's map and satellite on every map. Off: the free map."],
+  routing: ["Google road routes and address search", "Road distances, driving times and finding an address, from Google. Off: straight-line distances."],
+  email: ["E-mail", "Trip, money and other e-mails go out through the platform's e-mail server, in the company's name. Off: simulated."],
+};
 const formOf = (c: Company, areaKeys: string[]): AccessForm => ({
   name: c.name, purpose: c.settings.copyPurpose, simulator: c.settings.driverPhoneSimulator, trialEnds: c.settings.trialEnds ?? "", plan: c.plan ?? "",
   contactName: c.contact?.name ?? "", contactEmail: c.contact?.email ?? "", contactPhone: c.contact?.phone ?? "", notes: c.notes ?? "",
   limits: { users: String(c.limits.users ?? ""), vehicles: String(c.limits.vehicles ?? ""), drivers: String(c.limits.drivers ?? ""), branches: String(c.limits.branches ?? "") },
   everyArea: !c.allowedAreas, allowed: c.allowedAreas ?? areaKeys,
   locks: { areas: !!c.locks.areas, brand: !!c.locks.brand, regional: !!c.locks.regional, workspace: !!c.locks.workspace, roles: !!c.locks.roles, connections: !!c.locks.connections },
+  shared: { maps: c.shared?.maps?.on !== false, routing: c.shared?.routing?.on !== false, email: c.shared?.email?.on !== false },
   bannerText: c.banner?.text ?? "", bannerTone: c.banner?.tone ?? "info",
 });
 
@@ -252,7 +260,7 @@ function Access({ c, dev }: { c: Company; dev: Developer }) {
         contact: f.contactName || f.contactEmail || f.contactPhone ? { name: f.contactName.trim(), email: f.contactEmail.trim(), phone: f.contactPhone.trim() } : null,
         settings: { copyPurpose: f.purpose, driverPhoneSimulator: f.purpose !== "production" && f.simulator, trialEnds: f.purpose === "trial" ? f.trialEnds : "" },
         limits: Object.fromEntries(Object.entries(f.limits).map(([k, v]) => [k, v.trim() === "" ? null : Number(v)])),
-        allowedAreas: f.everyArea ? null : f.allowed, locks: f.locks,
+        allowedAreas: f.everyArea ? null : f.allowed, locks: f.locks, shared: f.shared,
         banner: f.bannerText.trim() ? { text: f.bannerText.trim(), tone: f.bannerTone } : null,
       },
     }),
@@ -303,6 +311,14 @@ function Access({ c, dev }: { c: Company; dev: Developer }) {
         {!f.everyArea && areas.map((a) => (
           <SettingRow key={a.key} title={a.name} description={a.state === "beta" ? "Early version." : undefined}>
             <Switch label={a.name} checked={f.allowed.includes(a.key)} disabled={readOnly} onChange={(on) => set("allowed", on ? [...f.allowed, a.key] : f.allowed.filter((k) => k !== a.key))} />
+          </SettingRow>
+        ))}
+      </SettingsSection>
+
+      <SettingsSection title="Shared by the platform" description="Services that run on your own keys, shared with this company. A connection of its own, if it has one, always comes first.">
+        {(Object.keys(SHARED_WORDS) as SharedKey[]).map((k) => (
+          <SettingRow key={k} title={SHARED_WORDS[k][0]} description={`${SHARED_WORDS[k][1]}${c.shared?.[k]?.platformHasIt === false ? " The platform's key isn't set on the server yet." : ""}`}>
+            <Switch label={SHARED_WORDS[k][0]} checked={f.shared[k]} disabled={readOnly} onChange={(v) => set("shared", { ...f.shared, [k]: v })} />
           </SettingRow>
         ))}
       </SettingsSection>

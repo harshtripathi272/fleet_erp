@@ -61,7 +61,14 @@ export function serverSecret(name: string | undefined | null): string | undefine
   return name && mayReadSecret(String(name)) ? valueOf(String(name)) : undefined;
 }
 
-export interface ConnectionLike { _id?: unknown; settings?: Record<string, unknown>; secrets?: Record<string, string> }
+export interface ConnectionLike {
+  _id?: unknown; settings?: Record<string, unknown>; secrets?: Record<string, string>;
+  /**
+   * The platform's own service, built in code from its server settings (its SMTP, storage, shared Google key), never
+   * from a company's record: it may read those settings for any company (#394). A company's connection never has it.
+   */
+  platform?: boolean;
+}
 
 /** What a provider is handed for one connection. Secret values are read from the environment when used. */
 export function contextFor(provider: Provider, connection?: ConnectionLike): ProviderContext {
@@ -76,7 +83,7 @@ export function contextFor(provider: Provider, connection?: ConnectionLike): Pro
         if (spec?.required) throw new Error(`No server setting is named for ${spec.label}`);
         return undefined;
       }
-      if (!mayReadSecret(name)) throw new Error(`${name} is not one of this company's server settings`);
+      if (!connection?.platform && !mayReadSecret(name)) throw new Error(`${name} is not one of this company's server settings`);
       const value = valueOf(name);
       if (!value && spec?.required !== false) throw new Error(`${name} is not set on the server`);
       return value || undefined;

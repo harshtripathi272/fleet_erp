@@ -2,7 +2,7 @@ import { Router, type Request } from 'express';
 import { z } from 'zod';
 import { clientIp, rateLimit } from '../../core/rateLimit/index.js';
 import { ApiResponse } from '../../core/response/index.js';
-import { LIMIT_KEYS, LOCK_KEYS, runAsTenant } from '../../core/tenancy/context.js';
+import { LIMIT_KEYS, LOCK_KEYS, SHARED_KEYS, runAsTenant } from '../../core/tenancy/context.js';
 import { validate } from '../../middleware/validate.js';
 import { AREA_KEYS } from '../company/areaList.js';
 import { companyName, resetDemo } from '../setup/setup.service.js';
@@ -51,6 +51,7 @@ const controls = {
   limits: limits.optional(),
   allowedAreas: z.array(z.enum(AREA_KEYS)).max(AREA_KEYS.length).nullable().optional(),
   locks: locks.optional(),
+  shared: z.strictObject(Object.fromEntries(SHARED_KEYS.map((k) => [k, z.boolean().optional()]))).nullable().optional(),
   banner: banner.optional(),
 };
 const password = z.string().min(8, 'At least 8 characters').max(128).regex(/[A-Za-z]/, 'Needs a letter').regex(/\d/, 'Needs a digit');

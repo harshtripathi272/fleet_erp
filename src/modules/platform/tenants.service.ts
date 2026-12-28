@@ -5,7 +5,7 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { logger } from '../../core/logger/index.js';
 import { hashPassword } from '../../core/security/password.js';
 import { randomToken } from '../../core/security/tokens.js';
-import { DEFAULT_TENANT_ID, defaultTenant, runAsTenant, setDefaultTenant, setTenantLister, type Tenant, type TenantLimits, type TenantLocks, type TenantSettings, type TenantStatus } from '../../core/tenancy/context.js';
+import { DEFAULT_TENANT_ID, defaultTenant, runAsTenant, setDefaultTenant, setTenantLister, type Tenant, type TenantLimits, type TenantLocks, type TenantSettings, type TenantStatus, SHARED_KEYS, type SharedKey, type TenantShared } from '../../core/tenancy/context.js';
 import { companyModels, syncDatabaseIndexes } from '../../core/tenancy/model.js';
 import { applyOwnerPasswordReset, ensureFirstOwner } from '../auth/auth.service.js';
 import { SystemState } from '../auth/systemState.model.js';
@@ -59,6 +59,7 @@ const toTenant = (r: TenantRecord, platform: Pick<PlatformSettingsView, 'trialEn
     limits: r.limits ? Object.fromEntries(Object.entries(r.limits).filter(([, v]) => typeof v === 'number')) : undefined,
     allowedAreas: r.allowedAreas ?? undefined,
     locks: r.locks ?? undefined,
+    shared: r.shared ?? undefined,
     banner: r.banner?.text ? r.banner : null,
     database: r.database || undefined,
   };
@@ -219,6 +220,9 @@ function checkAreas(areas: string[] | null | undefined) {
 
 const addDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 
+/** Whether the platform has the key a shared service needs (#394). */
+const platformShares = (key: SharedKey) => Boolean(key === 'maps' ? env.GOOGLE_MAPS_BROWSER_KEY : key === 'routing' ? env.GOOGLE_ROUTING_KEY : (env.MARICHI_TALKS_EMAIL_KEY && env.MARICHI_TALKS_EMAIL_FROM) || env.SMTP_HOST);
+
 export interface TenantControls {
   plan?: string | null;
   contact?: { name?: string; email?: string; phone?: string } | null;
@@ -227,6 +231,8 @@ export interface TenantControls {
   /** Null: every area allowed. */
   allowedAreas?: string[] | null;
   locks?: TenantLocks | null;
+  /** Shared services on (true) or off (false) for the company; missing keys keep their value. */
+  shared?: TenantShared | null;
   banner?: { text: string; tone: 'info' | 'warning' } | null;
 }
 
@@ -267,7 +273,7 @@ export async function createTenant(input: NewTenant, actor: Actor) {
   const record = await Tenants().create({
     _id: id, slug, name: input.name.trim(), status: 'suspended', suspendedReason: 'Being made', isDefault: false, settings, notes: input.notes, createdBy: actor.developerEmail,
     plan: input.plan ?? defaults.plan, contact: input.contact ?? undefined, limits: cleanLimits(input.limits === undefined ? defaults.limits : input.limits),
-    allowedAreas, locks: input.locks ?? undefined, banner: input.banner ?? null,
+    allowedAreas, locks: input.locks ?? undefined, shared: input.shared ?? undefined, banner: input.banner ?? null,
   });
   const tenant = toTenant(record.toObject() as TenantRecord);
   try {
@@ -328,6 +334,7 @@ export async function updateTenant(id: string, changes: TenantChanges, actor: Ac
   if (changes.limits !== undefined) put('limits', changes.limits === null ? null : { ...(record?.limits ?? {}), ...changes.limits });
   if (set.limits) set.limits = cleanLimits(set.limits as TenantControls['limits']);
   put('allowedAreas', changes.allowedAreas);
+  if (changes.shared !== undefined) put('shared', changes.shared === null ? null : { ...(record?.shared ?? {}), ...changes.shared });
   if (changes.locks !== undefined) put('locks', changes.locks === null ? null : { ...(record?.locks ?? {}), ...changes.locks });
   if (changes.banner !== undefined) set.banner = changes.banner?.text?.trim() ? { text: changes.banner.text.trim(), tone: changes.banner.tone } : null;
   await Tenants().updateOne({ _id: id }, { $set: set, ...(Object.keys(unset).length ? { $unset: unset } : {}) });
@@ -346,7 +353,7 @@ export async function updateTenant(id: string, changes: TenantChanges, actor: Ac
     });
   }
   const { changesBetween, describeChanges } = await import('./companySettings.service.js');
-  const pick = (r: TenantRecord | null) => ({ name: r?.name, notes: r?.notes, plan: r?.plan, contact: r?.contact, settings: r?.settings, limits: r?.limits, allowedAreas: r?.allowedAreas, locks: r?.locks, banner: r?.banner });
+  const pick = (r: TenantRecord | null) => ({ name: r?.name, notes: r?.notes, plan: r?.plan, contact: r?.contact, settings: r?.settings, limits: r?.limits, allowedAreas: r?.allowedAreas, locks: r?.locks, shared: r?.shared, banner: r?.banner });
   const diff = changesBetween(pick(record), pick(after));
   await log(actor, 'update', tenant, `Changed ${tenant.name}: ${diff.length ? describeChanges(diff) : 'nothing changed'}`, { changes: diff });
   return describe(await tenantById(id));
@@ -461,6 +468,7 @@ async function rowsFor(list: Tenant[]) {
       },
       plan: record?.plan ?? null, contact: record?.contact ?? null,
       limits: tenant.limits ?? {}, allowedAreas: tenant.allowedAreas ?? null, locks: tenant.locks ?? {}, banner: tenant.banner ?? null,
+      shared: Object.fromEntries(SHARED_KEYS.map((k) => [k, { on: tenant.shared?.[k] !== false, platformHasIt: platformShares(k) }])),
       database: tenant.database ?? null, areasOn: f.company?.modules ?? null,
       companyName: f.company?.tradingName || f.company?.legalName || null,
       notes: record?.notes ?? null, suspendedReason: record?.suspendedReason ?? null,

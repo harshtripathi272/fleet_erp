@@ -11,12 +11,15 @@ export type Purpose = "demo" | "trial" | "production";
 export type Standing = "active" | "read-only" | "suspended";
 export type LimitKey = "users" | "vehicles" | "drivers" | "branches";
 export type LockKey = "areas" | "brand" | "roles" | "connections" | "regional" | "workspace";
+/** The services the platform shares from its own keys (#394). */
+export type SharedKey = "maps" | "routing" | "email";
 export interface Banner { text: string; tone: "info" | "warning" }
 export interface Company {
   id: string; slug: string; name: string; status: Standing; setStatus: Standing; isDefault: boolean; readOnlyReason: string | null;
   settings: { copyPurpose: Purpose; driverPhoneSimulator: boolean; trialEnds: string | null; fromServer: boolean };
   plan: string | null; contact: { name?: string; email?: string; phone?: string } | null;
   limits: Partial<Record<LimitKey, number>>; allowedAreas: string[] | null; locks: Partial<Record<LockKey, boolean>>; banner: Banner | null;
+  shared: Record<SharedKey, { on: boolean; platformHasIt: boolean }>;
   database: string | null; areasOn: string[] | null;
   companyName: string | null; notes: string | null; suspendedReason: string | null;
   createdAt: string | null; createdBy: string | null; lastStartedAt: string | null; lastStartError: string | null;

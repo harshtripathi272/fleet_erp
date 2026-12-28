@@ -22,6 +22,7 @@ export interface TenantRecord {
   contact?: { name?: string; email?: string; phone?: string };
   limits?: { users?: number; vehicles?: number; drivers?: number; branches?: number };
   allowedAreas?: string[] | null;
+  shared?: { maps?: boolean; routing?: boolean; email?: boolean };
   locks?: { areas?: boolean; brand?: boolean; roles?: boolean; connections?: boolean; regional?: boolean; workspace?: boolean };
   banner?: { text: string; tone: 'info' | 'warning' } | null;
   /** A database of its own, on the same cluster; missing, the shared database. */
@@ -53,6 +54,7 @@ const tenantSchema = new Schema<TenantRecord>({
   contact: { name: String, email: String, phone: String },
   limits: { users: Number, vehicles: Number, drivers: Number, branches: Number },
   allowedAreas: { type: [String], default: undefined },
+  shared: { maps: Boolean, routing: Boolean, email: Boolean },
   locks: { areas: Boolean, brand: Boolean, roles: Boolean, connections: Boolean, regional: Boolean, workspace: Boolean },
   banner: { type: { text: String, tone: { type: String, enum: ['info', 'warning'] } }, default: null, _id: false },
   database: { type: String, unique: true, sparse: true },

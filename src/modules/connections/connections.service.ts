@@ -16,7 +16,7 @@ import { baseShape, code, name, text, toUpdateSchema } from '../../core/masters/
 import { type FileStore, serverFileStore, setStoreResolver } from '../../core/storage/index.js';
 import { SystemState } from '../auth/systemState.model.js';
 import { Connection } from './connection.model.js';
-import { tenantKey } from '../../core/tenancy/context.js';
+import { tenantKey, usesShared } from '../../core/tenancy/context.js';
 import { companyApiUrl } from '../../core/tenancy/settings.js';
 import { serverSecret } from '../../core/connections/registry.js';
 
@@ -148,14 +148,22 @@ export function openConnection<K extends Kind>(connection: Plain): InUse<K> | un
 
 /** The server's own settings, where today's behaviour used them before any connection existed. */
 function serverDefault<K extends Kind>(kind: K): { provider: Provider<K>; connection: Plain } | undefined {
-  if (kind === 'email' && env.SMTP_HOST) {
-    return { provider: providerFor('email', 'smtp') as Provider<K>, connection: { settings: { host: env.SMTP_HOST, port: env.SMTP_PORT, secure: env.SMTP_SECURE, user: env.SMTP_USER, from: env.SMTP_FROM }, secrets: env.SMTP_USER ? { password: 'SMTP_PASS' } : undefined } };
+  // Shared by the platform with every company it hasn't switched off (#394); these read the server's own settings.
+  if (kind === 'email' && env.MARICHI_TALKS_EMAIL_KEY && env.MARICHI_TALKS_EMAIL_FROM && usesShared('email')) {
+    const settings = { from: env.MARICHI_TALKS_EMAIL_FROM, ...(env.MARICHI_TALKS_EMAIL_TEMPLATE ? { templateSlug: env.MARICHI_TALKS_EMAIL_TEMPLATE } : {}) };
+    return { provider: providerFor('email', 'marichitalks') as Provider<K>, connection: { platform: true, settings, secrets: { apiKey: 'MARICHI_TALKS_EMAIL_KEY' } } };
+  }
+  if (kind === 'email' && env.SMTP_HOST && usesShared('email')) {
+    return { provider: providerFor('email', 'smtp') as Provider<K>, connection: { platform: true, settings: { host: env.SMTP_HOST, port: env.SMTP_PORT, secure: env.SMTP_SECURE, user: env.SMTP_USER, from: env.SMTP_FROM }, secrets: env.SMTP_USER ? { password: 'SMTP_PASS' } : undefined } };
+  }
+  if (kind === 'routing' && env.GOOGLE_ROUTING_KEY && usesShared('routing')) {
+    return { provider: providerFor('routing', 'google') as Provider<K>, connection: { platform: true, settings: {}, secrets: { apiKey: 'GOOGLE_ROUTING_KEY' } } };
   }
   if (kind === 'storage') {
-    if (env.FILE_STORAGE === 'gcs') return { provider: providerFor('storage', 'gcs') as Provider<K>, connection: { settings: { bucket: env.GCS_BUCKET } } };
+    if (env.FILE_STORAGE === 'gcs') return { provider: providerFor('storage', 'gcs') as Provider<K>, connection: { platform: true, settings: { bucket: env.GCS_BUCKET } } };
     if (env.FILE_STORAGE === 'cloudinary') {
       const settings = { cloudName: env.CLOUDINARY_CLOUD_NAME, ...(env.CLOUDINARY_FOLDER ? { folder: env.CLOUDINARY_FOLDER } : {}) };
-      return { provider: providerFor('storage', 'cloudinary') as Provider<K>, connection: { settings, secrets: { apiKey: 'CLOUDINARY_API_KEY', apiSecret: 'CLOUDINARY_API_SECRET' } } };
+      return { provider: providerFor('storage', 'cloudinary') as Provider<K>, connection: { platform: true, settings, secrets: { apiKey: 'CLOUDINARY_API_KEY', apiSecret: 'CLOUDINARY_API_SECRET' } } };
     }
     return { provider: providerFor('storage', 'local') as Provider<K>, connection: { settings: {} } };
   }
