@@ -1,4 +1,5 @@
 import { env } from '../../config/env.js';
+import { usesShared } from '../../core/tenancy/context.js';
 import { ForbiddenError, NotFoundError } from '../../core/errors/index.js';
 import { contextOf } from '../../core/masters/controller.js';
 import { companyColumns, importableMaster, importRows, leftOutOfImport, templateCsv } from '../../core/masters/import.js';
@@ -113,5 +114,5 @@ export const saveLayout = asyncHandler(async (req, res) => {
 });
 
 /** The company's words, stages and desks (#73), for every signed-in person. */
-export const maps = asyncHandler(async (_req, res) => ApiResponse.success(res, { google: env.GOOGLE_MAPS_BROWSER_KEY ? { key: env.GOOGLE_MAPS_BROWSER_KEY } : null }));
+export const maps = asyncHandler(async (_req, res) => ApiResponse.success(res, { google: env.GOOGLE_MAPS_BROWSER_KEY && usesShared('maps') ? { key: env.GOOGLE_MAPS_BROWSER_KEY } : null }));
 export const workspace = asyncHandler(async (_req, res) => ApiResponse.success(res, await Workspace.workspace()));

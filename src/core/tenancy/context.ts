@@ -28,6 +28,15 @@ export const LIMIT_KEYS = ['users', 'vehicles', 'drivers', 'branches'] as const;
 export interface TenantLocks { areas?: boolean; brand?: boolean; roles?: boolean; connections?: boolean; regional?: boolean; workspace?: boolean }
 export const LOCK_KEYS = ['areas', 'brand', 'roles', 'connections', 'regional', 'workspace'] as const;
 
+/**
+ * The services the platform shares from its own keys (#394): Google's map, Google road routes and address search, and
+ * the platform's e-mail server. Each is on for every company unless the platform switches it off for one; a company's
+ * own connection always comes first.
+ */
+export const SHARED_KEYS = ['maps', 'routing', 'email'] as const;
+export type SharedKey = (typeof SHARED_KEYS)[number];
+export type TenantShared = { [K in SharedKey]?: boolean };
+
 export type TenantStatus = 'active' | 'read-only' | 'suspended';
 
 export interface Tenant {
@@ -47,6 +56,8 @@ export interface Tenant {
   /** The areas the company may switch on; missing, every area. */
   allowedAreas?: string[];
   locks?: TenantLocks;
+  /** Shared services switched off for this company; missing or true: on. */
+  shared?: TenantShared;
   /** A notice shown at the top of every screen of the company. */
   banner?: { text: string; tone: 'info' | 'warning' } | null;
   /** A database of its own on the same cluster; missing, the shared database. */
@@ -69,6 +80,9 @@ export function defaultTenant(): Tenant {
 export function setDefaultTenant(tenant: Tenant | null) {
   fallback = tenant;
 }
+
+/** Whether the current company may use one of the platform's shared services. */
+export const usesShared = (key: SharedKey) => currentTenant().shared?.[key] !== false;
 
 /** The company this work is for. */
 export function currentTenant(): Tenant {

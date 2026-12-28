@@ -175,6 +175,7 @@ export function envTemplate(file: CompanyFile): string {
     '# RATE_FEED_API_KEY= (SECRET; only for an exchange-rate feed set up before connections)',
     '# WEB_DIR= (the built web app; the image has it)',
     '# UPLOAD_MAX_MB=15',
+    '# GOOGLE_ROUTING_KEY= (SECRET; Google road routes and address search: Directions and Geocoding, a server key)',
     "# GOOGLE_MAPS_BROWSER_KEY= (Google's map and satellite on every map: a Map Tiles API key restricted to the company's address; empty: the free map)",
     '# MARICHI_TALKS_WEBHOOK_SECRET= (SECRET; WhatsApp through Marichi Talks, once connected)',
   ];
