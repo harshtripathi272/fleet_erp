@@ -110,6 +110,13 @@ export const envSchema = z.object({
    * a Maps Platform key with the Directions and Geocoding APIs, used only by the server. Unset: straight-line distances.
    */
   GOOGLE_ROUTING_KEY: z.string().trim().regex(/^[A-Za-z0-9_-]{20,100}$/, 'A Google Maps API key, starting AIza').optional(),
+  /**
+   * The platform's shared e-mail through the Marichi Talks email API (#394), before SMTP: its key, a verified sender
+   * ("Marichi Fleet <receipts@example.com>"; each company's name replaces the name), and an optional template slug.
+   */
+  MARICHI_EMAIL_KEY: optionalText,
+  MARICHI_EMAIL_FROM: optionalText,
+  MARICHI_EMAIL_TEMPLATE: optionalText,
   MARICHI_TALKS_WEBHOOK_SECRET: z.string().trim().min(16, 'Use at least 16 characters').optional(),
   /**
    * The simulators: staff acting as a driver's WhatsApp (the simulated phone) and the drive simulator, labelled

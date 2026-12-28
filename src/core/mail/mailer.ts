@@ -48,6 +48,8 @@ export function serverSmtp(): SmtpSettings | null {
  */
 let senderName: () => Promise<string | undefined> = async () => undefined;
 export const setSenderName = (fn: () => Promise<string | undefined>) => { senderName = fn; };
+/** The current company's name for the From line, for providers that send without SMTP. */
+export const companySenderName = () => senderName().catch(() => undefined);
 const withName = (from: string, name: string) => `"${name.replace(/["\\]/g, '')}" <${(from.match(/<([^>]+)>/)?.[1] ?? from).trim()}>`;
 
 /** Sends one message over the given SMTP server. Throws when the server refuses it. */

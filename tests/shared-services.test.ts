@@ -102,5 +102,36 @@ describe('shared services', () => {
     });
     await api().patch(`/api/v1/platform/tenants/${kbId}`).set(platform).send({ shared: { email: false } }).expect(200);
     assert.equal((await runAsTenant(await tenantById(kbId), () => using('email'))).via, 'simulated');
+    await api().patch(`/api/v1/platform/tenants/${kbId}`).set(platform).send({ shared: { email: true } }).expect(200);
+  });
+
+  it("with the platform's Marichi Talks key, every company's e-mail goes through it, from the platform's sender in the company's own name", async () => {
+    env.MARICHI_EMAIL_KEY = 'mt-platform-key';
+    env.MARICHI_EMAIL_FROM = 'Marichi Fleet <receipts@platform.test>';
+    env.MARICHI_EMAIL_TEMPLATE = 'marichi-talks-template';
+    process.env.MARICHI_EMAIL_KEY = 'mt-platform-key';
+    const realFetch = globalThis.fetch;
+    const sent: { url: string; auth: string; body: Record<string, unknown> }[] = [];
+    globalThis.fetch = (async (url: string, init: RequestInit) => {
+      sent.push({ url, auth: String((init.headers as Record<string, string>).authorization), body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ statusCode: 201, data: { emails: [{ id: 'mt-1', status: 'queued' }] } }), { status: 201, headers: { 'content-type': 'application/json' } });
+    }) as typeof fetch;
+    try {
+      const mail = await runAsTenant(await tenantById(kbId), () => using('email'));
+      assert.equal(mail.via, 'server');
+      assert.equal(mail.provider.key, 'marichitalks', 'Marichi Talks comes before SMTP');
+      const result = await runAsTenant(await tenantById(kbId), () => mail.capability.send({ to: 'stephen@kb.test', subject: 'Trip money approved', text: 'K 4,500 for KB-0001' }));
+      assert.equal(result.providerRef, 'mt-1');
+      assert.equal(sent[0]!.url, 'https://api.marichitalks.com/api/email/v1/emails');
+      assert.equal(sent[0]!.auth, 'Bearer mt-platform-key');
+      assert.deepEqual(sent[0]!.body.from, { email: 'receipts@platform.test', name: 'KB Haulage' });
+      assert.deepEqual(sent[0]!.body.template, { slug: 'marichi-talks-template' });
+      const page = (await api().get(`/api/v1/platform/tenants/${kbId}`).set(platform).expect(200)).body.data;
+      assert.equal(page.shared.email.platformHasIt, true);
+    } finally {
+      globalThis.fetch = realFetch;
+      env.MARICHI_EMAIL_KEY = undefined; env.MARICHI_EMAIL_FROM = undefined; env.MARICHI_EMAIL_TEMPLATE = undefined;
+      delete process.env.MARICHI_EMAIL_KEY;
+    }
   });
 });

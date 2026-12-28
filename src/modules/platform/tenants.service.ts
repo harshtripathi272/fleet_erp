@@ -221,7 +221,7 @@ function checkAreas(areas: string[] | null | undefined) {
 const addDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 
 /** Whether the platform has the key a shared service needs (#394). */
-const platformShares = (key: SharedKey) => Boolean(key === 'maps' ? env.GOOGLE_MAPS_BROWSER_KEY : key === 'routing' ? env.GOOGLE_ROUTING_KEY : env.SMTP_HOST);
+const platformShares = (key: SharedKey) => Boolean(key === 'maps' ? env.GOOGLE_MAPS_BROWSER_KEY : key === 'routing' ? env.GOOGLE_ROUTING_KEY : (env.MARICHI_EMAIL_KEY && env.MARICHI_EMAIL_FROM) || env.SMTP_HOST);
 
 export interface TenantControls {
   plan?: string | null;
