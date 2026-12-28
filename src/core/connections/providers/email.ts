@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { registerProvider } from '../registry.js';
 import type { OutgoingMessage, ProviderContext } from '../types.js';
 import { basicAuth, callJson, CALL_TIMEOUT_MS } from './http.js';
-import { companySenderName } from '../../mail/mailer.js';
+import { companyEmailHtml, companySenderName } from '../../mail/mailer.js';
 
 /*
  * E-mail through a sending service's HTTP API (#98): SendGrid, Resend and Mailgun, with no library. Each
@@ -150,8 +150,12 @@ registerProvider({
         method: 'POST',
         headers: { authorization: `Bearer ${ctx.secret('apiKey')}`, 'content-type': 'application/json', 'idempotency-key': globalThis.crypto.randomUUID() },
         body: JSON.stringify({
-          from, to: m.to, subject: m.subject ?? '',
-          ...(s.templateSlug ? { template: { slug: s.templateSlug }, values: { subject: m.subject ?? '', body: m.text } } : { text: m.text }),
+          from, to: m.to,
+          // A template takes subject and body as its values; without one, the API wants the subject, HTML and
+          // preview inside `content` (checked against the API, 29 Dec 2026).
+          ...(s.templateSlug
+            ? { subject: m.subject ?? '', template: { slug: s.templateSlug }, values: { subject: m.subject ?? '', body: m.text } }
+            : { content: { subject: m.subject ?? '', html: await companyEmailHtml(m.text, m.subject), text: m.text, preview: m.text.split('\n').find((l) => l.trim())?.trim().slice(0, 140) ?? '' } }),
         }),
       });
       return { providerRef: body.id ?? body.data?.id ?? body.data?.emails?.[0]?.id };

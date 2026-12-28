@@ -1,7 +1,7 @@
 import type { Readable } from 'node:stream';
 import { env } from '../../config/env.js';
 import { NotFoundError } from '../../core/errors/index.js';
-import { setSenderName } from '../../core/mail/mailer.js';
+import { setEmailLook, setSenderName } from '../../core/mail/mailer.js';
 import { storeOf } from '../../core/storage/index.js';
 import { StoredFile } from '../files/file.model.js';
 import { Company } from './company.model.js';
@@ -85,4 +85,10 @@ export async function brandAsset(asset: BrandAsset): Promise<{ mime: string; str
 setSenderName(async () => {
   const { brand } = await companyBrand();
   return brand.emailSenderName || (await productName());
+});
+
+// Every e-mail the app writes looks like the app, in the company's name and colour (#394).
+setEmailLook(async () => {
+  const { brand } = await companyBrand();
+  return { name: brand.emailSenderName || (await productName()), accent: brand.accent ?? null, signature: brand.signature ?? null };
 });

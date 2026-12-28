@@ -2,6 +2,7 @@ import nodemailer, { type Transporter } from 'nodemailer';
 import { env } from '../../config/env.js';
 import { logger } from '../logger/index.js';
 import { perTenant } from '../tenancy/context.js';
+import { emailHtml, type EmailLook } from './layout.js';
 
 export interface MailAttachment { filename: string; content: Buffer; contentType?: string }
 export interface MailMessage {
@@ -50,6 +51,11 @@ let senderName: () => Promise<string | undefined> = async () => undefined;
 export const setSenderName = (fn: () => Promise<string | undefined>) => { senderName = fn; };
 /** The current company's name for the From line, for providers that send without SMTP. */
 export const companySenderName = () => senderName().catch(() => undefined);
+/** The company's name, brand colour and sign-off for the e-mail's look (#394), supplied by the company module. */
+let emailLook: () => Promise<EmailLook> = async () => ({});
+export const setEmailLook = (fn: () => Promise<EmailLook>) => { emailLook = fn; };
+/** A plain-text message in the app's e-mail look, for the current company. */
+export const companyEmailHtml = async (text: string, subject?: string) => emailHtml(text, await emailLook().catch(() => ({})), subject);
 const withName = (from: string, name: string) => `"${name.replace(/["\\]/g, '')}" <${(from.match(/<([^>]+)>/)?.[1] ?? from).trim()}>`;
 
 /** Sends one message over the given SMTP server. Throws when the server refuses it. */
@@ -59,7 +65,7 @@ export async function sendOverSmtp(settings: SmtpSettings, message: MailMessage)
   if (!transport) { transport = factory(settings); transports.set(key, transport); }
   const name = await senderName().catch(() => undefined);
   const info = await transport.sendMail({
-    from: name ? withName(settings.from, name) : settings.from, to: message.to, subject: message.subject, text: message.text, html: message.html, attachments: message.attachments,
+    from: name ? withName(settings.from, name) : settings.from, to: message.to, subject: message.subject, text: message.text, html: message.html ?? (await companyEmailHtml(message.text, message.subject)), attachments: message.attachments,
   }) as { messageId?: string } | undefined;
   return { providerRef: info?.messageId };
 }

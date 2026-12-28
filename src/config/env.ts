@@ -114,9 +114,9 @@ export const envSchema = z.object({
    * The platform's shared e-mail through the Marichi Talks email API (#394), before SMTP: its key, a verified sender
    * ("Marichi Fleet <receipts@example.com>"; each company's name replaces the name), and an optional template slug.
    */
-  MARICHI_EMAIL_KEY: optionalText,
-  MARICHI_EMAIL_FROM: optionalText,
-  MARICHI_EMAIL_TEMPLATE: optionalText,
+  MARICHI_TALKS_EMAIL_KEY: optionalText,
+  MARICHI_TALKS_EMAIL_FROM: optionalText,
+  MARICHI_TALKS_EMAIL_TEMPLATE: optionalText,
   MARICHI_TALKS_WEBHOOK_SECRET: z.string().trim().min(16, 'Use at least 16 characters').optional(),
   /**
    * The simulators: staff acting as a driver's WhatsApp (the simulated phone) and the drive simulator, labelled

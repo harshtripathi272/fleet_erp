@@ -149,9 +149,9 @@ export function openConnection<K extends Kind>(connection: Plain): InUse<K> | un
 /** The server's own settings, where today's behaviour used them before any connection existed. */
 function serverDefault<K extends Kind>(kind: K): { provider: Provider<K>; connection: Plain } | undefined {
   // Shared by the platform with every company it hasn't switched off (#394); these read the server's own settings.
-  if (kind === 'email' && env.MARICHI_EMAIL_KEY && env.MARICHI_EMAIL_FROM && usesShared('email')) {
-    const settings = { from: env.MARICHI_EMAIL_FROM, ...(env.MARICHI_EMAIL_TEMPLATE ? { templateSlug: env.MARICHI_EMAIL_TEMPLATE } : {}) };
-    return { provider: providerFor('email', 'marichitalks') as Provider<K>, connection: { platform: true, settings, secrets: { apiKey: 'MARICHI_EMAIL_KEY' } } };
+  if (kind === 'email' && env.MARICHI_TALKS_EMAIL_KEY && env.MARICHI_TALKS_EMAIL_FROM && usesShared('email')) {
+    const settings = { from: env.MARICHI_TALKS_EMAIL_FROM, ...(env.MARICHI_TALKS_EMAIL_TEMPLATE ? { templateSlug: env.MARICHI_TALKS_EMAIL_TEMPLATE } : {}) };
+    return { provider: providerFor('email', 'marichitalks') as Provider<K>, connection: { platform: true, settings, secrets: { apiKey: 'MARICHI_TALKS_EMAIL_KEY' } } };
   }
   if (kind === 'email' && env.SMTP_HOST && usesShared('email')) {
     return { provider: providerFor('email', 'smtp') as Provider<K>, connection: { platform: true, settings: { host: env.SMTP_HOST, port: env.SMTP_PORT, secure: env.SMTP_SECURE, user: env.SMTP_USER, from: env.SMTP_FROM }, secrets: env.SMTP_USER ? { password: 'SMTP_PASS' } : undefined } };

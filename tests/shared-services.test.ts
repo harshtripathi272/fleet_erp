@@ -106,10 +106,9 @@ describe('shared services', () => {
   });
 
   it("with the platform's Marichi Talks key, every company's e-mail goes through it, from the platform's sender in the company's own name", async () => {
-    env.MARICHI_EMAIL_KEY = 'mt-platform-key';
-    env.MARICHI_EMAIL_FROM = 'Marichi Fleet <receipts@platform.test>';
-    env.MARICHI_EMAIL_TEMPLATE = 'marichi-talks-template';
-    process.env.MARICHI_EMAIL_KEY = 'mt-platform-key';
+    env.MARICHI_TALKS_EMAIL_KEY = 'mt-platform-key';
+    env.MARICHI_TALKS_EMAIL_FROM = 'Marichi Fleet <receipts@platform.test>';
+    process.env.MARICHI_TALKS_EMAIL_KEY = 'mt-platform-key';
     const realFetch = globalThis.fetch;
     const sent: { url: string; auth: string; body: Record<string, unknown> }[] = [];
     globalThis.fetch = (async (url: string, init: RequestInit) => {
@@ -125,13 +124,18 @@ describe('shared services', () => {
       assert.equal(sent[0]!.url, 'https://api.marichitalks.com/api/email/v1/emails');
       assert.equal(sent[0]!.auth, 'Bearer mt-platform-key');
       assert.deepEqual(sent[0]!.body.from, { email: 'receipts@platform.test', name: 'KB Haulage' });
-      assert.deepEqual(sent[0]!.body.template, { slug: 'marichi-talks-template' });
+      assert.equal(sent[0]!.body.template, undefined, 'no template: our own words');
+      const content = sent[0]!.body.content as { subject: string; html: string; text: string; preview: string };
+      assert.equal(content.subject, 'Trip money approved');
+      assert.equal(content.text, 'K 4,500 for KB-0001');
+      assert.match(content.html, /K 4,500 for KB-0001/);
+      assert.equal(content.preview, 'K 4,500 for KB-0001');
       const page = (await api().get(`/api/v1/platform/tenants/${kbId}`).set(platform).expect(200)).body.data;
       assert.equal(page.shared.email.platformHasIt, true);
     } finally {
       globalThis.fetch = realFetch;
-      env.MARICHI_EMAIL_KEY = undefined; env.MARICHI_EMAIL_FROM = undefined; env.MARICHI_EMAIL_TEMPLATE = undefined;
-      delete process.env.MARICHI_EMAIL_KEY;
+      env.MARICHI_TALKS_EMAIL_KEY = undefined; env.MARICHI_TALKS_EMAIL_FROM = undefined; env.MARICHI_TALKS_EMAIL_TEMPLATE = undefined;
+      delete process.env.MARICHI_TALKS_EMAIL_KEY;
     }
   });
 });
