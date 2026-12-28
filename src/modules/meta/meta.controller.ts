@@ -113,4 +113,5 @@ export const saveLayout = asyncHandler(async (req, res) => {
 });
 
 /** The company's words, stages and desks (#73), for every signed-in person. */
+export const maps = asyncHandler(async (_req, res) => ApiResponse.success(res, { google: env.GOOGLE_MAPS_BROWSER_KEY ? { key: env.GOOGLE_MAPS_BROWSER_KEY } : null }));
 export const workspace = asyncHandler(async (_req, res) => ApiResponse.success(res, await Workspace.workspace()));

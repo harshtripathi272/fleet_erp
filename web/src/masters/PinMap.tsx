@@ -1,13 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as maplibregl from "maplibre-gl";
 import type { Map as MlMap, Marker } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
+import { addBasemapControls, basemap } from "../maps/basemap";
 
 maplibregl.setWorkerUrl(workerUrl);
-
-/** The same free OpenStreetMap tiles as Track. */
-const STYLE = "https://tiles.openfreemap.org/styles/positron";
 
 /**
  * A place's pin (#102): click the map or drag the pin to put it where the gate or yard is. Loaded only when the
@@ -20,17 +18,25 @@ export default function PinMap({ at, onPick }: { at?: { lat: number; lng: number
   const pick = useRef(onPick);
   pick.current = onPick;
 
+  const [made, setMade] = useState(false);
   useEffect(() => {
-    if (!box.current) return;
-    const m = new maplibregl.Map({
-      container: box.current, style: STYLE, attributionControl: { compact: true },
-      center: at ? [at.lng, at.lat] : [25, -5], zoom: at ? 14 : 2.6,
+    let gone = false;
+    let m: MlMap | null = null;
+    // Google's map or the free one (#391), known before the map is made.
+    void basemap().then((base) => {
+      if (gone || !box.current) return;
+      m = new maplibregl.Map({
+        container: box.current, style: base.style, attributionControl: { compact: true },
+        center: at ? [at.lng, at.lat] : [25, -5], zoom: at ? 14 : 2.6,
+      });
+      addBasemapControls(m, base);
+      m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
+      m.on("error", (event) => console.warn("Map:", event.error?.message));
+      m.on("click", (e) => pick.current({ lat: round(e.lngLat.lat), lng: round(e.lngLat.lng) }));
+      map.current = m;
+      setMade(true);
     });
-    m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
-    m.on("error", (event) => console.warn("Map:", event.error?.message));
-    m.on("click", (e) => pick.current({ lat: round(e.lngLat.lat), lng: round(e.lngLat.lng) }));
-    map.current = m;
-    return () => { m.remove(); map.current = null; pin.current = null; };
+    return () => { gone = true; m?.remove(); map.current = null; pin.current = null; };
     // The map is made once; the pin follows `at` below.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -44,7 +50,7 @@ export default function PinMap({ at, onPick }: { at?: { lat: number; lng: number
       pin.current.on("dragend", () => { const p = pin.current!.getLngLat(); pick.current({ lat: round(p.lat), lng: round(p.lng) }); });
     } else pin.current.setLngLat([at.lng, at.lat]);
     if (!m.getBounds().contains([at.lng, at.lat]) || m.getZoom() < 10) m.flyTo({ center: [at.lng, at.lat], zoom: Math.max(m.getZoom(), 14), duration: 600 });
-  }, [at?.lat, at?.lng]);
+  }, [at?.lat, at?.lng, made]);
 
   return <div ref={box} className="pin-map" aria-label="Map: click to put the place's pin there" />;
 }

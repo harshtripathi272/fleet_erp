@@ -100,6 +100,11 @@ export const envSchema = z.object({
   UPLOAD_MAX_MB: z.coerce.number().min(1).max(100).default(15),
 
   /** Shared secret Marichi Talks sends in `X-Webhook-Secret`; the inbound WhatsApp webhook is off without it. */
+  /**
+   * Google Maps for every company's maps (#391): a Maps Platform key with the Map Tiles API, restricted to this site's
+   * address. It is sent to the browser, which loads Google's tiles with it. Unset: the free OpenFreeMap map.
+   */
+  GOOGLE_MAPS_BROWSER_KEY: z.string().trim().regex(/^[A-Za-z0-9_-]{20,100}$/, 'A Google Maps API key, starting AIza').optional(),
   MARICHI_TALKS_WEBHOOK_SECRET: z.string().trim().min(16, 'Use at least 16 characters').optional(),
   /**
    * The simulators: staff acting as a driver's WhatsApp (the simulated phone) and the drive simulator, labelled

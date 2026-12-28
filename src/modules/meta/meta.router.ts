@@ -14,6 +14,8 @@ router.get('/stats', MetaController.stats);
 router.get('/readiness', authorize('company', 'read'), MetaController.readiness);
 router.get('/areas', MetaController.areas);
 router.get('/workspace', MetaController.workspace);
+/** Which map the screens draw (#391): Google's, with the server's browser key, or the free one. */
+router.get('/maps', MetaController.maps);
 router.get('/outbox', authorize('users', 'update'), MetaController.outbox);
 /** `full` (default): ten trucks with trips at every stage. `small`: the masters with two trucks, which the tests use. */
 const sampleBody = z.strictObject({ size: z.enum(['small', 'full']).default('full') }).default({ size: 'full' });

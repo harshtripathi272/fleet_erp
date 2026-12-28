@@ -374,3 +374,50 @@
   left: 10px;
   bottom: 10px;
 }
+
+/* ---------- Map type and Google's credit (#391) ---------- */
+
+.maplibregl-ctrl.map-types {
+  display: flex;
+  background: #fff;
+  border-radius: 4px;
+  box-shadow: 0 0 0 2px rgb(0 0 0 / 10%);
+  overflow: hidden;
+}
+.map-types button {
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 7px 10px;
+  border: 0;
+  border-inline-start: 1px solid #e3e1da;
+  background: #fff;
+  color: #13261f;
+  cursor: pointer;
+}
+.map-types button:first-child {
+  border-inline-start: 0;
+}
+.map-types button[aria-pressed="true"] {
+  background: var(--pine-700);
+  color: #fff;
+}
+.map-types button:focus-visible {
+  outline: 2px solid var(--pine-700);
+  outline-offset: -2px;
+}
+.map-credit {
+  position: absolute;
+  left: 8px;
+  bottom: 6px;
+  z-index: 2;
+  max-width: calc(100% - 120px);
+  font-size: 11px;
+  line-height: 1.3;
+  color: #3c4043;
+  pointer-events: none;
+  text-shadow: 0 0 2px #fff, 0 0 2px #fff;
+}
+.map-credit-logo {
+  font-weight: 700;
+}
