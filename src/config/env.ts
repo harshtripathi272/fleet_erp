@@ -104,6 +104,11 @@ export const envSchema = z.object({
    * Google Maps for every company's maps (#391): a Maps Platform key with the Map Tiles API, restricted to this site's
    * address. It is sent to the browser, which loads Google's tiles with it. Unset: the free OpenFreeMap map.
    */
+  /**
+   * The platform's name, as companies see it where the platform provides a service for them (#396). Unset: the name on
+   * the platform's e-mail sender (MARICHI_TALKS_EMAIL_FROM, else SMTP_FROM), else "the platform".
+   */
+  PLATFORM_NAME: z.string().trim().min(1).max(60).optional(),
   GOOGLE_MAPS_BROWSER_KEY: z.string().trim().regex(/^[A-Za-z0-9_-]{20,100}$/, 'A Google Maps API key, starting AIza').optional(),
   /**
    * Google road routes and address search shared with every company that has no routing connection of its own (#394):

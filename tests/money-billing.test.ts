@@ -216,7 +216,8 @@ describe('payments received', () => {
     const differences = await ExchangeDifference.find({ invoiceId: invoice.id }).lean<any[]>();
     assert.equal(differences.reduce((s, d) => s + d.amountMinor, 0), 0, 'the realised gain is undone');
 
-    statement = ok(await as(fin).get(`/billing/statements/${ids.zambezi}?from=2026-01-01&to=2026-12-31&currencyId=${ids.USD}`));
+    // The reversal is dated the day it is made, so the statement runs to today, whatever year the tests run in.
+    statement = ok(await as(fin).get(`/billing/statements/${ids.zambezi}?from=2026-01-01&to=${new Date().toISOString().slice(0, 10)}&currencyId=${ids.USD}`));
     assert.equal(statement.closingMinor, 1_000_00);
     assert.equal(statement.onAccountMinor, 0);
     assert.match(statement.entries.at(-1).description, /^Payment reversed: Keyed to the wrong customer$/);
