@@ -50,6 +50,8 @@ interface KindState {
   description: string;
   whenNone: string;
   via: "connection" | "server" | "simulated" | "none";
+  /** The server's settings in use are the platform's own, shared with the company (#396). */
+  fromPlatform?: boolean;
   provider?: { key: string; label: string; simulated: boolean };
   connectionName?: string;
   providers: ProviderInfo[];
@@ -74,6 +76,18 @@ interface Connection {
   lastUsedAt?: string;
 }
 
+/** What the platform shares with the company (#396), and whether each is on for it. */
+interface Shared {
+  platform: string;
+  services: { key: string; label: string; service: string | null; state: "on" | "off" | "no-key" | "own"; connectionName?: string }[];
+}
+function sharedState(s: Shared["services"][number], platform: string) {
+  if (s.state === "own") return <Status tone="info">Your own connection{s.connectionName ? `: ${s.connectionName}` : ""}</Status>;
+  if (s.state === "off") return <Status tone="mute">Switched off by {platform}</Status>;
+  if (s.state === "no-key") return <Status tone="mute">Not available yet</Status>;
+  return <Status tone="ok">Provided by {platform}{s.service ? ` (${s.service})` : ""}</Status>;
+}
+
 const MESSAGE_KINDS = ["email", "sms", "whatsapp"];
 /**
  * A short list of choices shows every option as a button; when their names wouldn't fit on a phone's
@@ -84,8 +98,9 @@ const fitsAsButtons = (labels: string[]) => labels.length <= 5 && labels.join(""
 const providerName = (p: ProviderInfo) => (p.comingSoon ? `${p.label} (Coming soon)` : p.simulated && !/simulated/i.test(p.label) ? `${p.label} (Simulated)` : p.label);
 
 /** What a kind uses now, in a few words. */
-function nowUsing(k: KindState) {
+function nowUsing(k: KindState, platform: string) {
   if (k.via === "connection") return <Status tone={k.provider?.simulated ? "info" : "ok"}>{k.connectionName}{k.provider?.simulated ? " (Simulated)" : ""}</Status>;
+  if (k.via === "server" && k.fromPlatform) return <Status tone="ok">Provided by {platform}{k.provider ? ` (${k.provider.label})` : ""}</Status>;
   if (k.via === "server") return <Status tone="ok">The server's own settings</Status>;
   if (k.via === "none") return <Status tone="mute">Not connected</Status>;
   return <Status tone="info">Simulated</Status>;
@@ -97,6 +112,8 @@ export default function ConnectionsSettings({ onOpenTemplates }: { onOpenTemplat
   const creatable = can(me, "connections", "create");
   const [editing, setEditing] = useState<{ kind: KindState; connection: Connection | null } | null>(null);
   const kinds = useQuery({ queryKey: ["connection-kinds"], queryFn: () => api<KindState[]>("/connection-kinds") });
+  const shared = useQuery({ queryKey: ["shared-services"], queryFn: () => api<Shared>("/shared-services") });
+  const platform = shared.data?.platform ?? "the platform";
   const connections = useQuery({ queryKey: ["connections"], queryFn: () => api<Connection[]>("/connections", { query: { limit: 100, sort: "name", status: "all" } }) });
 
   return (
@@ -107,11 +124,33 @@ export default function ConnectionsSettings({ onOpenTemplates }: { onOpenTemplat
           <p>Every outside service the system uses. Each kind works on its Simulated stand-in until a real service is connected; one connection per kind is in use at a time. Passwords and keys stay in the server's settings, and a connection names the setting that holds each one.</p>
         </div>
       </header>
+      {shared.data && (
+        <section className="card kind-card">
+          <div className="card-head">
+            <div className="kind-title">
+              <h3>From {platform}</h3>
+              <p className="muted">Services {platform} provides for your company from its own accounts. Only {platform} can switch them on or off; your own connection, where you add one, is used instead.</p>
+            </div>
+          </div>
+          <div className="card-body">
+            <dl className="connection-facts">
+              {shared.data.services.map((s) => (
+                <div key={s.key} style={{ display: "contents" }}>
+                  <dt>{s.label}</dt>
+                  <dd>{sharedState(s, platform)}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        </section>
+      )}
       {kinds.isLoading && <p className="muted">Loading…</p>}
       {(kinds.data ?? []).map((k) => {
         const mine = (connections.data ?? []).filter((c) => c.kind === k.kind);
         // A tracker or map service can be connected now; using it on trips comes after v1 (#60), and the card says so.
         const soon = COMING_SOON.find((f) => f.kind === k.kind);
+        // The platform offered this company one service only for this kind (#396): say which, and who chose it.
+        const chosen = k.allowed?.length === 1 ? k.providers.find((p) => p.key === k.allowed![0]) : undefined;
         return (
           <section key={k.kind} className="card kind-card">
             <div className="card-head">
@@ -123,13 +162,22 @@ export default function ConnectionsSettings({ onOpenTemplates }: { onOpenTemplat
               <div className="kind-actions">
                 {k.kind === "whatsapp" && onOpenTemplates && <Button onClick={onOpenTemplates}>WhatsApp templates</Button>}
                 {creatable && !k.locked && <Button onClick={() => setEditing({ kind: k, connection: null })}>Add a connection</Button>}
-                {k.locked && <span className="setting-fixed">Set up for this company</span>}
+                {k.locked && <span className="setting-fixed">Set up by {platform}</span>}
               </div>
             </div>
             <div className="card-body">
               <dl className="connection-facts">
                 <dt>In use now</dt>
-                <dd>{nowUsing(k)}{k.via !== "connection" && <span className="channel-why">{k.whenNone}</span>}</dd>
+                <dd>
+                  {nowUsing(k, platform)}
+                  {k.via !== "connection" && <span className="channel-why">{k.fromPlatform ? `${platform} shares it with your company. A connection of your own, if you add one, is used instead.` : k.whenNone}</span>}
+                </dd>
+                {chosen && (
+                  <>
+                    <dt>Chosen by {platform}</dt>
+                    <dd>{providerName(chosen)}<span className="channel-why">The only {k.label.toLowerCase()} service {platform} set up for your company.</span></dd>
+                  </>
+                )}
               </dl>
               {mine.length > 0 && (
                 <div className="connection-list">

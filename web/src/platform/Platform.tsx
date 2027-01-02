@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Drawer, Empty, Field, Modal, SaveBar, Segmented, SettingRow, SettingsSection, Status, Switch, SwitchField, UnitInput } from "../ui/kit";
-import { appAddress, call, LIMIT_WORDS, may, PURPOSE, ROLE_WORDS, session, setSession, STANDING, when, whenExpired, type AttentionKey, type Banner, type Company, type CopyStep, type Developer, type DeveloperRole, type LimitKey, type LogEntry, type Purpose, type Session, type Standing } from "./api";
+import { appAddress, call, LIMIT_WORDS, may, PURPOSE, ROLE_WORDS, session, setSession, STANDING, when, whenExpired, type AttentionKey, type Banner, type Company, type CopyStep, type Developer, type DeveloperRole, type LimitKey, type LogEntry, type Purpose, type Session, type SharedKey, type Standing } from "./api";
 import { Bulk } from "./Bulk";
 import { YourAccount } from "./Account";
 import { CompanyPage } from "./CompanyPage";
@@ -291,7 +291,7 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
             <thead>
               <tr>
                 {admin && <th className="platform-pick"><input type="checkbox" aria-label="Pick every company shown" checked={allShownPicked} onChange={(e) => setPicked(e.target.checked ? [...new Set([...pickedHere, ...shown.map((c) => c.id)])] : pickedHere.filter((id) => !shown.some((c) => c.id === id)))} /></th>}
-                <th>Company</th><th>Code</th><th>Kind</th><th>Plan</th><th>Standing</th><th>Needs attention</th>
+                <th>Company</th><th>Code</th><th>Kind</th><th>Plan</th><th>Standing</th><th>Shared</th><th>Needs attention</th>
                 <th className="right">People</th><th className="right">Trucks</th><th className="right">Trips (month)</th>
                 <th>Last activity</th>
               </tr>
@@ -305,6 +305,7 @@ function Companies({ developer, onOpen }: { developer: Developer; onOpen: (id: s
                   <td>{PURPOSE[c.settings.copyPurpose]}{c.settings.copyPurpose === "trial" && c.settings.trialEnds ? ` to ${c.settings.trialEnds}` : ""}</td>
                   <td>{c.plan ?? "—"}</td>
                   <td><Status tone={c.status === "active" ? "ok" : c.status === "read-only" ? "wait" : "mute"}>{STANDING[c.status]}</Status>{c.database ? <span className="muted"> · own database</span> : null}</td>
+                  <td className="platform-cut" title={sharedTitle(c)}>{sharedLine(c)}</td>
                   <td className="platform-cut" title={c.attention.map((a) => a.text).join("; ")}>{c.attention.length ? c.attention.map((a) => a.text).join("; ") : <span className="muted">—</span>}</td>
                   <td className="right">{c.counts.users}</td>
                   <td className="right">{c.counts.trucks}</td>
@@ -620,4 +621,17 @@ function LogTable({ entries }: { entries: LogEntry[] }) {
         </tbody>
     </PlatformTable>
   );
+}
+
+/** What the platform shares with a company (#396), in one short line for the list: on ones, then the ones switched off. */
+const SHARED_SHORT: Record<SharedKey, string> = { maps: "Map", routing: "Routes", email: "E-mail" };
+function sharedLine(c: Company) {
+  const keys = Object.keys(SHARED_SHORT) as SharedKey[];
+  const on = keys.filter((k) => c.shared?.[k]?.on !== false && c.shared?.[k]?.platformHasIt !== false).map((k) => SHARED_SHORT[k]);
+  const off = keys.filter((k) => c.shared?.[k]?.on === false).map((k) => SHARED_SHORT[k]);
+  return <>{on.length ? on.join(", ") : <span className="muted">None</span>}{off.length > 0 && <span className="muted"> · {off.join(", ")} off</span>}</>;
+}
+function sharedTitle(c: Company) {
+  return (Object.keys(SHARED_SHORT) as SharedKey[])
+    .map((k) => `${SHARED_SHORT[k]}: ${c.shared?.[k]?.on === false ? "switched off" : c.shared?.[k]?.platformHasIt === false ? "on, but the platform's key isn't set" : "on"}`).join("; ");
 }

@@ -5,8 +5,9 @@ import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from '.
 import { logger } from '../../core/logger/index.js';
 import { hashPassword } from '../../core/security/password.js';
 import { randomToken } from '../../core/security/tokens.js';
-import { DEFAULT_TENANT_ID, defaultTenant, runAsTenant, setDefaultTenant, setTenantLister, type Tenant, type TenantLimits, type TenantLocks, type TenantSettings, type TenantStatus, SHARED_KEYS, type SharedKey, type TenantShared } from '../../core/tenancy/context.js';
+import { DEFAULT_TENANT_ID, defaultTenant, runAsTenant, setDefaultTenant, setTenantLister, type Tenant, type TenantLimits, type TenantLocks, type TenantSettings, type TenantStatus, SHARED_KEYS, type TenantShared } from '../../core/tenancy/context.js';
 import { companyModels, syncDatabaseIndexes } from '../../core/tenancy/model.js';
+import { platformHas } from '../../core/tenancy/shared.js';
 import { applyOwnerPasswordReset, ensureFirstOwner } from '../auth/auth.service.js';
 import { SystemState } from '../auth/systemState.model.js';
 import { AREA_KEYS } from '../company/areaList.js';
@@ -220,8 +221,6 @@ function checkAreas(areas: string[] | null | undefined) {
 
 const addDays = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
 
-/** Whether the platform has the key a shared service needs (#394). */
-const platformShares = (key: SharedKey) => Boolean(key === 'maps' ? env.GOOGLE_MAPS_BROWSER_KEY : key === 'routing' ? env.GOOGLE_ROUTING_KEY : (env.MARICHI_TALKS_EMAIL_KEY && env.MARICHI_TALKS_EMAIL_FROM) || env.SMTP_HOST);
 
 export interface TenantControls {
   plan?: string | null;
@@ -468,7 +467,7 @@ async function rowsFor(list: Tenant[]) {
       },
       plan: record?.plan ?? null, contact: record?.contact ?? null,
       limits: tenant.limits ?? {}, allowedAreas: tenant.allowedAreas ?? null, locks: tenant.locks ?? {}, banner: tenant.banner ?? null,
-      shared: Object.fromEntries(SHARED_KEYS.map((k) => [k, { on: tenant.shared?.[k] !== false, platformHasIt: platformShares(k) }])),
+      shared: Object.fromEntries(SHARED_KEYS.map((k) => [k, { on: tenant.shared?.[k] !== false, platformHasIt: platformHas(k) }])),
       database: tenant.database ?? null, areasOn: f.company?.modules ?? null,
       companyName: f.company?.tradingName || f.company?.legalName || null,
       notes: record?.notes ?? null, suspendedReason: record?.suspendedReason ?? null,

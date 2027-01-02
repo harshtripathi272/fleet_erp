@@ -9,7 +9,7 @@ import { asyncHandler } from '../../utils/asyncHandler.js';
 import { z } from 'zod';
 import { KINDS, SECRET_TARGETS, type Kind, type SecretTarget } from '../../core/connections/index.js';
 import {
-  answerHandshake, connectionDefinition, guardConnectionChange, kindsStatus, receiveInbound, secretSetupFor, testConnection, testConnectionSchema, testDraft, testDraftSchema,
+  answerHandshake, connectionDefinition, guardConnectionChange, kindsStatus, receiveInbound, secretSetupFor, sharedServices, testConnection, testConnectionSchema, testDraft, testDraftSchema,
   type TestDraftInput,
 } from './connections.service.js';
 
@@ -30,6 +30,8 @@ router.use('/connections', asyncHandler(async (req, _res, next) => {
   }));
 }));
 router.get('/connection-kinds', authorize('connections', 'read'), asyncHandler(async (_req, res) => ApiResponse.success(res, await kindsStatus())));
+/** What the platform shares with the company (#396): its map, road routes and e-mail, and whether each is on. */
+router.get('/shared-services', authorize('connections', 'read'), asyncHandler(async (_req, res) => ApiResponse.success(res, await sharedServices())));
 /** Where to set a connection's secrets on a platform, and the commands (#98): a saved connection, or a provider being set up. */
 const setupQuery = z.strictObject({
   target: z.enum(SECRET_TARGETS).default('env'),

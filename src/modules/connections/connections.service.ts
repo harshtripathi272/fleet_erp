@@ -16,7 +16,8 @@ import { baseShape, code, name, text, toUpdateSchema } from '../../core/masters/
 import { type FileStore, serverFileStore, setStoreResolver } from '../../core/storage/index.js';
 import { SystemState } from '../auth/systemState.model.js';
 import { Connection } from './connection.model.js';
-import { tenantKey, usesShared } from '../../core/tenancy/context.js';
+import { SHARED_KEYS, currentTenant, tenantKey, usesShared, type SharedKey } from '../../core/tenancy/context.js';
+import { platformHas, platformName, sharedService } from '../../core/tenancy/shared.js';
 import { companyApiUrl } from '../../core/tenancy/settings.js';
 import { serverSecret } from '../../core/connections/registry.js';
 
@@ -133,6 +134,8 @@ export interface InUse<K extends Kind> {
   /** The switched-on connection, if any; absent when the server's own settings or the Simulated stand-in are used. */
   connection?: Plain;
   via: 'connection' | 'server' | 'simulated';
+  /** The server's settings are the platform's own, shared with the company (#394, #396). */
+  fromPlatform?: boolean;
   capability: Capabilities[K];
 }
 
@@ -180,7 +183,7 @@ export async function using<K extends Kind>(kind: K): Promise<InUse<K>> {
   if (opened) return opened;
   if (connection) logger.warn({ kind, provider: connection.provider }, 'A switched-on connection names a provider this server does not have; using the fallback');
   const server = serverDefault(kind);
-  if (server) return { kind, provider: server.provider, via: 'server', capability: server.provider.open(contextFor(server.provider as unknown as Provider, server.connection as never)) };
+  if (server) return { kind, provider: server.provider, via: 'server', fromPlatform: Boolean(server.connection.platform), capability: server.provider.open(contextFor(server.provider as unknown as Provider, server.connection as never)) };
   const simulated = simulatedProvider(kind) as Provider<K>;
   return { kind, provider: simulated, via: 'simulated', capability: simulated.open(contextFor(simulated as unknown as Provider)) };
 }
@@ -331,6 +334,7 @@ export async function kindsStatus() {
       locked: Boolean(rules[kind]?.locked),
       allowed: rules[kind]?.providers ?? null,
       via: kind === 'rates' && !active ? 'none' : now.via,
+      fromPlatform: Boolean(now.fromPlatform),
       provider: kind === 'rates' && !active ? undefined : { key: now.provider.key, label: now.provider.label, simulated: Boolean(now.provider.simulated) },
       connectionId: active ? String(active._id) : undefined,
       connectionName: active?.name,
@@ -343,6 +347,22 @@ export async function kindsStatus() {
       })),
     };
   }));
+}
+
+/**
+ * What the platform shares with this company (#396), for its Connections screen: Google's map, road routes and
+ * e-mail, each provided by the platform, switched off by it, not available yet (the platform has no key), or replaced
+ * by the company's own connection.
+ */
+export async function sharedServices() {
+  const labels: Record<SharedKey, string> = { maps: 'Map', routing: 'Road routes and address search', email: 'E-mail' };
+  const tenant = currentTenant();
+  const services = await Promise.all(SHARED_KEYS.map(async (key) => {
+    const own = key === 'maps' ? null : await activeConnection(key);
+    const state = own ? 'own' : tenant.shared?.[key] === false ? 'off' : platformHas(key) ? 'on' : 'no-key';
+    return { key, label: labels[key], service: state === 'own' ? null : sharedService(key), state, ...(own ? { connectionName: String(own.name) } : {}) };
+  }));
+  return { platform: platformName(), services };
 }
 
 /* Inbound calls */

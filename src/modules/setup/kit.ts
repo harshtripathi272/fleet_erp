@@ -176,6 +176,7 @@ export function envTemplate(file: CompanyFile): string {
     '# WEB_DIR= (the built web app; the image has it)',
     '# UPLOAD_MAX_MB=15',
     '# MARICHI_TALKS_EMAIL_KEY= (SECRET; e-mail through the Marichi Talks email API, before SMTP)', '# MARICHI_TALKS_EMAIL_FROM= (its verified sender)', '# MARICHI_TALKS_EMAIL_TEMPLATE= (optional template slug)',
+    '# PLATFORM_NAME= (the platform\'s name where companies see a service it provides; empty: the name on its e-mail sender)',
     '# GOOGLE_ROUTING_KEY= (SECRET; Google road routes and address search: Directions and Geocoding, a server key)',
     "# GOOGLE_MAPS_BROWSER_KEY= (Google's map and satellite on every map: a Map Tiles API key restricted to the company's address; empty: the free map)",
     '# MARICHI_TALKS_WEBHOOK_SECRET= (SECRET; WhatsApp through Marichi Talks, once connected)',

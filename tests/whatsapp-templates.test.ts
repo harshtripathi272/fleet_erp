@@ -165,7 +165,7 @@ describe('sending picks the right one', () => {
     let calls = recordMeta(() => ({ body: { messages: [{ id: 'wamid.T2' }] } }));
     await newTrip().expect(201);
     assert.equal(sent(calls)[0].type, 'text');
-    assert.match(sent(calls)[0].text.body, /^\*New trip TRIP\/26\/\d{4}\*\n/);
+    assert.match(sent(calls)[0].text.body, /^\*New trip TRIP\/\d\d\/\d{4}\*\n/, 'numbered in the year the trip is made');
 
     await WaContact.deleteMany({});
     calls = recordMeta(() => ({ status: 400, body: { error: { code: 131047, message: 'Re-engagement message' } } }));
