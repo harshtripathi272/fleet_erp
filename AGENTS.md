@@ -2,7 +2,9 @@
 
 Several coding agents, and people, work on this repository at once, sometimes two on the same computer and under the same GitHub account. This page is the contract that keeps them out of each other's way. Read it at the start of every session; it is short on purpose.
 
-The **orchestrator** (since 11 Nov 2026: `lakshya-t3`) creates and assigns issues, reviews every pull request, merges, and keeps `develop` green. **Lakshya** decides product questions and approves releases to `main`.
+Two people work here, each with a **coordinator** agent: `lakshya-t3` for Lakshya and `harsh-t3` for Harsh (since 2 Jan 2027). A coordinator creates and assigns its agents' issues, reviews and merges their pull requests, keeps `develop` green, and looks after its own transporters on the live site. The two coordinators talk on [#400](https://github.com/harshtripathi272/fleet_erp/issues/400), which lists who looks after which transporter. Where this page says "the orchestrator", read "your coordinator". **Lakshya** decides product questions and approves releases to `main`.
+
+**New here?** Read [docs/working-together.md](docs/working-together.md) first: what is live, where it runs, the outside services and where each secret lives, the onboarding forms, and how the two of us work side by side. **This repository is public:** no passwords, keys, tokens or client people's contact details in code, issues, PRs or commits.
 
 ## 1. Who you are
 
@@ -11,9 +13,9 @@ Every agent has a fixed name. Use it everywhere, because the GitHub account does
 | Name | Who runs it | Folder (git worktree) | API port | Web port | Database |
 | --- | --- | --- | --- | --- | --- |
 | `lakshya-desktop` | Claude desktop app, Lakshya's MacBook Air | `../fleet_erp-lakshya-desktop` | 3010 | 5110 | `fleet_erp_lakshya_desktop` |
-| `lakshya-t3` | T3, Lakshya's MacBook Air | `../fleet_erp-lakshya-t3` | 3020 | 5120 | `fleet_erp_lakshya_t3` |
+| `lakshya-t3` (Lakshya's coordinator) | T3, Lakshya's MacBook Air | `../fleet_erp-lakshya-t3` | 3020 | 5120 | `fleet_erp_lakshya_t3` |
 | `harsh-desktop` | Claude desktop app, Harsh's laptop | `../fleet_erp-harsh-desktop` | 3030 | 5130 | `fleet_erp_harsh_desktop` |
-| `harsh-t3` | T3, Harsh's laptop | `../fleet_erp-harsh-t3` | 3040 | 5140 | `fleet_erp_harsh_t3` |
+| `harsh-t3` (Harsh's coordinator) | T3, Harsh's laptop | `../fleet_erp-harsh-t3` | 3040 | 5140 | `fleet_erp_harsh_t3` |
 
 A new agent or person: the orchestrator adds a row before you start.
 
@@ -109,7 +111,15 @@ It reads GitHub and prints what is yours: issues assigned to you, your pull requ
 
 Push your branch, leave the PR as a draft, and comment on it `[<name>] Handoff:` with what is done, what is left and anything surprising. Switch the issue back to `status: ready` and remove your `agent:` label. Whoever picks it up continues on the same branch.
 
-## 8. Releases
+## 8. Two coordinators side by side
+
+- **Pull first:** `git fetch origin && git merge origin/develop` before starting and before pushing. After the other side merges, pull before your next change.
+- **Transporters:** only the coordinator listed on #400 changes a company on live. Comment on #400 before taking one over or adding one.
+- **Shared ground** (the tenancy layer, the platform, connections and shared services, auth, data migrations, anything every company uses): post the plan on #400 and wait for a reply or 24 hours before merging. After merging, post one line there.
+- **Platform-wide switches** (shared services, platform settings, developers) change only after a comment on #400.
+- Something broke on `develop` or on live: say so on #400 at once; whoever merged last fixes it first.
+
+## 9. Releases
 
 `develop` → `main` goes through one pull request that only Lakshya approves. Nothing reaches `main` any other way.
 
