@@ -112,7 +112,7 @@ export const envSchema = z.object({
   GOOGLE_MAPS_BROWSER_KEY: z.string().trim().regex(/^[A-Za-z0-9_-]{20,100}$/, 'A Google Maps API key, starting AIza').optional(),
   /**
    * Google road routes and address search shared with every company that has no routing connection of its own (#394):
-   * a Maps Platform key with the Directions and Geocoding APIs, used only by the server. Unset: straight-line distances.
+   * a Maps Platform key with the Directions and Geocoding APIs (and Places API (New), to find depots and mines by name), used only by the server. Unset: straight-line distances.
    */
   GOOGLE_ROUTING_KEY: z.string().trim().regex(/^[A-Za-z0-9_-]{20,100}$/, 'A Google Maps API key, starting AIza').optional(),
   /**

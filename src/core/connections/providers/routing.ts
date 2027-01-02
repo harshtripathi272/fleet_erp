@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { registerProvider } from '../registry.js';
 import type { LatLng, PlaceHit, RouteAnswer } from '../types.js';
+import { logger } from '../../logger/index.js';
 import { callJson } from './http.js';
 
 /*
@@ -86,6 +87,46 @@ async function googleSearch(key: string, query: string, options: { countryCode?:
   });
 }
 
+type GoogleComponent = { longText: string; shortText?: string; types: string[] };
+const PLACES_FIELDS = 'places.displayName,places.formattedAddress,places.location,places.addressComponents';
+
+/**
+ * Google Places text search (Places API New): finds businesses and named sites by name, a grain depot, a mine, a
+ * cement plant, which the address search doesn't know (#398). It only leans towards the country, so hits elsewhere
+ * are left out here when the search keeps to one.
+ */
+async function googlePlaces(key: string, query: string, options: { countryCode?: string; signal?: AbortSignal }): Promise<PlaceHit[]> {
+  const body = await callJson<{ places?: Array<{ displayName?: { text?: string }; formattedAddress?: string; location?: { latitude: number; longitude: number }; addressComponents?: GoogleComponent[] }> }>(
+    'Google Places', 'https://places.googleapis.com/v1/places:searchText', {
+      method: 'POST', signal: options.signal,
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': key, 'x-goog-fieldmask': PLACES_FIELDS },
+      body: JSON.stringify({ textQuery: query, ...(options.countryCode ? { regionCode: options.countryCode } : {}), maxResultCount: SEARCH_LIMIT }),
+    });
+  return (body.places ?? []).filter((p) => p.location).map((p) => {
+    const part = (type: string) => p.addressComponents?.find((c) => c.types.includes(type));
+    const address = p.formattedAddress ?? p.displayName?.text ?? '';
+    return {
+      name: p.displayName?.text ?? address.split(',')[0]!.trim(), address, lat: p.location!.latitude, lng: p.location!.longitude,
+      city: part('locality')?.longText ?? part('postal_town')?.longText, region: part('administrative_area_level_1')?.longText, countryCode: part('country')?.shortText,
+    };
+  }).filter((h) => !options.countryCode || h.countryCode === options.countryCode);
+}
+
+/**
+ * Google's search: names from Google Places first, then addresses, one hit per spot. A key without the Places API
+ * switched on still finds addresses, as before; only the address search failing is an error.
+ */
+async function googleFind(key: string, query: string, options: { countryCode?: string; signal?: AbortSignal }): Promise<PlaceHit[]> {
+  const [named, addressed] = await Promise.allSettled([googlePlaces(key, query, options), googleSearch(key, query, options)]);
+  if (named.status === 'rejected') logger.warn({ err: (named.reason as Error).message }, 'Google Places search refused; addresses only');
+  if (addressed.status === 'rejected' && named.status === 'rejected') throw addressed.reason;
+  const hits: PlaceHit[] = [];
+  for (const hit of [...(named.status === 'fulfilled' ? named.value : []), ...(addressed.status === 'fulfilled' ? addressed.value : [])]) {
+    if (!hits.some((h) => haversineKm(h, hit) < 0.05)) hits.push(hit);
+  }
+  return hits.slice(0, SEARCH_LIMIT);
+}
+
 /** Today's behaviour: a straight line between stops, times the company's road distance factor. */
 registerProvider({
   kind: 'routing', key: 'straight-line', label: 'Straight line', simulated: true,
@@ -145,11 +186,11 @@ async function mapbox(token: string, points: LatLng[], signal?: AbortSignal): Pr
 
 registerProvider({
   kind: 'routing', key: 'google', label: 'Google Maps',
-  description: 'Google Directions. Needs a Maps Platform key with the Directions API switched on.',
+  description: 'Google Directions, and place search by name and address. Needs a Maps Platform key with the Directions and Geocoding APIs switched on; with Places API (New) too, depots, mines and plants are found by their names.',
   fields: z.strictObject({}),
   secrets: [{ key: 'apiKey', label: 'API key', required: true }],
   test: async (ctx) => tested((p) => google(ctx.secret('apiKey')!, p)),
-  open: (ctx) => ({ route: (points, signal) => google(ctx.secret('apiKey')!, points, signal), search: (q, o) => googleSearch(ctx.secret('apiKey')!, q, o) }),
+  open: (ctx) => ({ route: (points, signal) => google(ctx.secret('apiKey')!, points, signal), search: (q, o) => googleFind(ctx.secret('apiKey')!, q, o) }),
 });
 
 async function google(key: string, points: LatLng[], signal?: AbortSignal): Promise<RouteAnswer> {

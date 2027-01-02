@@ -84,3 +84,84 @@ describe('the usual lists for a first trailer and town', () => {
     await api().post('/api/v1/places').set(bearer(owner)).send({ code: 'ATHI-PLANT', name: 'Athi River cement plant', type: 'plant', location: { lat: -1.4563, lng: 36.9784 } }).expect(201);
   });
 });
+
+/**
+ * Transporters load at named places: a grain depot, a mine, a cement plant. KB Trucking's clerk typed "FRA Chambeshi"
+ * and Google's address search found nothing (#398): it knows streets and towns, not businesses. With Google, the
+ * search now asks Google Places for names first, then the address search, and keeps to the company's country.
+ */
+describe('finding a business by its name with Google', () => {
+  type Call = { url: string; init: RequestInit };
+  const place = (name: string, lat: number, lng: number, town: string, region: string, country: string) => ({
+    displayName: { text: name, languageCode: 'en' }, formattedAddress: `${name}, ${town}, ${country === 'KE' ? 'Kenya' : 'Uganda'}`,
+    location: { latitude: lat, longitude: lng },
+    addressComponents: [
+      { longText: town, shortText: town, types: ['locality', 'political'] },
+      { longText: region, shortText: region, types: ['administrative_area_level_1', 'political'] },
+      { longText: country === 'KE' ? 'Kenya' : 'Uganda', shortText: country, types: ['country', 'political'] },
+    ],
+  });
+  const geocoded = { status: 'OK', results: [
+    { formatted_address: 'Lanet Road, Nakuru, Kenya', geometry: { location: { lat: -0.2901, lng: 36.0802 } }, address_components: [{ long_name: 'Nakuru', short_name: 'Nakuru', types: ['locality'] }, { long_name: 'Kenya', short_name: 'KE', types: ['country'] }] },
+    // The same depot the Places answer has: shown once.
+    { formatted_address: 'NCPB Nakuru Depot, Nakuru, Kenya', geometry: { location: { lat: -0.28271, lng: 36.06622 } }, address_components: [{ long_name: 'Nakuru', short_name: 'Nakuru', types: ['locality'] }, { long_name: 'Kenya', short_name: 'KE', types: ['country'] }] },
+  ] };
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  async function withGoogle() {
+    const { owner } = await kenyanCompany();
+    await api().post('/api/v1/meta/starter-lists').set(bearer(owner)).send({}).expect(201);
+    process.env.CONNECTION_GOOGLE_KEY = 'AIzaCompanyKey0123456789abcdefghij';
+    await api().post('/api/v1/connections').set(bearer(owner)).send({ code: 'GOOG', name: 'Google', kind: 'routing', provider: 'google', enabled: true, secrets: { apiKey: 'CONNECTION_GOOGLE_KEY' } }).expect(201);
+    return owner;
+  }
+  function google(places: (call: Call) => Response) {
+    const calls: Call[] = [];
+    globalThis.fetch = (async (url: string | URL, init: RequestInit = {}) => {
+      calls.push({ url: String(url), init });
+      return String(url).startsWith('https://places.googleapis.com/') ? places({ url: String(url), init }) : json(geocoded);
+    }) as typeof fetch;
+    return calls;
+  }
+
+  test('a depot found by its name comes first, with its town; other countries and repeats are left out', async () => {
+    const owner = await withGoogle();
+    const calls = google(() => json({ places: [
+      place('NCPB Nakuru Depot', -0.2827, 36.0662, 'Nakuru', 'Nakuru County', 'KE'),
+      place('NCPB Depot Tororo border', 0.6833, 34.1667, 'Tororo', 'Eastern Region', 'UG'),
+    ] }));
+    const found = (await api().get('/api/v1/places/find').query({ q: 'NCPB Nakuru' }).set(bearer(owner)).expect(200)).body.data;
+
+    const asked = calls.find((c) => c.url.startsWith('https://places.googleapis.com/'))!;
+    assert.equal(asked.url, 'https://places.googleapis.com/v1/places:searchText');
+    assert.equal(asked.init.method, 'POST');
+    const headers = asked.init.headers as Record<string, string>;
+    assert.equal(headers['x-goog-api-key'], 'AIzaCompanyKey0123456789abcdefghij', 'the key goes in a header, not the address');
+    assert.match(headers['x-goog-fieldmask']!, /places\.displayName/);
+    assert.deepEqual(JSON.parse(String(asked.init.body)), { textQuery: 'NCPB Nakuru', regionCode: 'KE', maxResultCount: 6 });
+    assert.ok(calls.some((c) => c.url.startsWith('https://maps.googleapis.com/maps/api/geocode/json?')), 'addresses are still searched');
+
+    assert.deepEqual(found.results.map((r: { name: string }) => r.name), ['NCPB Nakuru Depot', 'Lanet Road']);
+    const [depot] = found.results;
+    assert.deepEqual([depot.lat, depot.lng, depot.city, depot.region, depot.countryCode], [-0.2827, 36.0662, 'Nakuru', 'Nakuru County', 'KE']);
+    const nakuru = (await api().get('/api/v1/cities').query({ search: 'Nakuru' }).set(bearer(owner)).expect(200)).body.data[0];
+    assert.equal(depot.cityId, nakuru.id);
+  });
+
+  test('searching anywhere keeps the places in other countries', async () => {
+    const owner = await withGoogle();
+    const calls = google(() => json({ places: [place('NCPB Depot Tororo border', 0.6833, 34.1667, 'Tororo', 'Eastern Region', 'UG')] }));
+    const found = (await api().get('/api/v1/places/find').query({ q: 'NCPB Tororo', anywhere: 'true' }).set(bearer(owner)).expect(200)).body.data;
+    assert.equal(found.results[0].name, 'NCPB Depot Tororo border');
+    assert.deepEqual(JSON.parse(String(calls.find((c) => c.url.startsWith('https://places.googleapis.com/'))!.init.body)), { textQuery: 'NCPB Tororo', maxResultCount: 6 });
+  });
+
+  test("a key without Google Places still finds addresses, as before, and says nothing is wrong", async () => {
+    const owner = await withGoogle();
+    google(() => json({ error: { code: 403, message: 'Places API (New) has not been used in project 123 before or it is disabled.', status: 'PERMISSION_DENIED' } }, 403));
+    const found = (await api().get('/api/v1/places/find').query({ q: 'Lanet Road Nakuru' }).set(bearer(owner)).expect(200)).body.data;
+    assert.deepEqual(found.results.map((r: { name: string }) => r.name), ['Lanet Road', 'NCPB Nakuru Depot']);
+    const connection = (await api().get('/api/v1/connections').query({ kind: 'routing' }).set(bearer(owner)).expect(200)).body.data[0];
+    assert.equal(connection.lastError, undefined, 'a missing extra is not the connection failing');
+  });
+});
